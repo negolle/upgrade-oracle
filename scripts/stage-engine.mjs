@@ -37,7 +37,7 @@ function copyTree(from, to) {
 
 copyTree(path.join(pob, "src"), path.join(out, "pob", "src"));
 copyTree(path.join(pob, "runtime", "lua"), path.join(out, "pob", "runtime", "lua"));
-fs.copyFileSync(path.join(root, "engine", "bridge.lua"), path.join(out, "bridge.lua"));
+for (const f of ["bridge.lua", "craft.lua"]) fs.copyFileSync(path.join(root, "engine", f), path.join(out, f));
 for (const f of ["LICENSE.md", "manifest.xml"]) fs.copyFileSync(path.join(pob, f), path.join(out, "pob", f));
 
 const bin = process.env.UO_ENGINE_BIN;

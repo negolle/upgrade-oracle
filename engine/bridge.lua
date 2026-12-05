@@ -229,6 +229,13 @@ function handlers.convert_listings(p)
 	return out
 end
 
+-- Item crafting analysis lives in craft.lua, next to this file.
+do
+	local here = (arg and arg[0] or ""):match("^(.*)[/\\]") or "."
+	local craft = dofile(here .. "/craft.lua")
+	craft.register(handlers)
+end
+
 local function respond(id, result, err)
 	local msg = { id = id }
 	if err then msg.error = err else msg.result = result end

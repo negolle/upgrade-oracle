@@ -1,0 +1,1374 @@
+//! Crafting odds for one item.
+//!
+//! The engine (engine/craft.lua) reads the item, lists every mod that can still roll on its
+//! base and asks Path of Building how much each one is worth to the build. This module runs
+//! the currencies on that data many thousands of times (Monte Carlo) and turns the results
+//! into odds, costs and advice.
+//!
+//! Rules (PoE2 0.5): a rare has at most 3 prefixes and 3 suffixes, a magic item 1 and 1.
+//! Exalted adds one mod; Greater/Perfect versions only roll mods of level 35/50 or more
+//! (Transmutation/Augmentation: 44/70), but a family whose best tier is below the floor can
+//! still roll that best tier. Chaos removes one random mod and adds one. Annulment removes one.
+//! Fractured mods can't be removed. The required level of an item is the highest of its base
+//! requirement and 80% of its highest mod level.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+// ---------------------------------------------------------------------------------------------
+// Engine data
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)] // kept for logs and future use
+pub struct ItemInfo {
+    pub name: String,
+    pub base: String,
+    #[serde(rename = "type")]
+    pub item_type: String,
+    pub rarity: String,
+    pub item_level: u32,
+    #[serde(default)]
+    pub level_req: u32,
+    #[serde(default)]
+    pub base_level_req: u32,
+    #[serde(default)]
+    pub corrupted: bool,
+    #[serde(default)]
+    pub mirrored: bool,
+    #[serde(default)]
+    pub sanctified: bool,
+    #[serde(default)]
+    pub advanced_copy: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Current {
+    pub gain: f64,
+    pub dps_pct: f64,
+    pub ehp_pct: f64,
+    #[serde(default)]
+    pub diff: Value,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Affix {
+    #[serde(rename = "type")]
+    pub side: Option<String>,
+    #[serde(default)]
+    pub lines: Vec<String>,
+    #[serde(default)]
+    pub mod_id: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub affix: Option<String>,
+    #[serde(default)]
+    pub tier: Option<u32>,
+    #[serde(default)]
+    pub tier_count: Option<u32>,
+    #[serde(default)]
+    pub level: Option<u32>,
+    #[serde(default)]
+    pub roll: Option<f64>,
+    #[serde(default)]
+    pub value: Option<f64>,
+    #[serde(default)]
+    pub perfect_roll_value: Option<f64>,
+    #[serde(default)]
+    pub fractured: bool,
+    #[serde(default)]
+    pub desecrated: bool,
+    #[serde(default)]
+    pub crafted: bool,
+    #[serde(default)]
+    pub dps_pct: Option<f64>,
+    #[serde(default)]
+    pub ehp_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolMod {
+    pub mod_id: String,
+    #[serde(rename = "type")]
+    pub side: String,
+    pub group: String,
+    #[serde(default)]
+    pub affix: Option<String>,
+    pub tier: u32,
+    pub tier_count: u32,
+    pub level: u32,
+    pub weight: f64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub value: Option<f64>,
+    #[serde(default)]
+    pub dps_pct: Option<f64>,
+    #[serde(default)]
+    pub ehp_pct: Option<f64>,
+    #[serde(default)]
+    pub blocked: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EssenceMod {
+    pub name: String,
+    pub mod_id: String,
+    #[serde(rename = "type")]
+    pub side: String,
+    pub group: String,
+    #[serde(default)]
+    pub level: u32,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub perfect: bool,
+    #[serde(default)]
+    pub greater: bool,
+    #[serde(default)]
+    pub lesser: bool,
+    #[serde(default)]
+    pub blocked: bool,
+    #[serde(default)]
+    pub value: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)] // kept for logs and future use
+pub struct EngineItem {
+    pub item: ItemInfo,
+    #[serde(default)]
+    pub char_level: Option<u32>,
+    pub max_prefixes: u32,
+    pub max_suffixes: u32,
+    #[serde(default)]
+    pub build_loaded: bool,
+    #[serde(default)]
+    pub slot: Option<String>,
+    #[serde(default)]
+    pub current: Option<Current>,
+    #[serde(default)]
+    pub equipped: Option<Value>,
+    #[serde(default, deserialize_with = "list_or_empty")]
+    pub affixes: Vec<Affix>,
+    #[serde(default, deserialize_with = "list_or_empty")]
+    pub pool: Vec<PoolMod>,
+    #[serde(default, deserialize_with = "list_or_empty")]
+    pub essences: Vec<EssenceMod>,
+}
+
+/// The Lua JSON encoder writes an empty table as `{}`; accept it as an empty list.
+fn list_or_empty<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = Value::deserialize(d)?;
+    match v {
+        Value::Array(_) => serde_json::from_value(v).map_err(serde::de::Error::custom),
+        _ => Ok(Vec::new()),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Report
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Strategy {
+    pub id: String,
+    pub title: String,
+    /// The currencies to use, in order, for the UI.
+    pub steps: Vec<String>,
+    pub cost_ex: f64,
+    /// Chance the item ends better than it is now.
+    pub p_improve: f64,
+    /// Chance the item ends better than what the build has equipped (needs a build).
+    pub p_upgrade: Option<f64>,
+    /// Chance the item reaches the "excellent" mark.
+    pub p_excellent: f64,
+    /// Chance the item ends worse than now.
+    pub p_worse: f64,
+    /// Chance the required level ends above the character's level.
+    pub p_level_risk: Option<f64>,
+    /// Highest required level seen in the trials.
+    pub max_level_req: u32,
+    pub expected_delta: f64,
+    /// 10th, 50th and 90th percentile of the item's score after the craft.
+    pub p10: f64,
+    pub p50: f64,
+    pub p90: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Target {
+    pub mod_id: String,
+    /// The hit counts this tier or any better one of the family.
+    pub or_better: bool,
+    pub side: String,
+    pub text: String,
+    pub tier: u32,
+    pub tier_count: u32,
+    pub level: u32,
+    pub value: f64,
+    /// Chance of this exact family at this tier or better with one Exalted / Greater / Perfect.
+    pub p_exalt: f64,
+    pub p_greater: f64,
+    pub p_perfect: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tip {
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CraftReport {
+    /// 0..100: how close the item is to the best this base can be for the build.
+    pub grade: f64,
+    pub verdict: String,
+    pub verdict_kind: String,
+    pub promising: bool,
+    pub open_prefixes: u32,
+    pub open_suffixes: u32,
+    /// Score of the item if it were empty, and of the ideal item (best 3+3 mods).
+    pub empty_score: f64,
+    pub ideal_score: f64,
+    pub current_score: f64,
+    pub excellent_score: f64,
+    pub strategies: Vec<Strategy>,
+    pub targets: Vec<Target>,
+    pub tips: Vec<Tip>,
+    pub trials: u32,
+    pub weights_estimated: bool,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Simulation model
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Prefix,
+    Suffix,
+}
+
+impl Side {
+    fn parse(s: &str) -> Option<Side> {
+        match s {
+            "Prefix" => Some(Side::Prefix),
+            "Suffix" => Some(Side::Suffix),
+            _ => None,
+        }
+    }
+    fn pt(self) -> &'static str {
+        match self {
+            Side::Prefix => "prefixo",
+            Side::Suffix => "sufixo",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Cand {
+    side: Side,
+    group: usize,
+    weight: f64,
+    value: f64,
+    level: u32,
+    /// Highest level among the tiers of this family that the item level allows.
+    family_top: u32,
+}
+
+#[derive(Debug, Clone)]
+struct Slot {
+    side: Side,
+    group: usize,
+    value: f64,
+    level: u32,
+    locked: bool,
+}
+
+#[derive(Debug, Clone)]
+struct State {
+    slots: Vec<Slot>,
+    max_side: u32,
+    rare: bool,
+}
+
+impl State {
+    fn count(&self, side: Side) -> u32 {
+        self.slots.iter().filter(|s| s.side == side).count() as u32
+    }
+    fn open(&self, side: Side) -> bool {
+        self.count(side) < self.max_side
+    }
+    fn full(&self) -> bool {
+        !self.open(Side::Prefix) && !self.open(Side::Suffix)
+    }
+    fn score(&self, empty: f64) -> f64 {
+        empty + self.slots.iter().map(|s| s.value).sum::<f64>()
+    }
+    fn max_level(&self) -> u32 {
+        self.slots.iter().map(|s| s.level).max().unwrap_or(0)
+    }
+}
+
+/// Small deterministic PRNG (xorshift64*), so results are stable between runs and in tests.
+struct Rng(u64);
+impl Rng {
+    fn next_f64(&mut self) -> f64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        let v = self.0.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        (v >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tier {
+    Normal,
+    Greater,
+    Perfect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Step {
+    Transmute(Tier),
+    Augment(Tier),
+    Regal(Tier),
+    Exalt { tier: Tier, side: Option<Side>, greater_omen: bool },
+    FillExalts(Tier),
+    Chaos { tier: Tier, whittling: bool, side: Option<Side> },
+    Annul { side: Option<Side> },
+    /// Magic → rare with the essence's mod (lesser/normal/greater essences).
+    Essence(usize),
+    /// Rare: remove a random mod, add the essence's mod.
+    PerfectEssence(usize),
+    Divine,
+}
+
+fn min_level(step: &Step) -> u32 {
+    match step {
+        Step::Transmute(t) | Step::Augment(t) => match t {
+            Tier::Normal => 0,
+            Tier::Greater => 44,
+            Tier::Perfect => 70,
+        },
+        Step::Regal(t) | Step::FillExalts(t) | Step::Exalt { tier: t, .. } | Step::Chaos { tier: t, .. } => match t {
+            Tier::Normal => 0,
+            Tier::Greater => 35,
+            Tier::Perfect => 50,
+        },
+        _ => 0,
+    }
+}
+
+struct Model {
+    pool: Vec<Cand>,
+    essences: Vec<(Side, usize, f64, u32)>,
+    /// Divine: per existing slot, value gained per unit of roll (0..1), and current roll.
+    divine: Vec<(usize, f64, f64)>,
+}
+
+impl Model {
+    fn pick(&self, st: &State, floor: u32, side: Option<Side>, rng: &mut Rng) -> Option<usize> {
+        let mut total = 0.0;
+        let ok = |c: &Cand| {
+            side.is_none_or(|s| s == c.side)
+                && st.open(c.side)
+                && !st.slots.iter().any(|s| s.group == c.group)
+                && (c.level >= floor || c.level == c.family_top)
+        };
+        for c in &self.pool {
+            if ok(c) {
+                total += c.weight;
+            }
+        }
+        if total <= 0.0 {
+            return None;
+        }
+        let mut r = rng.next_f64() * total;
+        for (i, c) in self.pool.iter().enumerate() {
+            if ok(c) {
+                r -= c.weight;
+                if r <= 0.0 {
+                    return Some(i);
+                }
+            }
+        }
+        self.pool.iter().rposition(ok)
+    }
+
+    fn add(&self, st: &mut State, floor: u32, side: Option<Side>, rng: &mut Rng) -> bool {
+        match self.pick(st, floor, side, rng) {
+            Some(i) => {
+                let c = &self.pool[i];
+                st.slots.push(Slot { side: c.side, group: c.group, value: c.value, level: c.level, locked: false });
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn remove(&self, st: &mut State, side: Option<Side>, whittling: bool, rng: &mut Rng) -> bool {
+        let idx: Vec<usize> = st
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.locked && side.is_none_or(|x| x == s.side))
+            .map(|(i, _)| i)
+            .collect();
+        if idx.is_empty() {
+            return false;
+        }
+        let chosen = if whittling {
+            let lowest = idx.iter().map(|&i| st.slots[i].level).min().unwrap();
+            let ties: Vec<usize> = idx.into_iter().filter(|&i| st.slots[i].level == lowest).collect();
+            ties[(rng.next_f64() * ties.len() as f64) as usize % ties.len()]
+        } else {
+            idx[(rng.next_f64() * idx.len() as f64) as usize % idx.len()]
+        };
+        st.slots.remove(chosen);
+        true
+    }
+
+    fn apply(&self, st: &mut State, step: &Step, rng: &mut Rng) {
+        let floor = min_level(step);
+        match *step {
+            Step::Transmute(_) => {
+                st.max_side = 1;
+                self.add(st, floor, None, rng);
+            }
+            Step::Augment(_) => {
+                self.add(st, floor, None, rng);
+            }
+            Step::Regal(_) => {
+                st.rare = true;
+                st.max_side = 3;
+                self.add(st, floor, None, rng);
+            }
+            Step::Exalt { side, greater_omen, .. } => {
+                self.add(st, floor, side, rng);
+                if greater_omen {
+                    self.add(st, floor, side, rng);
+                }
+            }
+            Step::FillExalts(_) => while !st.full() && self.add(st, floor, None, rng) {},
+            Step::Chaos { whittling, side, .. } => {
+                if self.remove(st, side, whittling, rng) {
+                    self.add(st, floor, None, rng);
+                }
+            }
+            Step::Annul { side } => {
+                self.remove(st, side, false, rng);
+            }
+            Step::Essence(e) => {
+                let (side, group, value, level) = self.essences[e];
+                st.rare = true;
+                st.max_side = 3;
+                if st.open(side) && !st.slots.iter().any(|s| s.group == group) {
+                    st.slots.push(Slot { side, group, value, level, locked: false });
+                }
+            }
+            Step::PerfectEssence(e) => {
+                let (side, group, value, level) = self.essences[e];
+                // The removed mod is random; the new one must fit on its side afterwards.
+                let mut tries = 0;
+                loop {
+                    let mut probe = st.clone();
+                    if !self.remove(&mut probe, None, false, rng) {
+                        break;
+                    }
+                    if probe.open(side) && !probe.slots.iter().any(|s| s.group == group) {
+                        probe.slots.push(Slot { side, group, value, level, locked: false });
+                        *st = probe;
+                        break;
+                    }
+                    tries += 1;
+                    if tries > 8 {
+                        break;
+                    }
+                }
+            }
+            Step::Divine => {
+                for &(i, per_roll, roll) in &self.divine {
+                    if let Some(s) = st.slots.get_mut(i) {
+                        let new_roll = rng.next_f64();
+                        s.value += (new_roll - roll) * per_roll;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Currency values in exalted orbs. Rough defaults; the app lets the player edit them.
+pub fn default_craft_rates() -> HashMap<String, f64> {
+    [
+        ("transmute", 0.02),
+        ("greater_transmute", 0.3),
+        ("perfect_transmute", 3.0),
+        ("aug", 0.05),
+        ("greater_aug", 0.5),
+        ("perfect_aug", 5.0),
+        ("regal", 0.3),
+        ("greater_regal", 2.0),
+        ("perfect_regal", 10.0),
+        ("exalted", 1.0),
+        ("greater_exalted", 4.0),
+        ("perfect_exalted", 25.0),
+        ("chaos", 10.0),
+        ("greater_chaos", 15.0),
+        ("perfect_chaos", 40.0),
+        ("annul", 3.0),
+        ("divine", 300.0),
+        ("essence", 1.0),
+        ("greater_essence", 3.0),
+        ("perfect_essence", 30.0),
+        ("omen_side_exalt", 15.0),
+        ("omen_greater_exalt", 60.0),
+        ("omen_whittling", 30.0),
+        ("omen_side_annul", 20.0),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect()
+}
+
+fn tier_key(t: Tier, base: &str) -> String {
+    match t {
+        Tier::Normal => base.to_string(),
+        Tier::Greater => format!("greater_{base}"),
+        Tier::Perfect => format!("perfect_{base}"),
+    }
+}
+
+fn tier_pt(t: Tier) -> &'static str {
+    match t {
+        Tier::Normal => "",
+        Tier::Greater => " Maior",
+        Tier::Perfect => " Perfeito",
+    }
+}
+
+struct Plan {
+    id: String,
+    title: String,
+    steps: Vec<Step>,
+    labels: Vec<String>,
+    cost: f64,
+}
+
+fn rate(rates: &HashMap<String, f64>, key: &str) -> f64 {
+    rates.get(key).copied().or_else(|| default_craft_rates().get(key).copied()).unwrap_or(1.0)
+}
+
+fn step_label_cost(step: &Step, rates: &HashMap<String, f64>, essences: &[EssenceMod], ess_idx: &[usize], open: u32) -> (String, f64) {
+    match *step {
+        Step::Transmute(t) => (format!("Orbe de Transmutação{}", tier_pt(t)), rate(rates, &tier_key(t, "transmute"))),
+        Step::Augment(t) => (format!("Orbe de Aumento{}", tier_pt(t)), rate(rates, &tier_key(t, "aug"))),
+        Step::Regal(t) => (format!("Orbe Régio{}", tier_pt(t)), rate(rates, &tier_key(t, "regal"))),
+        Step::Exalt { tier, side, greater_omen } => {
+            let mut label = String::new();
+            let mut cost = rate(rates, &tier_key(tier, "exalted"));
+            if let Some(s) = side {
+                label.push_str(match s {
+                    Side::Prefix => "Presságio da Exaltação Sinistra + ",
+                    Side::Suffix => "Presságio da Exaltação Destra + ",
+                });
+                cost += rate(rates, "omen_side_exalt");
+            }
+            if greater_omen {
+                label.push_str("Presságio da Exaltação Maior + ");
+                cost += rate(rates, "omen_greater_exalt");
+            }
+            label.push_str(&format!("Orbe Exaltado{}", tier_pt(tier)));
+            (label, cost)
+        }
+        Step::FillExalts(t) => (
+            format!("{open}× Orbe Exaltado{} (até fechar)", tier_pt(t)),
+            rate(rates, &tier_key(t, "exalted")) * open as f64,
+        ),
+        Step::Chaos { tier, whittling, side } => {
+            let mut label = String::new();
+            let mut cost = rate(rates, &tier_key(tier, "chaos"));
+            if whittling {
+                label.push_str("Presságio do Desbaste + ");
+                cost += rate(rates, "omen_whittling");
+            }
+            if let Some(s) = side {
+                label.push_str(match s {
+                    Side::Prefix => "Presságio da Erosão Sinistra + ",
+                    Side::Suffix => "Presságio da Erosão Destra + ",
+                });
+                cost += rate(rates, "omen_side_annul");
+            }
+            label.push_str(&format!("Orbe do Caos{}", tier_pt(tier)));
+            (label, cost)
+        }
+        Step::Annul { side } => {
+            let mut label = String::new();
+            let mut cost = rate(rates, "annul");
+            if let Some(s) = side {
+                label.push_str(match s {
+                    Side::Prefix => "Presságio da Anulação Sinistra + ",
+                    Side::Suffix => "Presságio da Anulação Destra + ",
+                });
+                cost += rate(rates, "omen_side_annul");
+            }
+            label.push_str("Orbe de Anulação");
+            (label, cost)
+        }
+        Step::Essence(i) | Step::PerfectEssence(i) => {
+            let e = &essences[ess_idx[i]];
+            let key = if e.perfect {
+                "perfect_essence"
+            } else if e.greater {
+                "greater_essence"
+            } else {
+                "essence"
+            };
+            (e.name.clone(), rate(rates, key))
+        }
+        Step::Divine => ("Orbe Divino".into(), rate(rates, "divine")),
+    }
+}
+
+pub struct Options {
+    pub trials: u32,
+    pub rates: HashMap<String, f64>,
+    /// Fraction of the way from empty to ideal that counts as "excellent".
+    pub excellent_fraction: f64,
+    pub weights_estimated: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { trials: 4000, rates: default_craft_rates(), excellent_fraction: 0.6, weights_estimated: true }
+    }
+}
+
+/// Best total of up to `n` mods from distinct families on one side.
+fn best_side(pool: &[PoolMod], side: &str, n: usize, exclude: &[String]) -> f64 {
+    let mut best: HashMap<&str, f64> = HashMap::new();
+    for p in pool.iter().filter(|p| p.side == side && !exclude.contains(&p.group)) {
+        let v = p.value.unwrap_or(0.0);
+        let e = best.entry(p.group.as_str()).or_insert(f64::MIN);
+        if v > *e {
+            *e = v;
+        }
+    }
+    let mut vals: Vec<f64> = best.into_values().filter(|v| *v > 0.0).collect();
+    vals.sort_by(|a, b| b.partial_cmp(a).unwrap());
+    vals.into_iter().take(n).sum()
+}
+
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let i = ((sorted.len() - 1) as f64 * q).round() as usize;
+    sorted[i]
+}
+
+pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
+    let mut groups: HashMap<String, usize> = HashMap::new();
+    let mut gid = |g: &str| {
+        let n = groups.len();
+        *groups.entry(g.to_string()).or_insert(n)
+    };
+
+    // Current item.
+    let rare = data.item.rarity == "RARE";
+    let max_side = match data.item.rarity.as_str() {
+        "RARE" => 3,
+        "MAGIC" => 1,
+        _ => 0,
+    };
+    let mut slots = Vec::new();
+    for (i, a) in data.affixes.iter().enumerate() {
+        let Some(side) = a.side.as_deref().and_then(Side::parse) else { continue };
+        let group = match &a.group {
+            Some(g) => gid(&format!("{side:?}|{g}")),
+            None => gid(&format!("unknown|{i}")),
+        };
+        slots.push(Slot {
+            side,
+            group,
+            value: a.value.unwrap_or(0.0),
+            level: a.level.unwrap_or(0),
+            locked: a.fractured,
+        });
+    }
+    let current_sum: f64 = slots.iter().map(|s| s.value).sum();
+    let current_score = data.current.as_ref().map(|c| c.gain).unwrap_or(current_sum);
+    let empty = current_score - current_sum;
+
+    // Candidate pool (every tier the item level allows).
+    let mut family_top: HashMap<String, u32> = HashMap::new();
+    for p in &data.pool {
+        let e = family_top.entry(format!("{}|{}", p.side, p.group)).or_insert(0);
+        *e = (*e).max(p.level);
+    }
+    let pool: Vec<Cand> = data
+        .pool
+        .iter()
+        .filter_map(|p| {
+            let side = Side::parse(&p.side)?;
+            let key = format!("{}|{}", p.side, p.group);
+            Some(Cand {
+                side,
+                group: gid(&format!("{side:?}|{}", p.group)),
+                weight: p.weight.max(0.0),
+                value: p.value.unwrap_or(0.0),
+                level: p.level,
+                family_top: family_top[&key],
+            })
+        })
+        .collect();
+
+    // Essences worth showing: the best few that add a family not on the item.
+    let mut ess_idx: Vec<usize> = (0..data.essences.len())
+        .filter(|&i| !data.essences[i].blocked && data.essences[i].value.unwrap_or(0.0) > 0.0)
+        .filter(|&i| data.essences[i].level <= data.item.item_level)
+        .collect();
+    ess_idx.sort_by(|&a, &b| data.essences[b].value.partial_cmp(&data.essences[a].value).unwrap());
+    let essences: Vec<(Side, usize, f64, u32)> = ess_idx
+        .iter()
+        .map(|&i| {
+            let e = &data.essences[i];
+            let side = Side::parse(&e.side).unwrap_or(Side::Prefix);
+            (side, gid(&format!("{side:?}|{}", e.group)), e.value.unwrap_or(0.0), e.level)
+        })
+        .collect();
+
+    let divine: Vec<(usize, f64, f64)> = data
+        .affixes
+        .iter()
+        .filter(|a| a.side.is_some())
+        .enumerate()
+        .filter_map(|(i, a)| {
+            let roll = a.roll?;
+            let prv = a.perfect_roll_value?;
+            if roll >= 0.999 || prv <= 0.0 {
+                return None;
+            }
+            Some((i, prv / (1.0 - roll), roll))
+        })
+        .collect();
+
+    let model = Model { pool, essences, divine };
+    let state = State { slots, max_side, rare };
+
+    // Ideal item and marks.
+    let blocked_fractured: Vec<String> = Vec::new();
+    let ideal = empty
+        + best_side(&data.pool, "Prefix", 3, &blocked_fractured)
+        + best_side(&data.pool, "Suffix", 3, &blocked_fractured);
+    let span = (ideal - empty).max(1e-9);
+    let grade = (100.0 * (current_score - empty) / span).clamp(0.0, 100.0);
+    let excellent = empty + opts.excellent_fraction * span;
+    let char_level = if data.build_loaded { data.char_level.filter(|l| *l > 1) } else { None };
+    let open_p = max_side.saturating_sub(state.count(Side::Prefix));
+    let open_s = max_side.saturating_sub(state.count(Side::Suffix));
+
+    // Which side holds more value for the build (for the side omens).
+    let side_ev = |side: Side| -> f64 {
+        let mut tw = 0.0;
+        let mut tv = 0.0;
+        for c in model.pool.iter().filter(|c| c.side == side && !state.slots.iter().any(|s| s.group == c.group)) {
+            tw += c.weight;
+            tv += c.weight * c.value;
+        }
+        if tw > 0.0 { tv / tw } else { f64::MIN }
+    };
+    let best_open_side = match (open_p > 0, open_s > 0) {
+        (true, true) => Some(if side_ev(Side::Prefix) >= side_ev(Side::Suffix) { Side::Prefix } else { Side::Suffix }),
+        (true, false) => Some(Side::Prefix),
+        (false, true) => Some(Side::Suffix),
+        _ => None,
+    };
+    // The weakest removable mod, for annul omens.
+    let weakest_side = state
+        .slots
+        .iter()
+        .filter(|s| !s.locked)
+        .min_by(|a, b| a.value.partial_cmp(&b.value).unwrap())
+        .map(|s| s.side);
+
+    // Plans that apply to this item.
+    let mut plans: Vec<(String, String, Vec<Step>)> = Vec::new();
+    let blocked = data.item.corrupted || data.item.mirrored || data.item.sanctified;
+    if !blocked {
+        match data.item.rarity.as_str() {
+            "NORMAL" => {
+                plans.push((
+                    "alt-regal-fill".into(),
+                    "Transmutar, aumentar, Régio e exaltar até fechar".into(),
+                    vec![Step::Transmute(Tier::Normal), Step::Augment(Tier::Normal), Step::Regal(Tier::Normal), Step::FillExalts(Tier::Normal)],
+                ));
+                if let Some(i) = (0..model.essences.len()).find(|&i| !data.essences[ess_idx[i]].perfect) {
+                    plans.push((
+                        format!("ess-{i}"),
+                        format!("Transmutar, {} e exaltar até fechar", data.essences[ess_idx[i]].name),
+                        vec![Step::Transmute(Tier::Normal), Step::Essence(i), Step::FillExalts(Tier::Normal)],
+                    ));
+                }
+            }
+            "MAGIC" => {
+                let mut pre = Vec::new();
+                if !state.full() {
+                    pre.push(Step::Augment(Tier::Normal));
+                }
+                for tier in [Tier::Normal, Tier::Greater] {
+                    let mut steps = pre.clone();
+                    steps.push(Step::Regal(tier));
+                    steps.push(Step::FillExalts(tier));
+                    plans.push((
+                        format!("regal-fill-{tier:?}"),
+                        format!("Régio{} e exaltar{} até fechar", tier_pt(tier), tier_pt(tier)),
+                        steps,
+                    ));
+                }
+                for i in (0..model.essences.len()).filter(|&i| !data.essences[ess_idx[i]].perfect).take(2) {
+                    plans.push((
+                        format!("ess-{i}"),
+                        format!("{} e exaltar até fechar", data.essences[ess_idx[i]].name),
+                        vec![Step::Essence(i), Step::FillExalts(Tier::Normal)],
+                    ));
+                }
+            }
+            "RARE" => {
+                if !state.full() {
+                    for tier in [Tier::Normal, Tier::Greater, Tier::Perfect] {
+                        plans.push((
+                            format!("exalt-{tier:?}"),
+                            format!("1 Orbe Exaltado{}", tier_pt(tier)),
+                            vec![Step::Exalt { tier, side: None, greater_omen: false }],
+                        ));
+                    }
+                    if let Some(side) = best_open_side.filter(|_| open_p > 0 && open_s > 0) {
+                        plans.push((
+                            "exalt-side".into(),
+                            format!("Exaltado mirando {}", side.pt()),
+                            vec![Step::Exalt { tier: Tier::Normal, side: Some(side), greater_omen: false }],
+                        ));
+                    }
+                    if open_p + open_s >= 2 {
+                        plans.push((
+                            "exalt-greater-omen".into(),
+                            "Exaltado com Presságio da Exaltação Maior (2 mods)".into(),
+                            vec![Step::Exalt { tier: Tier::Normal, side: None, greater_omen: true }],
+                        ));
+                    }
+                    plans.push(("fill".into(), "Exaltar até fechar".into(), vec![Step::FillExalts(Tier::Normal)]));
+                    plans.push(("fill-greater".into(), "Exaltar Maior até fechar".into(), vec![Step::FillExalts(Tier::Greater)]));
+                }
+                if !state.slots.is_empty() {
+                    plans.push((
+                        "chaos".into(),
+                        "1 Orbe do Caos".into(),
+                        vec![Step::Chaos { tier: Tier::Normal, whittling: false, side: None }],
+                    ));
+                    plans.push((
+                        "chaos-whittling".into(),
+                        "Caos com Presságio do Desbaste".into(),
+                        vec![Step::Chaos { tier: Tier::Normal, whittling: true, side: None }],
+                    ));
+                    if state.full() {
+                        plans.push((
+                            "annul-exalt".into(),
+                            match weakest_side {
+                                Some(s) => format!("Anular um {} (lado do mod mais fraco) e exaltar", s.pt()),
+                                None => "Anular e exaltar".into(),
+                            },
+                            vec![Step::Annul { side: weakest_side }, Step::Exalt { tier: Tier::Normal, side: None, greater_omen: false }],
+                        ));
+                    }
+                    for i in (0..model.essences.len()).filter(|&i| data.essences[ess_idx[i]].perfect).take(2) {
+                        plans.push((format!("pess-{i}"), data.essences[ess_idx[i]].name.clone(), vec![Step::PerfectEssence(i)]));
+                    }
+                }
+                if !model.divine.is_empty() {
+                    plans.push(("divine".into(), "Orbe Divino (rolar os valores de novo)".into(), vec![Step::Divine]));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let plans: Vec<Plan> = plans
+        .into_iter()
+        .map(|(id, title, steps)| {
+            let open = open_p + open_s;
+            let mut labels = Vec::new();
+            let mut cost = 0.0;
+            for s in &steps {
+                // "Fill" after a regal/essence: the number of exalts depends on the trial; use the
+                // expected count (slots left after the earlier steps), roughly.
+                let open_here = match s {
+                    Step::FillExalts(_) if data.item.rarity != "RARE" => 4,
+                    _ => open,
+                };
+                let (l, c) = step_label_cost(s, &opts.rates, &data.essences, &ess_idx, open_here);
+                labels.push(l);
+                cost += c;
+            }
+            Plan { id, title, steps, labels, cost }
+        })
+        .collect();
+
+    let eps = 0.05 * span.max(0.2) / 10.0;
+    let base_level = data.item.base_level_req.max(data.item.level_req);
+    let mut strategies = Vec::new();
+    for (pi, plan) in plans.iter().enumerate() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ ((pi as u64 + 1) * 0x1000_0000_01B3));
+        let mut scores = Vec::with_capacity(opts.trials as usize);
+        let (mut improve, mut upgrade, mut exc, mut worse, mut risk) = (0u32, 0u32, 0u32, 0u32, 0u32);
+        let mut max_req = 0;
+        for _ in 0..opts.trials {
+            let mut st = state.clone();
+            for step in &plan.steps {
+                model.apply(&mut st, step, &mut rng);
+            }
+            let s = st.score(empty);
+            let req = base_level.max((st.max_level() as f64 * 0.8).floor() as u32);
+            max_req = max_req.max(req);
+            if s > current_score + eps {
+                improve += 1;
+            }
+            if s < current_score - eps {
+                worse += 1;
+            }
+            if s > 0.0 {
+                upgrade += 1;
+            }
+            if s >= excellent {
+                exc += 1;
+            }
+            if char_level.is_some_and(|cl| req > cl) {
+                risk += 1;
+            }
+            scores.push(s);
+        }
+        scores.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let n = opts.trials as f64;
+        let mean = scores.iter().sum::<f64>() / n;
+        strategies.push(Strategy {
+            id: plan.id.clone(),
+            title: plan.title.clone(),
+            steps: plan.labels.clone(),
+            cost_ex: plan.cost,
+            p_improve: improve as f64 / n,
+            p_upgrade: data.build_loaded.then_some(upgrade as f64 / n),
+            p_excellent: exc as f64 / n,
+            p_worse: worse as f64 / n,
+            p_level_risk: char_level.map(|_| risk as f64 / n),
+            max_level_req: max_req,
+            expected_delta: mean - current_score,
+            p10: quantile(&scores, 0.1),
+            p50: quantile(&scores, 0.5),
+            p90: quantile(&scores, 0.9),
+        });
+    }
+
+    // Targets: the most valuable mods that can still roll, with the odds of one currency.
+    let targets = targets(&data.pool, &state, &model, &groups_of(&data.pool));
+
+    let promising = !blocked
+        && (current_score >= excellent
+            || data.build_loaded && current_score > 0.0
+            || strategies.iter().any(|s| s.p_excellent >= 0.15));
+    let (verdict, verdict_kind) = verdict(data, &state, grade, current_score, excellent, blocked, &strategies);
+    let tips = tips(data, &state, &strategies, &targets, char_level, promising, current_score, excellent);
+
+    CraftReport {
+        grade,
+        verdict,
+        verdict_kind,
+        promising,
+        open_prefixes: open_p,
+        open_suffixes: open_s,
+        empty_score: empty,
+        ideal_score: ideal,
+        current_score,
+        excellent_score: excellent,
+        strategies,
+        targets,
+        tips,
+        trials: opts.trials,
+        weights_estimated: opts.weights_estimated,
+    }
+}
+
+fn groups_of(pool: &[PoolMod]) -> HashMap<String, Vec<usize>> {
+    let mut m: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, p) in pool.iter().enumerate() {
+        m.entry(format!("{}|{}", p.side, p.group)).or_default().push(i);
+    }
+    m
+}
+
+/// Exact chance that one exalt of each kind lands a given family at a tier at least as good.
+fn targets(pool: &[PoolMod], state: &State, model: &Model, families: &HashMap<String, Vec<usize>>) -> Vec<Target> {
+    if state.full() || state.max_side == 0 {
+        return Vec::new();
+    }
+    let prob = |floor: u32, want: &[usize]| -> f64 {
+        let mut total = 0.0;
+        let mut hit = 0.0;
+        for (i, c) in model.pool.iter().enumerate() {
+            let ok = state.open(c.side)
+                && !state.slots.iter().any(|s| s.group == c.group)
+                && (c.level >= floor || c.level == c.family_top);
+            if ok {
+                total += c.weight;
+                if want.contains(&i) {
+                    hit += c.weight;
+                }
+            }
+        }
+        if total > 0.0 { hit / total } else { 0.0 }
+    };
+    // One target per family: its best-valued tier; "this tier or better" = tiers with value >= 90% of it.
+    let mut out = Vec::new();
+    for idx in families.values() {
+        let best = *idx
+            .iter()
+            .max_by(|&&a, &&b| pool[a].value.unwrap_or(0.0).partial_cmp(&pool[b].value.unwrap_or(0.0)).unwrap())
+            .unwrap();
+        let p = &pool[best];
+        let v = p.value.unwrap_or(0.0);
+        if v <= 0.0 || p.blocked {
+            continue;
+        }
+        // Count as a hit any tier of the family worth at least half of the best tier.
+        let want: Vec<usize> = idx.iter().copied().filter(|&i| pool[i].value.unwrap_or(0.0) >= 0.5 * v).collect();
+        let weakest = want.iter().map(|&i| &pool[i]).min_by_key(|p| p.level).unwrap();
+        out.push(Target {
+            or_better: want.len() > 1,
+            mod_id: weakest.mod_id.clone(),
+            side: p.side.clone(),
+            text: weakest.text.clone(),
+            tier: weakest.tier,
+            tier_count: weakest.tier_count,
+            level: weakest.level,
+            value: v,
+            p_exalt: prob(0, &want),
+            p_greater: prob(35, &want),
+            p_perfect: prob(50, &want),
+        });
+    }
+    out.sort_by(|a, b| b.value.partial_cmp(&a.value).unwrap());
+    out.truncate(6);
+    out
+}
+
+fn pct(p: f64) -> String {
+    let v = 100.0 * p;
+    if v > 0.0 && v < 1.0 { "<1%".into() } else { format!("{v:.0}%") }
+}
+
+fn verdict(
+    data: &EngineItem,
+    state: &State,
+    grade: f64,
+    current: f64,
+    excellent: f64,
+    blocked: bool,
+    strategies: &[Strategy],
+) -> (String, String) {
+    if blocked {
+        let why = if data.item.corrupted {
+            "corrompido"
+        } else if data.item.mirrored {
+            "espelhado"
+        } else {
+            "santificado"
+        };
+        return (format!("Item {why}: não aceita mais moedas de craft."), "neutral".into());
+    }
+    if data.item.rarity == "NORMAL" || data.item.rarity == "MAGIC" {
+        let best = strategies.iter().map(|s| s.p_excellent).fold(0.0, f64::max);
+        if best >= 0.15 {
+            return (format!("Boa base: {} de chance de virar um item excelente.", pct(best)), "good".into());
+        }
+        return ("Base comum. Vale só se for barato craftar.".into(), "neutral".into());
+    }
+    if current >= excellent {
+        return ("Item excelente para a sua build. Cuidado com moedas que tiram mods.".into(), "great".into());
+    }
+    if data.build_loaded && current > 0.0 {
+        return ("Já é melhor que o item que você usa.".into(), "good".into());
+    }
+    let best = strategies.iter().map(|s| s.p_excellent).fold(0.0, f64::max);
+    if !state.full() && best >= 0.15 {
+        return (format!("Promissor: com as vagas abertas tem {} de chance de ficar excelente.", pct(best)), "good".into());
+    }
+    if grade < 25.0 {
+        return ("Pouco útil para a sua build.".into(), "bad".into());
+    }
+    ("Item razoável. O craft tem pouca chance de levar longe.".into(), "neutral".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tips(
+    data: &EngineItem,
+    state: &State,
+    strategies: &[Strategy],
+    targets: &[Target],
+    char_level: Option<u32>,
+    promising: bool,
+    current: f64,
+    excellent: f64,
+) -> Vec<Tip> {
+    let mut tips = Vec::new();
+    if strategies.is_empty() {
+        return tips;
+    }
+    let by_id = |id: &str| strategies.iter().find(|s| s.id == id);
+
+    // Best value for money among plans that make the item better on average.
+    let best = strategies
+        .iter()
+        .filter(|s| s.expected_delta > 0.0 && s.cost_ex > 0.0)
+        .max_by(|a, b| (a.expected_delta / a.cost_ex).partial_cmp(&(b.expected_delta / b.cost_ex)).unwrap());
+    if let Some(s) = best.filter(|_| promising) {
+        tips.push(Tip {
+            kind: "best".into(),
+            title: format!("Melhor custo-benefício: {}", s.title),
+            detail: format!(
+                "{}. {} de chance de melhorar e {} de ficar excelente, por cerca de {:.1} ex.",
+                s.steps.join(" → "),
+                pct(s.p_improve),
+                pct(s.p_excellent),
+                s.cost_ex
+            ),
+        });
+    }
+    // Highest chance of an excellent item.
+    if let Some(s) = strategies
+        .iter()
+        .filter(|s| s.p_excellent > 0.0)
+        .max_by(|a, b| a.p_excellent.partial_cmp(&b.p_excellent).unwrap())
+        .filter(|s| best.is_none_or(|b| b.id != s.id))
+        .filter(|_| promising)
+    {
+        tips.push(Tip {
+            kind: "max".into(),
+            title: format!("Maior chance de item excelente: {}", s.title),
+            detail: format!("{}. {} de chance, por cerca de {:.1} ex.", s.steps.join(" → "), pct(s.p_excellent), s.cost_ex),
+        });
+    }
+    // Side omen when one side clearly holds the value.
+    if let (Some(side), Some(plain)) = (by_id("exalt-side"), by_id("exalt-Normal")) {
+        if side.expected_delta > 1.3 * plain.expected_delta && side.expected_delta > 0.0 {
+            tips.push(Tip {
+                kind: "omen".into(),
+                title: side.title.clone(),
+                detail: format!(
+                    "Os mods que mais ajudam a sua build estão desse lado. Com o presságio, a chance de melhorar sobe de {} para {}.",
+                    pct(plain.p_improve),
+                    pct(side.p_improve)
+                ),
+            });
+        }
+    }
+    // Specific targets.
+    if let Some(t) = targets.first().filter(|_| !state.full()) {
+        tips.push(Tip {
+            kind: "target".into(),
+            title: format!("Alvo principal: {}{}", t.text, if t.or_better { " ou melhor" } else { "" }),
+            detail: format!(
+                "Chance com 1 Exaltado: {}; Maior: {}; Perfeito: {}.",
+                pct(t.p_exalt),
+                pct(t.p_greater),
+                pct(t.p_perfect)
+            ),
+        });
+    }
+    // Things that can ruin a good item.
+    if current >= excellent || data.build_loaded && current > 0.0 {
+        if let Some(c) = by_id("chaos").filter(|c| c.p_worse > 0.3) {
+            tips.push(Tip {
+                kind: "warn".into(),
+                title: "Evite Orbe do Caos neste item".into(),
+                detail: format!("{} de chance de piorar: ele tira um mod aleatório, inclusive os bons.", pct(c.p_worse)),
+            });
+        }
+    }
+    // Divine when good mods rolled low.
+    if let Some(d) = by_id("divine").filter(|d| d.p_improve >= 0.5 && d.expected_delta >= 2.0) {
+        tips.push(Tip {
+            kind: "divine".into(),
+            title: "Os valores rolaram baixo".into(),
+            detail: format!(
+                "Um Orbe Divino melhora o item em {} das vezes (cerca de {:.0} ex). Só vale se o item já for bom.",
+                pct(d.p_improve),
+                d.cost_ex
+            ),
+        });
+    }
+    // Level requirement.
+    if let Some(cl) = char_level {
+        let risky: Vec<&Strategy> = strategies.iter().filter(|s| s.p_level_risk.unwrap_or(0.0) >= 0.05).collect();
+        if !risky.is_empty() {
+            let worst = risky.iter().max_by_key(|s| s.max_level_req).unwrap();
+            let names: Vec<&str> = risky.iter().take(3).map(|s| s.title.as_str()).collect();
+            tips.push(Tip {
+                kind: "level".into(),
+                title: "Cuidado com o nível exigido".into(),
+                detail: format!(
+                    "Seu personagem é nível {cl}. {} pode subir a exigência para até nível {} ({} de chance no pior caso). Mods de nível alto exigem 80% do nível do mod.",
+                    names.join(", "),
+                    worst.max_level_req,
+                    pct(worst.p_level_risk.unwrap_or(0.0))
+                ),
+            });
+        }
+        if data.item.level_req > cl {
+            tips.push(Tip {
+                kind: "level".into(),
+                title: format!("Você ainda não pode usar este item (nível {})", data.item.level_req),
+                detail: format!("Seu personagem é nível {cl}."),
+            });
+        }
+    }
+    if !promising {
+        tips.push(Tip {
+            kind: "skip".into(),
+            title: "Não vale investir moedas aqui".into(),
+            detail: "Nenhum caminho chega a 15% de chance de um item excelente para a sua build.".into(),
+        });
+    }
+    tips
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pool_mod(id: &str, side: &str, group: &str, tier: u32, level: u32, value: f64) -> Value {
+        json!({ "modId": id, "type": side, "group": group, "tier": tier, "tierCount": 3, "level": level,
+                "weight": 1000.0, "text": id, "value": value })
+    }
+
+    fn sample(rarity: &str, affixes: Value) -> EngineItem {
+        serde_json::from_value(json!({
+            "item": { "name": "X", "base": "Lizardscale Boots", "type": "Boots", "rarity": rarity,
+                      "itemLevel": 80, "levelReq": 20, "baseLevelReq": 20 },
+            "charLevel": 40, "maxPrefixes": 3, "maxSuffixes": 3, "buildLoaded": true, "slot": "Boots",
+            "current": { "gain": -1.0, "dpsPct": 0.0, "ehpPct": 0.0 },
+            "affixes": affixes,
+            "pool": [
+                pool_mod("Speed3", "Prefix", "MS", 1, 65, 10.0),
+                pool_mod("Speed1", "Prefix", "MS", 3, 1, 4.0),
+                pool_mod("Life3", "Prefix", "Life", 1, 60, 3.0),
+                pool_mod("Life1", "Prefix", "Life", 3, 1, 1.0),
+                pool_mod("Fire", "Suffix", "Fire", 1, 30, 2.0),
+                pool_mod("Cold", "Suffix", "Cold", 1, 30, 2.0),
+                pool_mod("Str", "Suffix", "Str", 1, 10, 0.0),
+                pool_mod("Light", "Suffix", "Light", 1, 30, 0.0),
+            ],
+            "essences": {}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn empty_lua_tables_become_lists() {
+        let d = sample("RARE", json!({}));
+        assert!(d.affixes.is_empty());
+        assert!(d.essences.is_empty());
+    }
+
+    #[test]
+    fn exalt_odds_follow_weights() {
+        // Rare with one life prefix: exalt can roll MS (2 tiers), Fire, Cold, Str, Light.
+        let d = sample("RARE", json!([{ "type": "Prefix", "group": "Life", "level": 1, "value": 1.0, "lines": [] }]));
+        let r = analyze(&d, &Options::default());
+        let ex = r.strategies.iter().find(|s| s.id == "exalt-Normal").unwrap();
+        // 6 candidates of equal weight; MS tiers (2/6) and Fire/Cold (2/6) improve the item.
+        assert!((ex.p_improve - 4.0 / 6.0).abs() < 0.04, "{}", ex.p_improve);
+        // Perfect exalt: floor 50 → only Speed3 (65) and the families whose top is below 50
+        // (Fire, Cold, Str, Light at their best tier). 5 candidates, 3 improve.
+        let pe = r.strategies.iter().find(|s| s.id == "exalt-Perfect").unwrap();
+        assert!((pe.p_improve - 3.0 / 5.0).abs() < 0.04, "{}", pe.p_improve);
+        // Speed3 is level 65 → requires level 52 > character 40.
+        assert!(pe.p_level_risk.unwrap() > 0.15);
+        let t = r.targets.iter().find(|t| t.mod_id.starts_with("Speed")).unwrap();
+        assert!((t.p_exalt - 1.0 / 6.0).abs() < 1e-9, "{}", t.p_exalt);
+    }
+
+    #[test]
+    fn fractured_mods_survive_chaos() {
+        let d = sample(
+            "RARE",
+            json!([
+                { "type": "Prefix", "group": "MS", "level": 65, "value": 10.0, "fractured": true, "lines": [] },
+                { "type": "Prefix", "group": "Life", "level": 60, "value": 3.0, "lines": [] },
+                { "type": "Suffix", "group": "Fire", "level": 30, "value": 2.0, "lines": [] }
+            ]),
+        );
+        let r = analyze(&d, &Options::default());
+        let c = r.strategies.iter().find(|s| s.id == "chaos").unwrap();
+        // The worst case loses Life (3) or Fire (2) and adds a zero: score never drops below 10 + empty.
+        assert!(c.p10 >= r.empty_score + 10.0 - 1e-9);
+    }
+
+    /// Needs LuaJIT and lua-utf8; run with `cargo test -- --include-ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn engine_reads_and_values_real_items() {
+        use crate::engine::{Engine, EngineConfig};
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        let xml = crate::buildcode::decode(include_str!("../../../fixtures/ranger-lightning-arrow.txt")).unwrap();
+        engine.call("load_build", json!({ "xml": xml })).await.unwrap();
+        for (name, text) in [
+            ("boots", include_str!("../../../fixtures/items/boots-advanced.txt")),
+            ("boots-plain", include_str!("../../../fixtures/items/boots-plain.txt")),
+            ("gloves", include_str!("../../../fixtures/items/gloves-en-translated.txt")),
+        ] {
+            let raw = engine.call("craft_analyze", json!({ "text": text })).await.unwrap();
+            let data: EngineItem = serde_json::from_value(raw).unwrap();
+            assert!(data.affixes.iter().all(|a| a.mod_id.is_some()), "{name}: unresolved mod");
+            let r = analyze(&data, &Options::default());
+            eprintln!("== {name}: grade {:.0} verdict {} ({})", r.grade, r.verdict, r.verdict_kind);
+            for s in &r.strategies {
+                eprintln!(
+                    "  {:<45} cost {:>6.1} improve {:>4.0}% exc {:>4.0}% worse {:>4.0}% Δ {:>6.2} lvl {}",
+                    s.title, s.cost_ex, 100.0 * s.p_improve, 100.0 * s.p_excellent, 100.0 * s.p_worse, s.expected_delta, s.max_level_req
+                );
+            }
+            for t in &r.targets {
+                eprintln!("  target {} v{:.2} {:.1}% / {:.1}% / {:.1}%", t.text, t.value, 100.0 * t.p_exalt, 100.0 * t.p_greater, 100.0 * t.p_perfect);
+            }
+            for t in &r.tips {
+                eprintln!("  tip [{}] {} — {}", t.kind, t.title, t.detail);
+            }
+        }
+    }
+
+    #[test]
+    fn corrupted_items_get_no_plans() {
+        let mut d = sample("RARE", json!([]));
+        d.item.corrupted = true;
+        let r = analyze(&d, &Options::default());
+        assert!(r.strategies.is_empty());
+        assert!(r.verdict.contains("corrompido"));
+    }
+}
