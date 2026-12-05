@@ -231,7 +231,7 @@ end
 -- Build a weighted-sum trade2 search for one slot using PoB's own Trader query generator.
 -- PoB tests every possible mod for that slot against the build and weights them by
 -- how much they improve the chosen stats (default: Full DPS x1, EHP x0.5).
--- params: { slot = "Boots", statWeights = [{stat, weightMult}], maxPrice, maxPriceType,
+-- params: { slot = "Boots", statWeights = [{stat, weightMult}], maxPrice, maxPriceType, maxLevel (default: the build's level),
 --           tradeType = "securable"|"available"|"online"|..., includeCorrupted, includeRunes }
 -- returns: { query = <trade2 search body "query" object>, error }
 local queryGen
@@ -253,6 +253,8 @@ function handlers.trade_query(p)
 		includeCorrupted = p.includeCorrupted == true,
 		includeRunes = p.includeRunes == true,
 		includeMirrored = false,
+		-- Only items the character can wear now: required level up to the build's level.
+		maxLevel = p.maxLevel or build.characterLevel,
 	})
 	if not queryGen.calcContext.co then
 		error("this slot is not supported for trade queries")

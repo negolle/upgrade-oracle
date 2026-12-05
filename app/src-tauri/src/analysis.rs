@@ -300,6 +300,9 @@ mod pipeline_tests {
         let generated = engine.call("trade_query", json!({ "slot": "Boots" })).await.unwrap();
         let q = trade::weighted_to_count(&generated["query"], 8, 3, Some(&generated["mods"]));
         assert_eq!(q["stats"][0]["type"], "count");
+        // Only items the character can wear: required level up to the build's.
+        let level = engine.call("build_profile", json!({})).await.unwrap()["level"].as_u64().unwrap();
+        assert_eq!(q["filters"]["req_filters"]["filters"]["lvl"]["max"].as_u64(), Some(level));
         assert_eq!(q["stats"][0]["filters"].as_array().unwrap().len(), 8);
         // Typical rolls from PoB turn into minimum values (the boots are worth something).
         assert!(q["stats"][0]["filters"].as_array().unwrap().iter().any(|f| f["value"]["min"].as_f64().is_some_and(|v| v > 0.0)));

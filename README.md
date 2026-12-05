@@ -27,7 +27,7 @@ Testes: `cd app/src-tauri && cargo test` (os testes que precisam do LuaJIT rodam
 
 Como funciona cada slot:
 
-1. O PoB calcula quais mods ajudam a build e monta a busca ponderada (`trade_query`).
+1. O PoB calcula quais mods ajudam a build e monta a busca ponderada (`trade_query`), só com itens de nível exigido até o nível do personagem.
 2. Sem login a busca ponderada é recusada (mesmo com dois mods), então ela vira uma busca `count`: pelo menos 3 dos 8 mods de maior impacto, ordenada pelo menor preço (`trade::weighted_to_count`). Cada mod pede um valor mínimo que carrega a sua parte do peso mínimo do PoB (o quanto o item atual vale), limitado à rolagem típica do mod; assim os mais baratos não são itens piores que o equipado. Se nada aparecer, o app busca de novo aceitando qualquer valor.
 3. Os 20 primeiros anúncios são baixados (2 fetches), convertidos em itens do PoB e simulados no slot.
 4. Pontuação = (% DPS × peso DPS + % EHP × peso defesa) ÷ preço em exalt. Avisos quando uma resistência sai do teto ou falta atributo para os requisitos.
