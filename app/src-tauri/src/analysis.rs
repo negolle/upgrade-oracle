@@ -300,9 +300,8 @@ mod pipeline_tests {
         let generated = engine.call("trade_query", json!({ "slot": "Boots" })).await.unwrap();
         let q = trade::weighted_to_count(&generated["query"], 8, 3, Some(&generated["mods"]));
         assert_eq!(q["stats"][0]["type"], "count");
-        // Only items the character can wear: required level up to the build's.
-        let level = engine.call("build_profile", json!({})).await.unwrap()["level"].as_u64().unwrap();
-        assert_eq!(q["filters"]["req_filters"]["filters"]["lvl"]["max"].as_u64(), Some(level));
+        // The fixture is a level 1 build in PoB's "Auto" level mode: no level filter.
+        assert!(q["filters"]["req_filters"].is_null());
         assert_eq!(q["stats"][0]["filters"].as_array().unwrap().len(), 8);
         // Typical rolls from PoB turn into minimum values (the boots are worth something).
         assert!(q["stats"][0]["filters"].as_array().unwrap().iter().any(|f| f["value"]["min"].as_f64().is_some_and(|v| v > 0.0)));
@@ -326,6 +325,10 @@ mod pipeline_tests {
                 score_swap(&cmp["base"], &r["stats"], &o, Some(price))
             })
             .collect();
+        // At level 85, only items the character can wear: required level up to 85.
+        engine.call("set_level", json!({ "level": 85 })).await.unwrap();
+        let generated = engine.call("trade_query", json!({ "slot": "Boots" })).await.unwrap();
+        assert_eq!(generated["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"], 85);
         // Vortex Spur (+100 life, 1 transmute) must be the best value of the three.
         let best = scored.iter().enumerate().max_by(|a, b| a.1.1.total_cmp(&b.1.1)).unwrap().0;
         assert_eq!(listings[best]["item_string"].as_str().unwrap().lines().nth(1), Some("Vortex Spur"));

@@ -200,6 +200,7 @@ function handlers.set_custom_mods(p)
 end
 function handlers.set_level(p)
 	build.characterLevel = p.level
+	build.characterLevelAutoMode = false
 	build.configTab:BuildModList()
 	build.buildFlag = true
 	runCallback("OnFrame")
@@ -234,6 +235,18 @@ end
 -- params: { slot = "Boots", statWeights = [{stat, weightMult}], maxPrice, maxPriceType, maxLevel (default: the build's level),
 --           tradeType = "securable"|"available"|"online"|..., includeCorrupted, includeRunes }
 -- returns: { query = <trade2 search body "query" object>, error }
+-- The character's level. Builds in PoB's "Auto" level mode keep a stale level in the file
+-- (often 1) until the GUI estimates it from the passive points, so estimate it here too.
+-- nil when unknown, so no level filter is applied.
+local function characterLevel()
+	if build.characterLevelAutoMode then
+		local ok, err = pcall(function() build:EstimatePlayerProgress() end)
+		if not ok then log("level estimate failed: " .. tostring(err)) end
+	end
+	local level = tonumber(build.characterLevel)
+	return level and level > 1 and level or nil
+end
+
 local queryGen
 function handlers.trade_query(p)
 	local slot = build.itemsTab.slots[p.slot]
@@ -254,7 +267,7 @@ function handlers.trade_query(p)
 		includeRunes = p.includeRunes == true,
 		includeMirrored = false,
 		-- Only items the character can wear now: required level up to the build's level.
-		maxLevel = p.maxLevel or build.characterLevel,
+		maxLevel = p.maxLevel or characterLevel(),
 	})
 	if not queryGen.calcContext.co then
 		error("this slot is not supported for trade queries")
@@ -265,6 +278,7 @@ function handlers.trade_query(p)
 	end
 	assert(result, "query generator did not finish")
 	result.seconds = os.clock() - t0
+	result.maxLevel = p.maxLevel or characterLevel()
 	-- Typical roll of each mod (the generator's mean stat diff over its weight), so a search
 	-- without login can ask for values that matter instead of any roll of the mod.
 	result.mods = {}
