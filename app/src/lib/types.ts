@@ -37,6 +37,8 @@ export interface Upgrade {
   score: number;
   gain: number;
   tradeUrl: string;
+  listingId: string;
+  whisper: string | null;
 }
 
 export type Progress =

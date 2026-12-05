@@ -525,6 +525,9 @@ Corrupted";
         // Worst first.
         assert_eq!(c.mods[0].level, Level::Perigo);
         assert_eq!(c.mods.last().unwrap().level, Level::Bom);
+        if let Ok(dir) = std::env::var("UO_DUMP") {
+            std::fs::write(format!("{dir}/waystone.json"), serde_json::to_string(&c).unwrap()).unwrap();
+        }
     }
 
     #[test]

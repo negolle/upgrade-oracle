@@ -42,14 +42,52 @@ pub fn fragment(target: &str, others: &[&str]) -> Option<String> {
                 break;
             }
             s.push(c);
-            if s.chars().count() >= 3 && !s.ends_with(' ') {
+            // At least one run of 3 letters: "g d" or "e r" would light up item names too.
+            let word_run = s.split(' ').any(|w| w.chars().count() >= 3);
+            if s.chars().count() >= 3 && !s.ends_with(' ') && word_run {
                 cands.push(s.clone());
             }
         }
     }
     cands.sort_by_key(|c| (c.chars().count(), !c.is_ascii(), c.clone()));
     cands.dedup();
-    cands.into_iter().find(|c| !others.iter().any(|o| o.contains(c.as_str())) && !NOISE.iter().any(|n| n.contains(c.as_str())))
+    let clean = |c: &str| !others.iter().any(|o| matches(o, c)) && !NOISE.iter().any(|n| matches(n, c));
+    if let Some(c) = cands.iter().find(|c| clean(c)) {
+        return Some(c.clone());
+    }
+    // No single piece is unique ("Monsters deal #% of Damage as Extra Cold" next to "Monsters
+    // deal ... Extra Fire" and "Gain ... Extra Cold Damage"): two pieces in order, "a.+b".
+    let short: Vec<&String> = cands.iter().filter(|c| c.chars().count() <= 8).take(60).collect();
+    let mut best: Option<String> = None;
+    for a in &short {
+        let Some(pos) = target.to_lowercase().find(a.as_str()) else { continue };
+        let rest = &target.to_lowercase()[pos + a.len()..];
+        for b in &short {
+            if !rest.contains(b.as_str()) {
+                continue;
+            }
+            let pair = format!("{a}.+{b}");
+            if best.as_ref().is_some_and(|x| x.len() <= pair.len()) {
+                continue;
+            }
+            if clean(&pair) {
+                best = Some(pair);
+            }
+        }
+    }
+    best
+}
+
+/// Does the search piece (plain text, or "a.+b") match this text?
+fn matches(text: &str, piece: &str) -> bool {
+    let mut rest = text;
+    for part in piece.split(".+") {
+        match rest.find(part) {
+            Some(i) => rest = &rest[i + part.len()..],
+            None => return false,
+        }
+    }
+    true
 }
 
 /// One thing the build wants from a vendor.
@@ -236,6 +274,7 @@ pub fn avoid(templates: &[String], t: &Translator) -> String {
 mod tests {
     use super::*;
     use crate::profile::ranger;
+    use crate::waystone;
     use serde_json::json;
 
     /// A small stat list in English and Portuguese, shaped like the trade site's.
@@ -259,6 +298,32 @@ mod tests {
             ("p", "Monsters deal #% of Damage as Extra Cold", "Monstros causam #% do Dano como Frio Adicional"),
             ("q", "Players have #% less Recovery Rate of Life and Energy Shield", "Jogadores têm #% a menos de Taxa de Recuperação de Vida e Escudo de Energia"),
             ("r", "#% increased Rarity of Items found in this Area", "#% de aumento de Raridade de Itens encontrados nesta Área"),
+            // Decoys, so the pieces look like the ones the real list gives.
+            ("s1", "#% increased Projectile Speed", "#% de aumento de Velocidade de Projéteis"),
+            ("s2", "#% increased Damage with Bows", "#% de aumento de Dano com Arcos"),
+            ("s3", "#% increased Energy Shield", "#% de aumento de Escudo de Energia"),
+            ("s4", "#% increased Elemental Damage", "#% de aumento de Dano Elemental"),
+            ("s5", "+#% to all Elemental Resistances", "+#% de todas as Resistências Elementais"),
+            ("s6", "#% increased Cold Damage", "#% de aumento de Dano de Frio"),
+            ("s7", "+# to Strength", "+# de Força"),
+            ("s8", "+# to Intelligence", "+# de Inteligência"),
+            ("s9", "#% increased Critical Hit Chance", "#% de aumento de Chance de Acerto Crítico"),
+            ("s10", "#% increased Armour", "#% de aumento de Armadura"),
+            ("s11", "#% reduced Damage taken from Projectiles", "#% de redução de Dano recebido de Projéteis"),
+            ("s12", "#% increased Mana Regeneration Rate", "#% de aumento de Taxa de Regeneração de Mana"),
+            ("s13", "# Life Regeneration per second", "# de Regeneração de Vida por segundo"),
+            ("s14", "#% increased Skill Speed", "#% de aumento de Velocidade de Habilidade"),
+            ("s15", "Leeches #% of Physical Damage as Life", "Rouba #% do Dano Físico como Vida"),
+            ("s16", "#% increased Stun Threshold", "#% de aumento de Limiar de Atordoamento"),
+            ("s17", "Adds # to # Physical Damage", "Adiciona # a # de Dano Físico"),
+            ("s18", "+# to Accuracy Rating", "+# de Precisão"),
+            ("s19", "#% increased Attack Damage", "#% de aumento de Dano de Ataque"),
+            ("s20", "Players are Cursed with Elemental Weakness", "Jogadores são Amaldiçoados com Fraqueza Elemental"),
+            ("s21", "Monsters have #% increased Area of Effect", "Monstros têm #% de aumento de Área de Efeito"),
+            ("s22", "#% increased Movement Speed while Sprinting", "#% de aumento de Velocidade de Movimento durante Corrida"),
+            ("s23", "Monsters deal #% of Damage as Extra Fire", "Monstros causam #% do Dano como Fogo Adicional"),
+            ("s24", "+# to maximum Mana", "+# de Mana máxima"),
+            ("s25", "Gain #% of Damage as Extra Cold Damage", "Recebe #% do Dano como Dano de Frio Adicional"),
         ];
         let list = |pt: bool| {
             json!({ "result": [{ "entries": rows.iter().map(|r| json!({ "id": r.0, "text": if pt { r.2 } else { r.1 } })).collect::<Vec<_>>() }] })
@@ -291,10 +356,15 @@ mod tests {
         assert!(s.text.starts_with('"') && s.text.ends_with('"') && s.text.chars().count() <= MAX_LEN, "{}", s.text);
         // Every piece matches its own stat and nothing outside its family.
         for w in &s.wants {
-            assert!(w.stat.contains(&w.piece), "{w:?}");
+            assert!(matches(&w.stat, &w.piece), "{w:?}");
         }
         assert!(!s.text.contains("melee") && !s.text.contains("fire damage"));
 
+        if let Ok(dir) = std::env::var("UO_DUMP") {
+            std::fs::write(format!("{dir}/vendor.json"), serde_json::to_string(&s).unwrap()).unwrap();
+            let bad = waystone::dangerous_templates(en.templates().map(|(k, _)| k), Some(&p));
+            std::fs::write(format!("{dir}/avoid.txt"), avoid(&bad, &en)).unwrap();
+        }
         let s = for_build(&p, &pt, "pt-BR");
         assert_eq!(s.wants.len(), 8, "{:?}", s.wants);
         assert!(s.wants.iter().any(|w| w.stat.contains("velocidade de movimento")));
