@@ -60,6 +60,16 @@ Limitações: a GGG não publica a chance real de cada mod no PoE2 (os arquivos 
 
 Testes: `cargo test` cobre tradução, regras e chances; `cargo test -- --include-ignored` também lê os itens de `fixtures/items/` no PoB. `cd poc && node craft-demo.mjs ../fixtures/items/boots-advanced.txt` mostra a análise do engine no terminal.
 
+## Waystones, busca do vendedor e alertas
+
+**Waystone no Alt+D.** Com o mouse sobre uma waystone, o mesmo Alt+D mostra se a build importada aguenta o mapa: cada mod ganha uma marca (não aguenta, perigoso, atenção, leve, bom) e o motivo ("monstros causam dano extra de frio e sua resistência a frio está 65% abaixo do teto"). O PoB devolve o que a build usa (`build_profile` no `engine/bridge.lua`: resistências e folga acima do teto, recuperação, tipo de dano, crítico, efeitos, maldições, armadura/evasão) e as regras de `app/src-tauri/src/waystone.rs` comparam por palavras, não por texto exato, então tiers e valores novos continuam funcionando. Mod que nenhuma regra conhece aparece sem marca. Sem build importada, as marcas são gerais. O painel também traz uma busca pronta para o baú ou o dispositivo de mapas que acende as waystones sem nenhum mod grave ou perigoso para a build; os mods vêm da lista de stats do trade, então seguem a liga atual.
+
+**Busca do vendedor (Alt+R).** Com a janela do vendedor aberta, Alt+R copia um texto de busca que acende os itens que a build quer: nível das habilidades da skill principal, dano do tipo principal, velocidade de movimento, resistências que faltam (a maior primeiro), vida ou escudo, atributos que faltam, crítico e velocidade de ataque ou conjuração. Nenhuma janela abre; é só colar com Ctrl+V. Para cada stat o app escolhe o menor pedaço do texto que nenhum outro stat tem (`vendor.rs`), no idioma do jogo (aprendido no último item lido) e dentro do limite de 250 letras da caixa de busca. O texto e cada pedaço aparecem na aba "Oráculo de itens".
+
+**Alertas de upgrade barato.** Desligados por padrão (Ajustes do Oráculo). Ligados, o app repete devagar a busca de "Buscar upgrades" (uma busca e um fetch por espaço, 20 s entre espaços, a cada 5 a 60 min) e guarda os anúncios que ganham pelo menos o "ganho mínimo" e custam até o "pagar no máximo". O aviso é uma linha discreta no topo do painel do item e da aba do Oráculo, e o ícone do app pisca na barra de tarefas; nenhuma janela abre sobre o jogo. A vigia pausa 30 s depois de cada Alt+D, espera a "Buscar upgrades" terminar e, se o trade pedir uma pausa, só volta na rodada seguinte (`alerts.rs`).
+
+Testes: `cargo test waystone vendor alerts profile` (o `profile_from_pob` precisa do LuaJIT e roda com `--include-ignored`).
+
 ## Oportunidades (lucro com revenda)
 
 A aba "Oportunidades" procura no trade itens que dá para comprar e revender com lucro. O app só lê os anúncios públicos, no ritmo que o site permite, e mostra o que achou. Comprar é sempre uma ação do jogador: o botão "Copiar compra" põe a mensagem do vendedor na área de transferência para colar no chat do jogo, e "trade" abre o anúncio no site. Nada é comprado, sussurrado ou clicado sozinho.

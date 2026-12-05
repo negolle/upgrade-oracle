@@ -1,3 +1,4 @@
+mod alerts;
 mod analysis;
 mod buildcode;
 mod craft;
@@ -8,8 +9,12 @@ mod i18n;
 mod oracle;
 mod pricecheck;
 mod prices;
+mod profile;
 mod trade;
+mod vendor;
+mod waystone;
 
+use alerts::{AlertsState, Watch};
 use analysis::{Analysis, AnalysisOptions, Progress};
 use engine::{Engine, EngineConfig};
 use serde_json::{Value, json};
@@ -21,6 +26,7 @@ use tokio::sync::Mutex;
 use oracle::{Oracle, OracleOptions, OracleResult};
 use pricecheck::PriceCheck;
 use prices::{PriceService, PriceSnapshot};
+use profile::BuildProfile;
 use trade::TradeClient;
 
 /// Contact shown in the User-Agent, as GGG asks of tools that use its site.
@@ -46,6 +52,15 @@ struct AppState {
     /// Profit finder ("Oportunidades"): stop flag and whether a scan is on.
     flip_cancel: Arc<AtomicBool>,
     flip_running: Arc<AtomicBool>,
+    /// What the imported build relies on (waystone marks, vendor search, alerts).
+    profile: std::sync::Mutex<Option<BuildProfile>>,
+    /// Equipped slots of the build the trade search supports (alerts watch these).
+    build_slots: std::sync::Mutex<Vec<String>>,
+    /// When the hotkey last read an item: the alert watch keeps quiet right after.
+    last_reading: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Cheap-upgrade alerts and a flag that wakes the watch early (new build, new options).
+    watch: Arc<Watch>,
+    watch_wake: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -98,8 +113,25 @@ async fn import_build(app: AppHandle, state: State<'_, AppState>, code: String) 
     let mut build = engine.call("load_build", json!({ "xml": xml })).await.map_err(|e| format!("{e:#}"))?;
     build["pobVersion"] = json!(engine.pob_version);
     state.build_imported.store(true, Ordering::SeqCst);
+    let profile = engine.call("build_profile", json!({})).await.ok().map(|v| BuildProfile::from_value(&v));
+    *state.profile.lock().unwrap() = profile;
+    *state.build_slots.lock().unwrap() = build["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["slot"].as_str())
+        .filter(|s| SEARCHABLE.contains(s))
+        .map(String::from)
+        .collect();
+    state.watch.reset();
+    state.watch_wake.store(true, Ordering::SeqCst);
+    let _ = app.emit("alerts", state.watch.snapshot());
     Ok(build)
 }
+
+/// Slots the trade search supports (same list as the app's `SEARCHABLE`).
+const SEARCHABLE: &[&str] =
+    &["Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt"];
 
 #[tauri::command]
 async fn list_leagues(state: State<'_, AppState>) -> Result<Vec<String>, String> {
@@ -436,19 +468,30 @@ fn oracle_options(state: State<'_, AppState>) -> OracleOptions {
 /// Updates weights, currency values and the hotkey. Returns the options in effect.
 #[tauri::command]
 fn set_oracle_options(app: AppHandle, state: State<'_, AppState>, options: OracleOptions) -> Result<OracleOptions, String> {
-    let old = state.oracle_options.lock().unwrap().hotkey.clone();
-    if options.hotkey != old {
-        if hotkey::is_game_copy(&options.hotkey) {
-            return Err("esse atalho é a cópia do próprio jogo; escolha outro".into());
+    let mut options = options;
+    options.alerts = options.alerts.clamped();
+    let old = state.oracle_options.lock().unwrap().clone();
+    if options.hotkey != old.hotkey || options.regex_hotkey != old.regex_hotkey {
+        for hk in [&options.hotkey, &options.regex_hotkey] {
+            if hotkey::is_game_copy(hk) {
+                return Err("esse atalho é a cópia do próprio jogo; escolha outro".into());
+            }
         }
-        if let Err(e) = register_hotkey(&app, &options.hotkey) {
-            // Keep the one that worked.
-            let _ = register_hotkey(&app, &old);
+        if options.hotkey.eq_ignore_ascii_case(&options.regex_hotkey) {
+            return Err("os dois atalhos são iguais; escolha outro".into());
+        }
+        if let Err(e) = register_hotkeys(&app, &options.hotkey, &options.regex_hotkey) {
+            // Keep the ones that worked.
+            let _ = register_hotkeys(&app, &old.hotkey, &old.regex_hotkey);
             return Err(e);
         }
     }
+    let alerts_changed = serde_json::to_value(&options.alerts).ok() != serde_json::to_value(&old.alerts).ok();
     *state.oracle_options.lock().unwrap() = options.clone();
     save_oracle_options(&app, &options);
+    if alerts_changed {
+        state.watch_wake.store(true, Ordering::SeqCst);
+    }
     Ok(options)
 }
 
@@ -532,6 +575,7 @@ enum OracleEvent {
     Reading { id: u64 },
     Result { id: u64, result: Box<OracleResult> },
     Error { id: u64, message: String },
+    Waystone { id: u64, check: Box<waystone::WaystoneCheck> },
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -572,7 +616,66 @@ fn on_hotkey(app: AppHandle) {
 }
 
 /// Price and analysis run side by side; each part shows up in the panel when it is ready.
+/// A waystone gets the waystone check instead.
 fn start_reading(app: AppHandle, text: String, id: u64) {
+    *app.state::<AppState>().last_reading.lock().unwrap() = Some(std::time::Instant::now());
+    remember_lang(&app, &text);
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if let Some(check) = waystone_check(&state, &text).await {
+            if state.reading.load(Ordering::SeqCst) == id {
+                let _ = app.emit("oracle", OracleEvent::Waystone { id, check: Box::new(check) });
+            }
+            return;
+        }
+        start_item_reading(app.clone(), text, id);
+    });
+}
+
+/// The game's language, from the item just read (the vendor search is written in it).
+fn remember_lang(app: &AppHandle, text: &str) {
+    let Some(lang) = i18n::detect(text) else { return };
+    let state = app.state::<AppState>();
+    let opts = {
+        let mut o = state.oracle_options.lock().unwrap();
+        if o.game_lang == lang.code() {
+            return;
+        }
+        o.game_lang = lang.code().into();
+        o.clone()
+    };
+    save_oracle_options(app, &opts);
+}
+
+fn lang_of(code: &str) -> i18n::Lang {
+    if code == "pt-BR" { i18n::Lang::PtBr } else { i18n::Lang::En }
+}
+
+/// Waystone check of a copied item, or None when it is not a waystone.
+async fn waystone_check(state: &AppState, text: &str) -> Option<waystone::WaystoneCheck> {
+    let lang = i18n::detect(text)?;
+    let translator = state.oracle.translator(&state.trade, lang).await.ok();
+    let english = match (lang, &translator) {
+        (i18n::Lang::En, _) => text.to_string(),
+        (_, Some(t)) => t.translate(text).text,
+        // No stat list: only the class line can tell.
+        (_, None) => text.lines().take(2).collect::<Vec<_>>().join("\n").replace("Pedras-Guia", "Waystones"),
+    };
+    if !waystone::is_waystone(&english) && !text.lines().next().is_some_and(|l| l.to_lowercase().contains("pedra")) {
+        return None;
+    }
+    let profile = state.profile.lock().unwrap().clone();
+    let local = if lang == i18n::Lang::En { None } else { translator.as_deref() };
+    let mut check = waystone::check(text, local, profile.as_ref());
+    if let Some(t) = &translator {
+        let bad = waystone::dangerous_templates(t.templates().map(|(en, _)| en), profile.as_ref());
+        let s = vendor::avoid(&bad, t);
+        check.avoid_search = (!s.is_empty()).then_some(s);
+    }
+    Some(check)
+}
+
+fn start_item_reading(app: AppHandle, text: String, id: u64) {
     let (a, t) = (app.clone(), text.clone());
     tauri::async_runtime::spawn(async move {
         let state = a.state::<AppState>();
@@ -607,17 +710,196 @@ fn read_item(app: AppHandle, state: State<'_, AppState>, text: String) -> u64 {
     id
 }
 
-fn register_hotkey(app: &AppHandle, shortcut: &str) -> Result<(), String> {
+fn register_hotkeys(app: &AppHandle, item: &str, regex: &str) -> Result<(), String> {
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
-    gs.on_shortcut(shortcut, |app, _sc, ev| {
+    gs.on_shortcut(item, |app, _sc, ev| {
         if ev.state == ShortcutState::Pressed {
             on_hotkey(app.clone());
         }
     })
-    .map_err(|e| format!("não foi possível registrar o atalho {shortcut}: {e}"))
+    .map_err(|e| format!("não foi possível registrar o atalho {item}: {e}"))?;
+    gs.on_shortcut(regex, |app, _sc, ev| {
+        if ev.state == ShortcutState::Pressed {
+            on_regex_hotkey(app.clone());
+        }
+    })
+    .map_err(|e| format!("não foi possível registrar o atalho {regex}: {e}"))
 }
+
+// ---------------------------------------------------------------------------------------------
+// Vendor search (Alt+R)
+
+async fn make_vendor_search(state: &AppState) -> Result<vendor::VendorSearch, String> {
+    let profile = state.profile.lock().unwrap().clone().ok_or("importe a build primeiro: a busca do vendedor sai dela")?;
+    let code = {
+        let o = state.oracle_options.lock().unwrap();
+        if o.game_lang.is_empty() { "en".to_string() } else { o.game_lang.clone() }
+    };
+    let lang = lang_of(&code);
+    let t = state.oracle.translator(&state.trade, lang).await.map_err(|e| format!("lista de mods do trade: {e:#}"))?;
+    Ok(vendor::for_build(&profile, &t, lang.code()))
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum VendorEvent {
+    Copied { search: Box<vendor::VendorSearch> },
+    Error { message: String },
+}
+
+/// Alt+R in the game: puts the vendor search on the clipboard, without opening any window
+/// (the player pastes it with Ctrl+V in the vendor's search box). Only errors show the panel.
+fn on_regex_hotkey(app: AppHandle) {
+    if !hotkey::game_focused() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let ev = match make_vendor_search(&state).await {
+            Ok(s) if s.text.is_empty() => VendorEvent::Error { message: "a build não pediu nada que dê para buscar no vendedor".into() },
+            Ok(s) => match copy_text(s.text.clone()) {
+                Ok(()) => VendorEvent::Copied { search: Box::new(s) },
+                Err(message) => VendorEvent::Error { message },
+            },
+            Err(message) => VendorEvent::Error { message },
+        };
+        if matches!(ev, VendorEvent::Error { .. }) {
+            show_oracle_window(&app);
+        }
+        let _ = app.emit("vendor", ev);
+    });
+}
+
+/// The vendor search for the screens (and the "Copiar" button).
+#[tauri::command]
+async fn vendor_search(state: State<'_, AppState>) -> Result<vendor::VendorSearch, String> {
+    make_vendor_search(&state).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cheap-upgrade alerts
+
+#[tauri::command]
+fn alerts_state(state: State<'_, AppState>) -> AlertsState {
+    state.watch.snapshot()
+}
+
+#[tauri::command]
+fn dismiss_alert(app: AppHandle, state: State<'_, AppState>, listing_id: String) {
+    state.watch.dismiss(&listing_id);
+    let _ = app.emit("alerts", state.watch.snapshot());
+}
+
+/// Sleeps up to `secs`, returning early when something wakes the watch.
+async fn watch_sleep(state: &AppState, secs: u64) {
+    for _ in 0..secs {
+        if state.watch_wake.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+/// The watch runs for the whole life of the app and does nothing while alerts are off.
+async fn alert_loop(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let emit = |status: &str, running: bool| {
+        state.watch.set_status(status, running);
+        let _ = app.emit("alerts", state.watch.snapshot());
+    };
+    loop {
+        let all = state.oracle_options.lock().unwrap().clone();
+        let opts = all.alerts.clone().clamped();
+        let imported = state.build_imported.load(Ordering::SeqCst);
+        if !opts.enabled {
+            emit("desligado", false);
+            watch_sleep(&state, 3600).await;
+            continue;
+        }
+        if !imported {
+            emit("importe a build para vigiar o trade", false);
+            watch_sleep(&state, 3600).await;
+            continue;
+        }
+        if state.running.load(Ordering::SeqCst) {
+            emit("esperando a busca de upgrades terminar", false);
+            watch_sleep(&state, 30).await;
+            continue;
+        }
+        let Ok(engine) = state.engine(&app).await else {
+            emit("o Path of Building não abriu", false);
+            watch_sleep(&state, 300).await;
+            continue;
+        };
+        let league = state.league().await;
+        let mut rates = analysis::default_rates();
+        if let Some(p) = state.prices_quick(&league).await {
+            rates.extend(p.rates());
+        }
+        let build_slots = state.build_slots.lock().unwrap().clone();
+        let slots: Vec<String> = if opts.slots.is_empty() {
+            build_slots
+        } else {
+            opts.slots.iter().filter(|s| build_slots.contains(s)).cloned().collect()
+        };
+        let analysis = Analysis { engine, trade: state.trade.clone(), cancel: Arc::new(AtomicBool::new(false)) };
+        let mut stopped = None;
+        for slot in &slots {
+            // The player is pricing items: leave the trade's limits to the hotkey.
+            loop {
+                let recent = state.last_reading.lock().unwrap().is_some_and(|t| t.elapsed() < alerts::QUIET_AFTER_READING);
+                if !recent {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+            if state.watch_wake.load(Ordering::SeqCst) || state.running.load(Ordering::SeqCst) {
+                break;
+            }
+            let label = SLOT_PT.iter().find(|(k, _)| k == slot).map(|(_, v)| *v).unwrap_or(slot);
+            emit(&format!("olhando {label}"), true);
+            let a = AnalysisOptions {
+                league: league.clone(),
+                slots: vec![slot.clone()],
+                dps_weight: all.dps_weight,
+                ehp_weight: all.ehp_weight,
+                listings_per_slot: 10,
+                rates: rates.clone(),
+            };
+            match alerts::watch_slot(&analysis, slot, &a).await {
+                Ok(found) => {
+                    if state.watch.offer(found, &opts, alerts::now()) > 0 {
+                        let _ = app.emit("alerts", state.watch.snapshot());
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+                        }
+                    }
+                }
+                Err((true, msg)) => {
+                    stopped = Some(msg);
+                    break;
+                }
+                Err((false, _)) => {}
+            }
+            watch_sleep(&state, alerts::SLOT_PAUSE.as_secs()).await;
+        }
+        state.watch.state.lock().unwrap().last_round = Some(alerts::now());
+        let status = match stopped {
+            Some(_) => format!("o trade pediu uma pausa: volto em {} min", opts.every_minutes),
+            None => format!("próxima olhada em {} min", opts.every_minutes),
+        };
+        emit(&status, false);
+        watch_sleep(&state, opts.every_minutes * 60).await;
+    }
+}
+
+const SLOT_PT: &[(&str, &str)] = &[
+    ("Weapon 1", "a arma"), ("Weapon 2", "a arma secundária"), ("Helmet", "o elmo"), ("Body Armour", "o peitoral"),
+    ("Gloves", "as luvas"), ("Boots", "as botas"), ("Amulet", "o amuleto"), ("Ring 1", "o anel 1"), ("Ring 2", "o anel 2"),
+    ("Belt", "o cinto"),
+];
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -645,11 +927,17 @@ pub fn run() {
                 reading: Arc::new(AtomicU64::new(0)),
                 flip_cancel: Arc::new(AtomicBool::new(false)),
                 flip_running: Arc::new(AtomicBool::new(false)),
+                profile: std::sync::Mutex::new(None),
+                build_slots: std::sync::Mutex::new(Vec::new()),
+                last_reading: std::sync::Mutex::new(None),
+                watch: Arc::new(Watch::default()),
+                watch_wake: Arc::new(AtomicBool::new(false)),
             });
-            if let Err(e) = register_hotkey(&handle, &opts.hotkey) {
+            if let Err(e) = register_hotkeys(&handle, &opts.hotkey, &opts.regex_hotkey) {
                 eprintln!("{e}");
             }
             save_oracle_options(&handle, &opts);
+            tauri::async_runtime::spawn(alert_loop(handle.clone()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -676,7 +964,10 @@ pub fn run() {
             flip_catalog,
             start_flip,
             stop_flip,
-            copy_text
+            copy_text,
+            vendor_search,
+            alerts_state,
+            dismiss_alert
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

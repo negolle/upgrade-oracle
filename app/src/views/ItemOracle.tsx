@@ -3,6 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { ItemPanel, ItemPanelWaiting } from "./ItemPanel";
 import { Glyph, Sigil } from "../ui/icons";
 import { analyzeText, resetOracle, useOracle } from "../lib/oracle";
+import type { AlertOptions } from "../lib/watch";
+import { AlertStrip, VendorSearchCard } from "./Watch";
+import { SLOT_LABELS } from "../lib/format";
 
 interface OracleOptions {
   dpsWeight: number;
@@ -11,6 +14,9 @@ interface OracleOptions {
   rates: Record<string, number>;
   hotkey: string;
   league: string;
+  regexHotkey: string;
+  gameLang: string;
+  alerts: AlertOptions;
 }
 
 /**
@@ -43,9 +49,10 @@ export function ItemOracle({ hasBuild }: { hasBuild: boolean }) {
   if (s.status !== "idle" && (s.result || s.price.status === "done" || s.status === "error")) {
     return (
       <div className="oracle-page">
+        <AlertStrip />
         <div className="oracle-toolbar">
           <span className="muted small">
-            {s.result ? <>Item lido {s.result.lang === "pt-BR" ? "do jogo em português" : "do jogo"}. </> : null}
+            {s.result ? <>Item lido {s.result.lang === "pt-BR" ? "do jogo em português" : "do jogo"}. </> : s.waystone ? <>Waystone lida. </> : null}
             Aperte {keys.map((k, i) => <span key={k}>{i > 0 && "+"}<kbd>{k}</kbd></span>)} em outro item para trocar.
           </span>
           <span className="spacer" />
@@ -65,6 +72,7 @@ export function ItemOracle({ hasBuild }: { hasBuild: boolean }) {
 
   return (
     <section className="oracle panel">
+      <AlertStrip />
       <div className="plaque"><span>Oráculo de itens</span></div>
       <div className="oracle-body">
         <Sigil className="oracle-sigil" />
@@ -94,11 +102,14 @@ export function ItemOracle({ hasBuild }: { hasBuild: boolean }) {
           </div>
         </div>
 
+        <VendorSearchCard hotkey={opts?.regexHotkey ?? "Alt+R"} hasBuild={hasBuild} />
+
         {opts && (
           <details className="oracle-settings">
             <summary>Ajustes do Oráculo</summary>
             <div className="settings-grid">
-              <HotkeyField value={opts.hotkey} onChange={(hotkey) => saveOptions({ ...opts, hotkey })} />
+              <HotkeyField label="Atalho do item" value={opts.hotkey} onChange={(hotkey) => saveOptions({ ...opts, hotkey })} />
+              <HotkeyField label="Atalho do vendedor" value={opts.regexHotkey} onChange={(regexHotkey) => saveOptions({ ...opts, regexHotkey })} />
               <label className="field">
                 <span className="field-label">Peso do dano <b>{opts.dpsWeight.toFixed(1)}</b></span>
                 <input type="range" min="0" max="2" step="0.1" value={opts.dpsWeight} onChange={(e) => saveOptions({ ...opts, dpsWeight: +e.target.value })} />
@@ -112,11 +123,13 @@ export function ItemOracle({ hasBuild }: { hasBuild: boolean }) {
                 <input type="range" min="0" max="2" step="0.1" value={opts.moveWeight} onChange={(e) => saveOptions({ ...opts, moveWeight: +e.target.value })} />
               </label>
             </div>
+            <AlertSettings value={opts.alerts} hasBuild={hasBuild} onChange={(alerts) => saveOptions({ ...opts, alerts })} />
             {optsMsg && <span className="error small">{optsMsg}</span>}
             <p className="muted small">
               O padrão Alt+D dá para apertar só com a mão esquerda, sem tirar a direita do mouse. O atalho funciona com o jogo
               em janela ou em tela cheia em janela. Ele só envia o Ctrl+Alt+C do próprio jogo, uma
-              vez por toque, e devolve o que estava na sua área de transferência.
+              vez por toque, e devolve o que estava na sua área de transferência. O atalho do vendedor só copia o texto da busca;
+              nenhuma janela abre, para você colar direto no jogo.
             </p>
           </details>
         )}
@@ -137,7 +150,7 @@ function comboOf(e: React.KeyboardEvent): string | null {
 }
 
 /** Click, press the keys, done. Warns when the keys need both hands or clash with the game. */
-function HotkeyField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function HotkeyField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   const [recording, setRecording] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -147,7 +160,7 @@ function HotkeyField({ value, onChange }: { value: string; onChange: (v: string)
   }, [shown]);
   return (
     <div className="field hotkey-field">
-      <span className="field-label">Atalho</span>
+      <span className="field-label">{label}</span>
       <button
         className={`hotkey-input ${recording ? "rec" : ""}`}
         onClick={() => setRecording(true)}
@@ -167,6 +180,53 @@ function HotkeyField({ value, onChange }: { value: string; onChange: (v: string)
         {recording ? "Aperte as teclas…" : shown.split("+").map((k, i) => <span key={k}>{i > 0 && "+"}<kbd>{k}</kbd></span>)}
       </button>
       {warnings.map((w) => <span key={w} className="hk-warn small"><Glyph.Warning /> {w}</span>)}
+    </div>
+  );
+}
+
+/** Cheap-upgrade alerts: off by default, slow on purpose (the trade site's limits are shared with Alt+D). */
+function AlertSettings({ value, hasBuild, onChange }: { value: AlertOptions; hasBuild: boolean; onChange: (v: AlertOptions) => void }) {
+  const slots = Object.keys(SLOT_LABELS);
+  return (
+    <div className="alert-settings">
+      <label className="check">
+        <input type="checkbox" checked={value.enabled} onChange={(e) => onChange({ ...value, enabled: e.target.checked })} />
+        <span>
+          <b>Avisar quando aparecer upgrade barato</b>
+          <span className="muted small"> O Oráculo olha o trade devagar, um espaço por vez, e mostra um aviso discreto aqui e no painel do item.{!hasBuild && " Precisa da build importada."}</span>
+        </span>
+      </label>
+      {value.enabled && (
+        <div className="settings-grid">
+          <label className="field">
+            <span className="field-label">Pagar no máximo (ex)</span>
+            <input type="number" min="0.5" step="1" value={value.maxPriceEx} onChange={(e) => onChange({ ...value, maxPriceEx: +e.target.value || 1 })} />
+          </label>
+          <label className="field">
+            <span className="field-label">Ganho mínimo <b>{value.minGain.toFixed(0)}</b></span>
+            <input type="range" min="1" max="30" step="1" value={value.minGain} onChange={(e) => onChange({ ...value, minGain: +e.target.value })} style={{ "--p": `${((value.minGain - 1) / 29) * 100}%` } as React.CSSProperties} />
+          </label>
+          <label className="field">
+            <span className="field-label">Olhar a cada</span>
+            <select value={value.everyMinutes} onChange={(e) => onChange({ ...value, everyMinutes: +e.target.value })}>
+              {[5, 10, 15, 30, 60].map((m) => <option key={m} value={m}>{m} min</option>)}
+            </select>
+          </label>
+          <label className="field">
+            <span className="field-label">Espaços</span>
+            <select value={value.slots.length === 1 ? value.slots[0] : ""} onChange={(e) => onChange({ ...value, slots: e.target.value ? [e.target.value] : [] })}>
+              <option value="">Todos da build</option>
+              {slots.map((s) => <option key={s} value={s}>{SLOT_LABELS[s]}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
+      {value.enabled && (
+        <p className="muted small">
+          Ganho = % de DPS × peso do dano + % de vida efetiva × peso da defesa. Cada rodada faz uma busca por espaço, espera 20 s
+          entre um e outro, pausa quando você usa o atalho do item e para até a próxima rodada se o trade pedir.
+        </p>
+      )}
     </div>
   );
 }

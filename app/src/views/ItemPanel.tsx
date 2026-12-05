@@ -8,6 +8,7 @@ import {
 import { fmtPrice, ago, SOURCE_LABEL } from "../lib/price";
 import { CURRENCY_LABELS } from "../lib/format";
 import { OracleReport, Currency } from "./OracleReport";
+import { WaystonePanel } from "./Waystone";
 import { Glyph, Sigil } from "../ui/icons";
 
 type Reading = Exclude<OracleState, { status: "idle" }>;
@@ -18,6 +19,11 @@ type Reading = Exclude<OracleState, { status: "idle" }>;
  * load side by side and each part fills in when it is ready.
  */
 export function ItemPanel({ state, compact }: { state: Reading; compact?: boolean }) {
+  if (state.waystone) return <WaystonePanel check={state.waystone} compact={compact} />;
+  return <ItemPanelBody state={state} compact={compact} />;
+}
+
+function ItemPanelBody({ state, compact }: { state: Reading; compact?: boolean }) {
   const result = state.result;
   const price = state.price;
   const p = price.status === "done" ? price.price : null;
@@ -75,11 +81,11 @@ function PriceCard({ price }: { price: PriceState }) {
   if (price.status === "loading") return <Card label="Preço"><Loading text="consultando…" /></Card>;
   if (price.status === "waiting")
     return <Card label="Preço"><Loading text={`limite do trade: ${price.seconds}s`} /></Card>;
-  if (price.status === "error")
+  if (price.status === "error" || price.status === "skipped")
     return (
       <Card label="Preço" cls="off">
         <span className="sum-v">–</span>
-        <span className="sum-s muted" title={price.message}>sem preço</span>
+        <span className="sum-s muted" title={price.status === "error" ? price.message : undefined}>sem preço</span>
       </Card>
     );
   const p = price.price;

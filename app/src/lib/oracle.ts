@@ -172,8 +172,33 @@ export interface FlipHint {
   lines: string[];
 }
 
+export type WaystoneLevel = "grave" | "perigo" | "atencao" | "leve" | "neutro" | "bom";
+
+export interface WaystoneMod {
+  text: string;
+  en: string;
+  level: WaystoneLevel;
+  reason: string;
+}
+
+/** Waystone check (backend `waystone::WaystoneCheck`). */
+export interface WaystoneCheck {
+  name: string;
+  tier: number | null;
+  itemLevel: number | null;
+  corrupted: boolean;
+  properties: string[];
+  mods: WaystoneMod[];
+  verdict: "nao" | "cuidado" | "ok";
+  verdictTitle: string;
+  verdictDetail: string;
+  build: string | null;
+  avoidSearch: string | null;
+}
+
 export type PriceState =
   | { status: "loading" }
+  | { status: "skipped" }
   | { status: "waiting"; seconds: number }
   | { status: "done"; price: PriceCheck }
   | { status: "error"; message: string };
@@ -185,6 +210,8 @@ export type OracleState =
       status: "reading" | "done" | "error";
       id: number;
       result?: OracleResult;
+      /** Set instead of `result` when the item is a waystone. */
+      waystone?: WaystoneCheck;
       message?: string;
       price: PriceState;
     };
@@ -192,7 +219,8 @@ export type OracleState =
 type OracleEvent =
   | { kind: "reading"; id: number }
   | { kind: "result"; id: number; result: OracleResult }
-  | { kind: "error"; id: number; message: string };
+  | { kind: "error"; id: number; message: string }
+  | { kind: "waystone"; id: number; check: WaystoneCheck };
 
 type PriceEvent =
   | { kind: "waiting"; id: number; seconds: number }
@@ -217,7 +245,8 @@ function ensureListening() {
       return;
     }
     if (state.status === "idle" || p.id !== state.id) return;
-    if (p.kind === "result") set({ ...state, status: "done", result: p.result, message: undefined });
+    if (p.kind === "waystone") set({ status: "done", id: p.id, waystone: p.check, price: { status: "skipped" } });
+    else if (p.kind === "result") set({ ...state, status: "done", result: p.result, message: undefined });
     else set({ ...state, status: "error", message: p.message });
   }).catch(() => {
     listening = false;
