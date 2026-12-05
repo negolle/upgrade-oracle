@@ -5,7 +5,18 @@ const fmt = (v?: number) => (v == null ? "—" : Math.round(v).toLocaleString("p
 const RES_CAP = 75;
 
 /** Character sheet: identity, the four numbers that matter and resistances against the cap. */
-export function BuildHeader({ build, onChangeBuild }: { build: BuildSummary; onChangeBuild: () => void }) {
+export function BuildHeader({
+  build,
+  onChangeBuild,
+  onRefresh,
+  refreshing,
+}: {
+  build: BuildSummary;
+  onChangeBuild: () => void;
+  /** Re-imports the same character from the account (after playing, swapping gear…). */
+  onRefresh?: () => void;
+  refreshing?: boolean;
+}) {
   const s = build.stats;
   const cls = [build.ascendancy, build.className].find((c) => c && c !== "None") ?? "Build";
   const base = build.ascendancy && build.className && build.ascendancy !== build.className ? build.className : null;
@@ -18,10 +29,16 @@ export function BuildHeader({ build, onChangeBuild }: { build: BuildSummary; onC
           <div className="sheet-sub">
             <span>Nível {build.level ?? "?"}</span>
             {base && <span>{base}</span>}
+            {build.source && <span className="char-name">{build.source.character}</span>}
             {build.mainSkill && <span className="skill">{build.mainSkill}</span>}
             <span className="muted">PoB {build.pobVersion}</span>
           </div>
         </div>
+        {onRefresh && (
+          <button className="btn quiet small" onClick={onRefresh} disabled={refreshing} title="Busca o personagem de novo na conta, com o equipamento de agora">
+            <Glyph.Rune /> {refreshing ? "Atualizando…" : "Atualizar da conta"}
+          </button>
+        )}
         <button className="btn quiet small" onClick={onChangeBuild}>
           <Glyph.Scroll /> Trocar build
         </button>

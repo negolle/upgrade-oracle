@@ -105,6 +105,39 @@ function handlers.load_build(p)
 	}
 end
 
+-- params: { character = <"character" object of GGG's /character/poe2/{name}> }
+-- Imports the way PoB's own Import tab does ("Passive Tree and Jewels", then
+-- "Items and Skills", clearing what was there), into a fresh build.
+function handlers.load_character(p)
+	local char = p.character
+	assert(type(char) == "table", "character is required")
+	assert(type(char.passives) == "table" and type(char.equipment) == "table", "character without passives or equipment")
+	newBuild()
+	local tab = build.importTab
+	tab.controls.charImportTreeClearJewels.state = true
+	tab.controls.charImportItemsClearItems.state = true
+	tab.controls.charImportItemsClearSkills.state = true
+	-- The API names ascendancies by internal id ("Ranger1"); PoB wants "Deadeye".
+	local asc = build.latestTree.internalAscendNameMap[char.class]
+	if asc then char.class = asc.ascendClass.name end
+	char.jewels = char.jewels or {}
+	char.skills = char.skills or {}
+	char.passives.specialisations = char.passives.specialisations or {}
+	char.passives.skill_overrides = char.passives.skill_overrides or {}
+	char.passives.quest_stats = char.passives.quest_stats or {}
+	tab:ImportPassiveTreeAndJewels(char)
+	tab:ImportItemsAndSkills(char)
+	runCallback("OnFrame")
+	return {
+		className = build.spec and build.spec.curClassName,
+		ascendancy = build.spec and build.spec.curAscendClassName,
+		level = build.characterLevel,
+		mainSkill = mainSkillName(),
+		stats = currentStats(),
+		items = equippedItems(),
+	}
+end
+
 function handlers.socket_groups()
 	local groups = {}
 	for i, g in ipairs(build.skillsTab.socketGroupList) do

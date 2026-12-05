@@ -1,6 +1,6 @@
 # Upgrade Oracle
 
-App desktop para Path of Exile 2: você cola o código da build do Path of Building, e o app busca no trade itens que melhoram a build, simula cada troca no próprio PoB e mostra uma lista ordenada por custo-benefício.
+App desktop para Path of Exile 2: você importa o personagem da sua conta ou cola o código da build do Path of Building, e o app busca no trade itens que melhoram a build, simula cada troca no próprio PoB e mostra uma lista ordenada por custo-benefício.
 
 > This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 
@@ -38,6 +38,20 @@ Instalador Windows: o workflow `.github/workflows/windows.yml` compila o LuaJIT 
 Publicar uma versão: aumente `version` em `app/src-tauri/tauri.conf.json`, `app/src-tauri/Cargo.toml` e `app/package.json` e envie o commit para a branch `release`. O workflow gera o instalador assinado e cria a release `vX.Y.Z` com o `latest.json`; quem já tem o app recebe a atualização ao abrir.
 
 Pendências conhecidas: a cotação das moedas é uma tabela fixa e aproximada (`analysis::default_rates`).
+
+## Importar o personagem da conta
+
+Na aba "Da sua conta" o app entra na conta do Path of Exile pelo login oficial da GGG (OAuth 2.1, cliente público com PKCE, o mesmo tipo de login do Path of Building), lista os personagens de PoE2 (`GET /character/poe2`) e importa o escolhido (`/character/poe2/{nome}`) com o próprio importador do PoB (`load_character` em `engine/bridge.lua`, que chama a aba Import do PoB). O botão "Atualizar da conta" busca o personagem de novo depois de jogar. Colar o código continua na aba "Colar código do PoB".
+
+A senha só é digitada na página da GGG, no navegador. O app guarda os tokens (acesso por 10 horas, renovação por 7 dias) em `poe-account.json` na pasta de configuração e só os envia a pathofexile.com.
+
+Falta a GGG aprovar o app: ela [não está aceitando cadastros novos](https://www.pathofexile.com/developer/docs) agora. Quando aprovar:
+
+1. Cadastrar o app como **cliente público** com escopos `account:profile` e `account:characters` e redirecionamento `http://127.0.0.1:49515/callback`.
+2. Pôr o client id na variável do repositório `UO_OAUTH_CLIENT_ID` (Settings > Secrets and variables > Actions > Variables). Não é segredo.
+3. Publicar uma versão nova. Sem o client id, a aba mostra "aguardando aprovação da GGG".
+
+Para testar localmente: `UO_OAUTH_CLIENT_ID=... UO_OAUTH_PORT=49515 npm run tauri dev`. O personagem de exemplo em `fixtures/character-ranger.json` (feito por `poc/make-character-fixture.lua`) testa o importador sem rede.
 
 ## Oráculo de itens (Alt+P)
 

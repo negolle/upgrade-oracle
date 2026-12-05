@@ -76,6 +76,9 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Client id GGG gives the app for "Entrar com a conta" (public, not a secret).
+          # Empty until GGG approves the app; the button then says it is waiting.
+          UO_OAUTH_CLIENT_ID: ${{ vars.UO_OAUTH_CLIENT_ID }}
         run: |
           # Without the signing key (forks, or before the secret exists) build without
           # updater artifacts instead of failing.

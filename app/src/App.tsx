@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AnalysisOptions, BuildSummary, Progress, Upgrade } from "./lib/types";
+import type { AccountState, AnalysisOptions, BuildSummary, Progress, Upgrade } from "./lib/types";
 import { SEARCHABLE, SLOT_LABELS } from "./lib/format";
 import { UpdateBanner } from "./UpdateBanner";
 import { Tutorial } from "./Tutorial";
@@ -9,6 +9,7 @@ import { PaperDoll, type SlotState } from "./views/PaperDoll";
 import { BuildHeader } from "./views/BuildHeader";
 import { UpgradeList } from "./views/Upgrades";
 import { ItemOracle } from "./views/ItemOracle";
+import { AccountImport } from "./views/AccountImport";
 import { useOracle } from "./lib/oracle";
 import { Glyph, Sigil } from "./ui/icons";
 import { TooltipProvider } from "./ui/Tooltip";
@@ -29,6 +30,10 @@ function App() {
   const [importing, setImporting] = useState(false);
   const [importOpen, setImportOpen] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Path of Exile account (GGG's official login) and which import the panel shows.
+  const [account, setAccount] = useState<AccountState | null>(null);
+  const [importMode, setImportMode] = useState<"account" | "code">("code");
+  const [importingChar, setImportingChar] = useState<string | null>(null);
 
   const [leagues, setLeagues] = useState<string[]>([]);
   const [league, setLeague] = useState("");
@@ -50,6 +55,15 @@ function App() {
   useEffect(() => {
     if (oracle.status === "reading") setView("oracle");
   }, [oracle.status]);
+
+  useEffect(() => {
+    invoke<AccountState>("account_status")
+      .then((a) => {
+        setAccount(a);
+        if (a.available) setImportMode("account");
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     invoke<{ loggedIn: boolean }>("auth_status").then((a) => setLoggedIn(a.loggedIn)).catch(() => {});
@@ -131,22 +145,42 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  function applyBuild(b: BuildSummary) {
+    setBuild(b);
+    // A character from the account brings its league along.
+    const charLeague = b.source?.league;
+    if (charLeague && leagues.includes(charLeague)) setLeague(charLeague);
+    setTutorialOpen(false);
+    setImportOpen(false);
+    setSelected(b.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)));
+    setUpgrades([]);
+    setSlotStatus({});
+    setSlotFilter("all");
+  }
+
   async function importBuild() {
     setImporting(true);
     setError(null);
     try {
-      const b = await invoke<BuildSummary>("import_build", { code });
-      setBuild(b);
-      setTutorialOpen(false);
-      setImportOpen(false);
-      setSelected(b.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)));
-      setUpgrades([]);
-      setSlotStatus({});
-      setSlotFilter("all");
+      applyBuild(await invoke<BuildSummary>("import_build", { code }));
     } catch (e) {
       setError(String(e));
     } finally {
       setImporting(false);
+    }
+  }
+
+  /** Imports a character from the account; also used to refresh it after playing. */
+  async function importCharacter(name: string) {
+    setImportingChar(name);
+    setError(null);
+    try {
+      applyBuild(await invoke<BuildSummary>("import_character", { name }));
+    } catch (e) {
+      setError(String(e));
+      invoke<AccountState>("account_status").then(setAccount).catch(() => {});
+    } finally {
+      setImportingChar(null);
     }
   }
 
@@ -265,11 +299,39 @@ function App() {
                     <div className="import-hero">
                       <h2>Descubra o próximo upgrade da sua build</h2>
                       <p className="muted">
-                        Cole o código do Path of Building. O Oráculo lê o seu equipamento, busca no trade e simula cada
-                        item na sua build para mostrar o que vale cada exalt.
+                        Traga o seu personagem da conta do Path of Exile ou cole o código do Path of Building. O Oráculo
+                        lê o seu equipamento, busca no trade e simula cada item na sua build para mostrar o que vale cada
+                        exalt.
                       </p>
                     </div>
                   )}
+                  <div className="import-modes" role="tablist">
+                    <button role="tab" aria-selected={importMode === "account"} className={importMode === "account" ? "on" : ""} onClick={() => setImportMode("account")}>
+                      <Glyph.Key /> Da sua conta
+                      {account && !account.available && <span className="soon">em breve</span>}
+                    </button>
+                    <button role="tab" aria-selected={importMode === "code"} className={importMode === "code" ? "on" : ""} onClick={() => setImportMode("code")}>
+                      <Glyph.Scroll /> Colar código do PoB
+                    </button>
+                  </div>
+                  {importMode === "account" ? (
+                    <>
+                      <AccountImport
+                        account={account}
+                        setAccount={setAccount}
+                        importing={importingChar}
+                        onImport={importCharacter}
+                        onUseCode={() => setImportMode("code")}
+                      />
+                      {(build || error) && (
+                        <div className="row">
+                          {build && <button className="btn quiet" onClick={() => setImportOpen(false)}>Cancelar</button>}
+                          {error && <span className="error">{error}</span>}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                  <>
                   <label htmlFor="code" className="field-label">Código da build do Path of Building</label>
                   <div className="inscription">
                     <textarea
@@ -291,10 +353,19 @@ function App() {
                     {error && <span className="error">{error}</span>}
                   </div>
                   <Tutorial open={tutorialOpen} onToggle={() => setTutorialOpen((o) => !o)} />
+                  </>
+                  )}
                 </section>
               )}
 
-              {build && <BuildHeader build={build} onChangeBuild={() => setImportOpen((o) => !o)} />}
+              {build && (
+                <BuildHeader
+                  build={build}
+                  onChangeBuild={() => setImportOpen((o) => !o)}
+                  refreshing={!!importingChar}
+                  onRefresh={build.source && account?.loggedIn ? () => importCharacter(build.source!.character) : undefined}
+                />
+              )}
 
               {build && (
                 <section className="ritual panel">

@@ -5,6 +5,7 @@ mod engine;
 mod hotkey;
 mod i18n;
 mod oracle;
+mod poeaccount;
 mod trade;
 
 use analysis::{Analysis, AnalysisOptions, Progress};
@@ -33,6 +34,7 @@ struct AppState {
     oracle_options: std::sync::Mutex<OracleOptions>,
     /// Set once the player imports a build; until then items are judged by tier only.
     build_imported: AtomicBool,
+    account: poeaccount::PoeAccount,
 }
 
 impl AppState {
@@ -53,10 +55,56 @@ impl AppState {
 #[tauri::command]
 async fn import_build(app: AppHandle, state: State<'_, AppState>, code: String) -> Result<Value, String> {
     let xml = buildcode::decode(&code).map_err(|e| format!("{e:#}"))?;
-    let engine = state.engine(&app).await?;
-    let mut build = engine.call("load_build", json!({ "xml": xml })).await.map_err(|e| format!("{e:#}"))?;
+    load_into_pob(&app, &state, "load_build", json!({ "xml": xml })).await
+}
+
+async fn load_into_pob(app: &AppHandle, state: &AppState, method: &str, params: Value) -> Result<Value, String> {
+    let engine = state.engine(app).await?;
+    let mut build = engine.call(method, params).await.map_err(|e| format!("{e:#}"))?;
     build["pobVersion"] = json!(engine.pob_version);
     state.build_imported.store(true, Ordering::SeqCst);
+    Ok(build)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Path of Exile account (GGG's official API, as Path of Building uses it)
+
+#[tauri::command]
+async fn account_status(state: State<'_, AppState>) -> Result<poeaccount::AccountState, String> {
+    Ok(state.account.state().await)
+}
+
+/// Opens GGG's authorization page in the browser and waits for the player to come back.
+#[tauri::command]
+async fn account_login(app: AppHandle, state: State<'_, AppState>) -> Result<poeaccount::AccountState, String> {
+    use tauri_plugin_opener::OpenerExt;
+    state
+        .account
+        .login(|url| app.opener().open_url(url, None::<&str>).map_err(|e| anyhow::anyhow!("não foi possível abrir o navegador ({e})")))
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let _ = app.get_webview_window("main").map(|w| w.set_focus());
+    Ok(state.account.state().await)
+}
+
+#[tauri::command]
+async fn account_logout(state: State<'_, AppState>) -> Result<poeaccount::AccountState, String> {
+    state.account.logout().await;
+    Ok(state.account.state().await)
+}
+
+#[tauri::command]
+async fn account_characters(state: State<'_, AppState>) -> Result<Vec<poeaccount::CharacterInfo>, String> {
+    state.account.characters().await.map_err(|e| format!("{e:#}"))
+}
+
+/// Downloads a character from the account and imports it the way PoB's Import tab does.
+#[tauri::command]
+async fn import_character(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<Value, String> {
+    let character = state.account.character(&name).await.map_err(|e| format!("{e:#}"))?;
+    let league = character["league"].clone();
+    let mut build = load_into_pob(&app, &state, "load_character", json!({ "character": character })).await?;
+    build["source"] = json!({ "character": name, "league": league });
     Ok(build)
 }
 
@@ -347,6 +395,8 @@ pub fn run() {
             let handle = app.handle().clone();
             let opts = load_oracle_options(&handle);
             let cache = handle.path().app_cache_dir().ok();
+            let account_store = handle.path().app_config_dir().ok().map(|d| d.join("poe-account.json"));
+            let account = poeaccount::PoeAccount::new(&contact(), account_store)?;
             app.manage(AppState {
                 engine: Mutex::new(None),
                 trade,
@@ -355,6 +405,7 @@ pub fn run() {
                 oracle: Oracle::new(cache),
                 oracle_options: std::sync::Mutex::new(opts.clone()),
                 build_imported: AtomicBool::new(false),
+                account,
             });
             if let Err(e) = register_hotkey(&handle, &opts.hotkey) {
                 eprintln!("{e}");
@@ -363,6 +414,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             import_build,
+            account_status,
+            account_login,
+            account_logout,
+            account_characters,
+            import_character,
             list_leagues,
             default_rates,
             start_analysis,
