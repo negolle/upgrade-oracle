@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   list, pct, currencyOfStep, SIDE_PT, SLOT_PT,
   type OracleAffix, type OracleResult, type Strategy, type Target, type Tip,
@@ -10,10 +10,16 @@ import { currencyArt, useArt } from "../lib/art";
 /** Real currency art when known, the drawn orb otherwise. `tier` marks Greater/Perfect. */
 function Currency({ id, tier, title }: { id: string; tier?: "greater" | "perfect"; title?: string }) {
   const src = currencyArt(id);
-  const [broken, setBroken] = useState(false);
+  const [state, setState] = useState<"loading" | "ok" | "broken">("loading");
+  useEffect(() => setState("loading"), [src]);
+  // The drawn orb stays until the real art has actually loaded, so a slow or blocked
+  // image never shows the browser's broken-image frame.
   return (
     <span className={`cur-ic ${tier ?? ""}`} title={title}>
-      {src && !broken ? <img src={src} alt="" onError={() => setBroken(true)} /> : <CurrencyOrb currency={id} />}
+      {src && state !== "broken" && (
+        <img src={src} alt="" hidden={state !== "ok"} onLoad={() => setState("ok")} onError={() => setState("broken")} />
+      )}
+      {state !== "ok" && <CurrencyOrb currency={id} />}
       {tier && <i>{tier === "greater" ? "M" : "P"}</i>}
     </span>
   );
@@ -111,7 +117,8 @@ function AnnotatedItem({ result, maxValue }: { result: OracleResult; maxValue: n
   const [title, base] = it.name.includes(", ") ? it.name.split(", ") : [it.name, ""];
   const kind = KIND_BY_TYPE[it.type] ?? weaponKind(it.type, it.base);
   const art = useArt({ name: it.name, base: it.base, rarity });
-  const [artBroken, setArtBroken] = useState(false);
+  const [artState, setArtState] = useState<"loading" | "ok" | "broken">("loading");
+  useEffect(() => setArtState("loading"), [art]);
   const rows = (side: "Prefix" | "Suffix", open: number) => (
     <>
       {affixes.filter((a) => a.type === side).map((a, i) => <AffixRow key={`${side}${i}`} a={a} maxValue={maxValue} />)}
@@ -133,7 +140,10 @@ function AnnotatedItem({ result, maxValue }: { result: OracleResult; maxValue: n
       <div className="body">
         <div className="item-meta">
           <span className={`item-art r-${rarity}`}>
-            {art && !artBroken ? <img src={art} alt="" onError={() => setArtBroken(true)} /> : <Silhouette kind={kind} tone={color} className="item-sil" />}
+            {art && artState !== "broken" && (
+              <img src={art} alt="" hidden={artState !== "ok"} onLoad={() => setArtState("ok")} onError={() => setArtState("broken")} />
+            )}
+            {artState !== "ok" && <Silhouette kind={kind} tone={color} className="item-sil" />}
           </span>
           <div>
             <div>Nível do item <b>{it.itemLevel}</b></div>
