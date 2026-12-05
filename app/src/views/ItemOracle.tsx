@@ -1,4 +1,3 @@
-import { FrameCorners } from "./PaperDoll";
 import { Glyph, Sigil } from "../ui/icons";
 
 /**
@@ -7,8 +6,7 @@ import { Glyph, Sigil } from "../ui/icons";
  */
 export function ItemOracle() {
   return (
-    <section className="oracle frame">
-      <FrameCorners />
+    <section className="oracle panel">
       <div className="plaque"><span>Oráculo de itens</span></div>
       <div className="oracle-body">
         <Sigil className="oracle-sigil" />

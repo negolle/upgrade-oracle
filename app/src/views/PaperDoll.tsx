@@ -3,6 +3,7 @@ import { SEARCHABLE, SLOT_LABELS } from "../lib/format";
 import { RARITY_COLOR, rarityOf, splitName } from "../lib/item";
 import { Corner, Silhouette, weaponKind, type SilhouetteKind } from "../ui/icons";
 import { ItemCard, useTooltip } from "../ui/Tooltip";
+import { useArt } from "../lib/art";
 
 export type SlotState = "idle" | "queued" | "running" | "done" | "error";
 
@@ -54,8 +55,7 @@ export interface DollProps {
 export function PaperDoll(p: DollProps) {
   const bySlot = new Map(p.items.map((i) => [i.slot, i]));
   return (
-    <div className="doll-frame frame">
-      <FrameCorners />
+    <div className="doll panel">
       <div className="plaque"><span>Equipamento</span></div>
       <div className="doll-stage">
         <Cathedral />
@@ -86,6 +86,7 @@ function SlotCell({ cell, item, selected, status, found, locked, focus, onToggle
     : cell.kind;
   const label = SLOT_LABELS[cell.slot] ?? EXTRA_LABELS[cell.slot] ?? cell.slot;
   const [title] = item ? splitName(item.name, item.base) : [""];
+  const art = useArt({ name: title, base: item?.base, rarity });
 
   const tip = useTooltip(() =>
     item ? (
@@ -126,11 +127,12 @@ function SlotCell({ cell, item, selected, status, found, locked, focus, onToggle
       {...tip}
     >
       <span className="slot-inner">
-        <Silhouette kind={kind} tone={tone} empty={!item} className="slot-art" />
-        {item && cell.w >= 2 && <span className="slot-name">{title}</span>}
-        {!item && cell.w >= 2 && <span className="slot-label">{label}</span>}
+        {art ? (
+          <img className="slot-img" src={art} alt="" draggable={false} />
+        ) : (
+          <Silhouette kind={kind} empty className="slot-art" />
+        )}
       </span>
-      {searchable && <span className="seal" aria-hidden="true" />}
       {st?.state === "running" && <span className="scan" aria-hidden="true" />}
       {count > 0 && (
         <span

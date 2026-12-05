@@ -21,10 +21,10 @@ export interface ModLine {
 }
 
 export const RARITY_COLOR: Record<Rarity, string> = {
-  normal: "#d6d2c8",
-  magic: "#8f9dff",
-  rare: "#f0de7a",
-  unique: "#d0803e",
+  normal: "#c8c8c8",
+  magic: "#8888ff",
+  rare: "#ffff77",
+  unique: "#af6025",
 };
 
 export function rarityOf(value?: string): Rarity {

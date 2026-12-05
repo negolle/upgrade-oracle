@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/Tutorial.tsx","./src/UpdateBanner.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/lib/art.ts","./src/lib/format.ts","./src/lib/item.ts","./src/lib/types.ts","./src/ui/Tooltip.tsx","./src/ui/icons.tsx","./src/views/BuildHeader.tsx","./src/views/ItemOracle.tsx","./src/views/PaperDoll.tsx","./src/views/Upgrades.tsx"],"version":"6.0.3"}
