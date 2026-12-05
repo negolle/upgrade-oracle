@@ -139,8 +139,10 @@ impl Engine {
             });
         }
 
-        // The first line is the ready banner.
-        let first = stdout.next_line().await?;
+        // The first line is the ready banner (or a startup error). PoB takes a few seconds.
+        let first = tokio::time::timeout(std::time::Duration::from_secs(90), stdout.next_line())
+            .await
+            .map_err(|_| anyhow!("o Path of Building não respondeu em 90 s"))??;
         let banner: Value = match first {
             Some(line) => serde_json::from_str(&line)?,
             None => {
@@ -148,6 +150,10 @@ impl Engine {
                 bail!("o Path of Building fechou ao iniciar:\n{tail}");
             }
         };
+        if let Some(err) = banner.get("error").and_then(|e| e.as_str()) {
+            let tail = log_tail.lock().await.join("\n");
+            bail!("{err}\n{tail}");
+        }
         let pob_version = banner["result"]["pobVersion"].as_str().unwrap_or("?").to_string();
 
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));

@@ -15,8 +15,19 @@ end
 -- PoB talks a lot through print/ConPrintf; keep stdout clean for the protocol.
 print = log
 
+-- If PoB fails to start, HeadlessWrapper prints the error and waits on io.read for a key
+-- press, which would hang us (stdin is our request pipe). Make that read return at once.
+local realRead = io.read
+io.read = function() return nil end
 dofile("HeadlessWrapper.lua")
+io.read = realRead
 function ConPrintf(fmt, ...) log(string.format(fmt, ...)) end
+
+if not build or (__mainObject__ and __mainObject__.promptMsg) then
+	stdout:write(require("dkjson").encode({ error = "PoB failed to start: " .. tostring(__mainObject__ and __mainObject__.promptMsg) }), "\n")
+	stdout:flush()
+	os.exit(1)
+end
 
 local json = require("dkjson")
 

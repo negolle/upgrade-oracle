@@ -61,6 +61,7 @@ jobs:
         run: node scripts/stage-engine.mjs
 
       - name: Testes (inclui PoB rodando no Windows)
+        timeout-minutes: 15
         working-directory: app/src-tauri
         shell: pwsh
         env:
