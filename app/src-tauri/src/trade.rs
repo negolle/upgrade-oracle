@@ -40,7 +40,12 @@ pub struct Rule {
 #[derive(Debug, Default)]
 pub struct Limiter {
     rules: HashMap<String, Vec<Rule>>,
+    /// When this app sent each request (newest last).
     history: VecDeque<Instant>,
+    /// Last count the server reported for each window, keyed by rule set and period:
+    /// (hits, when it was reported). Requests made elsewhere on the same IP (the browser,
+    /// other tools) only show up here.
+    server: HashMap<(String, Duration), (u32, Instant)>,
     blocked_until: Option<Instant>,
 }
 
@@ -78,27 +83,40 @@ impl Limiter {
         Self { rules: HashMap::from([("ip".to_string(), rules)]), ..Default::default() }
     }
 
-    fn all_rules(&self) -> impl Iterator<Item = &Rule> {
-        self.rules.values().flatten()
-    }
-
     /// How long to wait before the next request may be sent. Keeps one request of headroom
     /// in every window, because other tools (or the browser) may share the same IP.
+    ///
+    /// Each window is checked against its own count: the server's last report for that
+    /// window plus what this app sent since. A busy long window (the trade site also counts
+    /// searches per 6 hours) must never make a short one look full.
     pub fn wait_time(&mut self, now: Instant) -> Duration {
-        let longest = self.all_rules().map(|r| r.period).max().unwrap_or_default();
-        while self.history.front().is_some_and(|t| now.duration_since(*t) > longest) {
+        let longest = self.rules.values().flatten().map(|r| r.period).max().unwrap_or_default();
+        while self.history.front().is_some_and(|t| now.duration_since(*t) >= longest) {
             self.history.pop_front();
         }
+        self.server.retain(|(_, period), (_, at)| now.duration_since(*at) < *period);
         let mut wait = self.blocked_until.map(|t| t.saturating_duration_since(now)).unwrap_or_default();
-        for rule in self.all_rules() {
-            let allowed = rule.max.saturating_sub(1).max(1) as usize;
-            let in_window: Vec<&Instant> =
-                self.history.iter().filter(|t| now.duration_since(**t) < rule.period).collect();
-            if in_window.len() >= allowed {
-                // Wait until enough old requests leave this window.
-                let oldest_to_expire = in_window[in_window.len() - allowed];
-                let w = (*oldest_to_expire + rule.period).saturating_duration_since(now);
-                wait = wait.max(w + Duration::from_millis(250));
+        for (set, rules) in &self.rules {
+            for rule in rules {
+                let allowed = rule.max.saturating_sub(1).max(1) as usize;
+                let local: Vec<&Instant> =
+                    self.history.iter().filter(|t| now.duration_since(**t) < rule.period).collect();
+                if local.len() >= allowed {
+                    // Wait until enough of our own requests leave this window.
+                    let oldest_to_expire = local[local.len() - allowed];
+                    let w = (*oldest_to_expire + rule.period).saturating_duration_since(now);
+                    wait = wait.max(w + Duration::from_millis(250));
+                    continue;
+                }
+                if let Some(&(hits, at)) = self.server.get(&(set.clone(), rule.period)) {
+                    let since = self.history.iter().filter(|t| **t > at).count();
+                    if hits as usize + since >= allowed {
+                        // Requests we did not make: we can't know when they leave the
+                        // window, so assume the worst (right before the report).
+                        let w = (at + rule.period).saturating_duration_since(now);
+                        wait = wait.max(w + Duration::from_millis(250));
+                    }
+                }
             }
         }
         wait
@@ -110,23 +128,18 @@ impl Limiter {
 
     /// Sync with one `X-Rate-Limit-<Name>` / `-State` pair (Ip, Account) after a response.
     pub fn update_from_headers(&mut self, name: &str, rules: &str, state: &str, now: Instant) {
+        let set = name.to_ascii_lowercase();
         let parsed = parse_rules(rules);
         if !parsed.is_empty() {
-            self.rules.insert(name.to_ascii_lowercase(), parsed);
+            self.rules.insert(set.clone(), parsed);
         }
         for (hits, period, penalty) in parse_state(state) {
             if penalty > 0 {
                 let until = now + Duration::from_secs(penalty);
                 self.blocked_until = Some(self.blocked_until.map_or(until, |b| b.max(until)));
             }
-            // If the server counted more requests than we did (other apps, the browser),
-            // pad our history so the local view is never more optimistic than the server's.
-            let local = self.history.iter().filter(|t| now.duration_since(**t) < period).count() as u32;
-            for _ in local..hits {
-                self.history.push_back(now);
-            }
+            self.server.insert((set.clone(), period), (hits, now));
         }
-        self.history.make_contiguous().sort();
     }
 
     pub fn block_for(&mut self, secs: u64, now: Instant) {
@@ -139,18 +152,27 @@ impl Limiter {
 // Query shaping
 // ---------------------------------------------------------------------------
 
-/// The weighted-sum search PoB generates is refused without login ("Query is too complex").
-/// This turns it into a `count` search over the most valuable mods, which anonymous
-/// users can run; PoB then re-ranks the results locally.
-pub fn weighted_to_count(pob_query: &Value, max_mods: usize, min_count: u32) -> Value {
+/// The weighted-sum search PoB generates is refused without login ("Query is too complex",
+/// even with two mods, checked Dec 2026). This turns it into a `count` search over the most
+/// valuable mods, which anonymous users can run; PoB then re-ranks the results locally.
+///
+/// `mods` carries the typical roll of each mod (`trade_query`'s `mods`). With it, each mod
+/// asks for a value that pulls its share of PoB's minimum weight (the weighted sum the
+/// current item is worth), capped at the typical roll so it can still be found. Without
+/// it any roll counts, and the cheapest listings tend to be worse than what the build wears.
+pub fn weighted_to_count(pob_query: &Value, max_mods: usize, min_count: u32, mods: Option<&Value>) -> Value {
     let mut query = pob_query.clone();
     let stats = query["stats"].as_array().cloned().unwrap_or_default();
+    let mut min_weight = 0.0;
     let mut ids: Vec<(String, f64)> = Vec::new();
     for group in &stats {
         if group["type"] == "weight" {
+            min_weight = group["value"]["min"].as_f64().unwrap_or(0.0);
             for f in group["filters"].as_array().into_iter().flatten() {
-                if let Some(id) = f["id"].as_str() {
-                    ids.push((id.to_string(), f["value"]["weight"].as_f64().unwrap_or(0.0)));
+                let weight = f["value"]["weight"].as_f64().unwrap_or(0.0);
+                // A negative weight marks a mod that hurts the build: never ask for it.
+                if let Some(id) = f["id"].as_str().filter(|_| weight > 0.0) {
+                    ids.push((id.to_string(), weight));
                 }
             }
         }
@@ -160,11 +182,25 @@ pub fn weighted_to_count(pob_query: &Value, max_mods: usize, min_count: u32) -> 
     ids.retain(|(id, _)| seen.insert(id.clone()));
     ids.truncate(max_mods);
     let min = min_count.min(ids.len() as u32).max(1);
-    let mut new_stats: Vec<Value> = vec![json!({
-        "type": "count",
-        "value": { "min": min },
-        "filters": ids.iter().map(|(id, _)| json!({ "id": id })).collect::<Vec<_>>(),
-    })];
+    let typical = |id: &str| {
+        mods?.as_array()?.iter().find(|m| m["id"] == id).and_then(|m| m["mean"].as_f64()).filter(|v| *v > 0.0)
+    };
+    let filters: Vec<Value> = ids
+        .iter()
+        .map(|(id, weight)| {
+            let wanted = match (mods, typical(id)) {
+                (Some(_), Some(mean)) if min_weight > 0.0 => {
+                    let share = min_weight / (min as f64 * weight);
+                    // Whole numbers for big values, one decimal for small ones (regeneration...).
+                    let v = share.min(mean);
+                    if v >= 10.0 { v.floor() } else { (v * 10.0).floor() / 10.0 }
+                }
+                _ => 0.0,
+            };
+            if wanted > 0.0 { json!({ "id": id, "value": { "min": wanted } }) } else { json!({ "id": id }) }
+        })
+        .collect();
+    let mut new_stats: Vec<Value> = vec![json!({ "type": "count", "value": { "min": min }, "filters": filters })];
     // Keep user "and"/"not" groups that actually have filters.
     for group in stats {
         if group["type"] != "weight" && group["filters"].as_array().is_some_and(|f| !f.is_empty()) {
@@ -227,8 +263,8 @@ impl TradeClient {
             .build()?;
         let mut limiters = HashMap::new();
         // Values seen without login in Dec 2026; replaced by the server's headers on first use.
-        limiters.insert("search", Limiter::with_rules(parse_rules("5:10:60,15:60:300,30:300:1800")));
-        limiters.insert("fetch", Limiter::with_rules(parse_rules("12:4:10,16:12:300,50:300:300")));
+        limiters.insert("search", Limiter::with_rules(parse_rules("5:10:60,15:60:300,30:300:1800,600:21600:3600")));
+        limiters.insert("fetch", Limiter::with_rules(parse_rules("12:4:10,16:12:300,50:300:300,1000:21600:1800")));
         limiters.insert("data", Limiter::with_rules(parse_rules("5:10:60")));
         limiters.insert("exchange", Limiter::with_rules(parse_rules("5:15:60,10:90:300,30:300:1800")));
         // Hourly data: a handful of calls per hour at most.
@@ -243,6 +279,12 @@ impl TradeClient {
 
     pub fn logged_in(&self) -> bool {
         self.session.read().unwrap().is_some()
+    }
+
+    /// How long the next request of this policy would wait, without sending anything.
+    pub async fn wait_hint(&self, policy: &'static str) -> Duration {
+        let mut limiters = self.limiters.lock().await;
+        limiters.get_mut(policy).map(|l| l.wait_time(Instant::now())).unwrap_or_default()
     }
 
     /// Waits for the limiter, reporting any wait longer than a second through `on_wait`.
@@ -482,6 +524,41 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_long_window_does_not_fill_the_short_ones() {
+        // Real answer to one search (Dec 2026): 35 searches from this IP in the last 6 hours,
+        // only 3 in the last 5 minutes. The next search may go right away; the old limiter
+        // counted the 35 in every window and waited ~300 s.
+        let rules = "5:10:60,15:60:300,30:300:1800,600:21600:3600";
+        let mut lim = Limiter::with_rules(parse_rules(rules));
+        let t0 = Instant::now();
+        lim.record(t0);
+        let t1 = t0 + Duration::from_millis(400);
+        lim.update_from_headers("Ip", rules, "1:10:0,1:60:0,3:300:0,35:21600:0", t1);
+        let t2 = t1 + Duration::from_secs(3);
+        assert!(lim.wait_time(t2).is_zero(), "{:?}", lim.wait_time(t2));
+        // Same for the fetch policy and its 6-hour window.
+        let rules = "12:4:10,16:12:300,50:300:300,1000:21600:1800";
+        let mut lim = Limiter::with_rules(parse_rules(rules));
+        lim.record(t0);
+        lim.update_from_headers("Ip", rules, "1:4:0,1:12:0,1:300:0,29:21600:0", t1);
+        assert!(lim.wait_time(t1 + Duration::from_millis(500)).is_zero());
+    }
+
+    #[test]
+    fn requests_made_elsewhere_still_count_in_their_window() {
+        // The browser did 13 searches in the last minute: with ours, the 60 s window (15, one
+        // of headroom) is full, so wait, but at most until that window has passed.
+        let rules = "5:10:60,15:60:300,30:300:1800,600:21600:3600";
+        let mut lim = Limiter::with_rules(parse_rules(rules));
+        let t0 = Instant::now();
+        lim.record(t0);
+        lim.update_from_headers("Ip", rules, "1:10:0,14:60:0,14:300:0,40:21600:0", t0);
+        let w = lim.wait_time(t0 + Duration::from_secs(1));
+        assert!(w > Duration::from_secs(55) && w <= Duration::from_secs(60), "{w:?}");
+        assert!(lim.wait_time(t0 + Duration::from_secs(61)).is_zero());
+    }
+
+    #[test]
     fn account_and_ip_rules_both_apply() {
         // Headers seen logged in (Dec 2026): Account 3 per 5 s on top of Ip 8 per 10 s.
         let mut lim = Limiter::default();
@@ -495,6 +572,39 @@ mod tests {
         }
         // The stricter Account rule (2 + 1 of headroom) must hold the third request.
         assert!(lim.wait_time(t0 + Duration::from_millis(300)) > Duration::from_secs(4));
+    }
+
+    #[test]
+    fn count_query_asks_for_rolls_that_matter() {
+        let pob = json!({
+            "stats": [
+                { "type": "weight", "value": { "min": 60.0 }, "filters": [
+                    { "id": "explicit.life", "value": { "weight": 0.5 } },
+                    { "id": "explicit.fire", "value": { "weight": 1.0 } },
+                    { "id": "explicit.regen", "value": { "weight": 4.0 } },
+                    { "id": "explicit.bad", "value": { "weight": -2.0 } },
+                    { "id": "explicit.flag", "value": { "weight": 3.0 } }
+                ]}
+            ]
+        });
+        let mods = json!([
+            { "id": "explicit.life", "weight": 0.5, "mean": 80.0 },
+            { "id": "explicit.fire", "weight": 1.0, "mean": 15.0 },
+            { "id": "explicit.regen", "weight": 4.0, "mean": 7.0 }
+        ]);
+        let q = weighted_to_count(&pob, 8, 3, Some(&mods));
+        let f = &q["stats"][0]["filters"];
+        // 60 / 3 = 20 per mod: life 40 (under its typical 80), fire capped at its typical 15,
+        // regeneration 5.0; the harmful mod is left out and a mod without a value has no min.
+        assert_eq!(f, &json!([
+            { "id": "explicit.life", "value": { "min": 40.0 } },
+            { "id": "explicit.fire", "value": { "min": 15.0 } },
+            { "id": "explicit.regen", "value": { "min": 5.0 } },
+            { "id": "explicit.flag" }
+        ]));
+        // Without the typical rolls (or a minimum), any roll counts as before.
+        let q = weighted_to_count(&pob, 8, 3, None);
+        assert!(q["stats"][0]["filters"].as_array().unwrap().iter().all(|f| f.get("value").is_none()));
     }
 
     #[test]
@@ -513,7 +623,7 @@ mod tests {
                 { "type": "not", "filters": [ { "id": "explicit.z" } ] }
             ]
         });
-        let q = weighted_to_count(&pob, 2, 3);
+        let q = weighted_to_count(&pob, 2, 3, None);
         let stats = q["stats"].as_array().unwrap();
         assert_eq!(stats.len(), 2);
         assert_eq!(stats[0]["type"], "count");

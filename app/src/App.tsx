@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AnalysisOptions, BuildSummary, Progress, Upgrade } from "./lib/types";
+import type { AnalysisOptions, BuildSummary, PobBuild, Progress, Upgrade } from "./lib/types";
 import { SEARCHABLE, SLOT_LABELS } from "./lib/format";
 import { UpdateBanner } from "./UpdateBanner";
-import { Tutorial } from "./Tutorial";
+import { ImportPanel } from "./views/ImportPanel";
 import { PaperDoll, type SlotState } from "./views/PaperDoll";
 import { BuildHeader } from "./views/BuildHeader";
 import { UpgradeList } from "./views/Upgrades";
@@ -27,9 +27,11 @@ const SLOT_ORDER = SEARCHABLE;
 
 function App() {
   const [view, setView] = useState<View>("upgrades");
-  const [code, setCode] = useState("");
   const [build, setBuild] = useState<BuildSummary | null>(null);
-  const [importing, setImporting] = useState(false);
+  // What is being imported: "code" or the path of a PoB build file.
+  const [importing, setImporting] = useState<string | null>(null);
+  // The PoB build file was saved again after it was imported.
+  const [savedAgain, setSavedAgain] = useState(false);
   const [importOpen, setImportOpen] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -117,7 +119,15 @@ function App() {
         case "slotDone":
           setSlotStatus((s) => ({
             ...s,
-            [p.slot]: { message: `${p.found} upgrades em ${p.checked} anúncios`, state: "done" },
+            [p.slot]: {
+              message:
+                p.checked === 0
+                  ? "nenhum anúncio com os mods que a build quer"
+                  : p.found === 0
+                    ? `nenhum dos ${p.checked} anúncios mais baratos é melhor que o seu`
+                    : `${p.found} upgrade${p.found === 1 ? "" : "s"} em ${p.checked} anúncios`,
+              state: "done",
+            },
           }));
           break;
         case "slotError":
@@ -163,11 +173,11 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [hotkey]);
 
-  async function importBuild() {
-    setImporting(true);
+  async function importBuild(command: "import_build" | "import_pob_file", args: Record<string, string>, key: string) {
+    setImporting(key);
     setError(null);
     try {
-      const b = await invoke<BuildSummary>("import_build", { code });
+      const b = await invoke<BuildSummary>(command, args);
       setBuild(b);
       setTutorialOpen(false);
       setImportOpen(false);
@@ -178,9 +188,29 @@ function App() {
     } catch (e) {
       setError(String(e));
     } finally {
-      setImporting(false);
+      setImporting(null);
     }
   }
+  const importCode = (code: string) => importBuild("import_build", { code }, "code");
+  const importFile = (b: PobBuild) => importBuild("import_pob_file", { path: b.path }, b.path);
+
+  // A build from PoB's folder: notice when PoB saves it again (a new character import,
+  // a new item) and offer to load the new version.
+  useEffect(() => {
+    setSavedAgain(false);
+    const src = build?.source;
+    if (!src?.modified) return;
+    const check = () =>
+      invoke<number | null>("pob_build_modified", { path: src.path })
+        .then((m) => setSavedAgain(m != null && m > (src.modified ?? 0)))
+        .catch(() => {});
+    const t = setInterval(check, 5000);
+    window.addEventListener("focus", check);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("focus", check);
+    };
+  }, [build]);
 
   async function startAnalysis() {
     setUpgrades([]);
@@ -299,38 +329,32 @@ function App() {
 
             <div className="right">
               {(!build || importOpen) && (
-                <section className={`import panel ${build ? "compact" : ""}`}>
-                  {!build && (
-                    <div className="import-hero">
-                      <h2>Descubra o próximo upgrade da sua build</h2>
-                      <p className="muted">
-                        Cole o código do Path of Building. O Oráculo lê o seu equipamento, busca no trade e simula cada
-                        item na sua build para mostrar o que vale cada exalt.
-                      </p>
-                    </div>
-                  )}
-                  <label htmlFor="code" className="field-label">Código da build do Path of Building</label>
-                  <div className="inscription">
-                    <textarea
-                      id="code"
-                      value={code}
-                      onChange={(e) => setCode(e.target.value)}
-                      placeholder="Cole aqui o código exportado pelo Path of Building (PoE2)"
-                      rows={build ? 2 : 4}
-                      spellCheck={false}
-                    />
-                  </div>
-                  <div className="row">
-                    <button className="btn primary" onClick={importBuild} disabled={!code.trim() || importing}>
-                      <Glyph.Rune /> {importing ? "Lendo build…" : "Importar build"}
-                    </button>
-                    {build && (
-                      <button className="btn quiet" onClick={() => setImportOpen(false)}>Cancelar</button>
-                    )}
-                    {error && <span className="error">{error}</span>}
-                  </div>
-                  <Tutorial open={tutorialOpen} onToggle={() => setTutorialOpen((o) => !o)} />
-                </section>
+                <ImportPanel
+                  compact={!!build}
+                  importing={importing}
+                  error={build ? null : error}
+                  onImportCode={importCode}
+                  onImportFile={importFile}
+                  onCancel={build ? () => setImportOpen(false) : undefined}
+                  tutorialOpen={tutorialOpen}
+                  onToggleTutorial={() => setTutorialOpen((o) => !o)}
+                />
+              )}
+
+              {build && savedAgain && build.source && (
+                <div className="resaved">
+                  <Glyph.Scroll />
+                  <span>
+                    Você salvou <b>{build.source.name}</b> de novo no Path of Building.
+                  </span>
+                  <button
+                    className="btn small"
+                    disabled={running || !!importing}
+                    onClick={() => importBuild("import_pob_file", { path: build.source!.path }, build.source!.path)}
+                  >
+                    {importing ? "Lendo build…" : "Atualizar build"}
+                  </button>
+                </div>
               )}
 
               {build && <BuildHeader build={build} onChangeBuild={() => setImportOpen((o) => !o)} />}
@@ -388,6 +412,17 @@ function App() {
                       </button>
                     )}
                   </div>
+                  {tracked.length > 0 && finished > 0 && (
+                    <ul className="slot-outcomes">
+                      {Object.entries(slotStatus)
+                        .filter(([, v]) => v.state === "done" || v.state === "error")
+                        .map(([slot, v]) => (
+                          <li key={slot} className={v.state}>
+                            <b>{SLOT_LABELS[slot] ?? slot}:</b> {v.message}
+                          </li>
+                        ))}
+                    </ul>
+                  )}
                   {error && build && <span className="error">{error}</span>}
                 </section>
               )}

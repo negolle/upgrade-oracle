@@ -7,6 +7,7 @@ mod flip;
 mod hotkey;
 mod i18n;
 mod oracle;
+mod pobfiles;
 mod pricecheck;
 mod prices;
 mod profile;
@@ -109,7 +110,38 @@ impl AppState {
 #[tauri::command]
 async fn import_build(app: AppHandle, state: State<'_, AppState>, code: String) -> Result<Value, String> {
     let xml = buildcode::decode(&code).map_err(|e| format!("{e:#}"))?;
-    let engine = state.engine(&app).await?;
+    load_build_xml(&app, &state, xml).await
+}
+
+/// Builds saved by Path of Building on this computer, newest first.
+#[tauri::command]
+async fn pob_builds() -> pobfiles::PobFolder {
+    tauri::async_runtime::spawn_blocking(pobfiles::folder).await.unwrap_or(pobfiles::PobFolder { dir: None, builds: vec![] })
+}
+
+/// Last save time of a PoB build file (seconds), or null when it is gone.
+#[tauri::command]
+fn pob_build_modified(path: String) -> Option<u64> {
+    pobfiles::modified_at(std::path::Path::new(&path))
+}
+
+/// Loads a build saved by Path of Building, like a pasted code.
+#[tauri::command]
+async fn import_pob_file(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<Value, String> {
+    let file = std::path::PathBuf::from(&path);
+    let modified = pobfiles::modified_at(&file);
+    let xml = pobfiles::read(&file).map_err(|e| format!("{e:#}"))?;
+    let mut build = load_build_xml(&app, &state, xml).await?;
+    build["source"] = json!({
+        "path": path,
+        "name": file.file_stem().map(|s| s.to_string_lossy().into_owned()),
+        "modified": modified,
+    });
+    Ok(build)
+}
+
+async fn load_build_xml(app: &AppHandle, state: &AppState, xml: String) -> Result<Value, String> {
+    let engine = state.engine(app).await?;
     let mut build = engine.call("load_build", json!({ "xml": xml })).await.map_err(|e| format!("{e:#}"))?;
     build["pobVersion"] = json!(engine.pob_version);
     state.build_imported.store(true, Ordering::SeqCst);
@@ -574,7 +606,13 @@ fn show_oracle_window(app: &AppHandle) {
 enum OracleEvent {
     Reading { id: u64 },
     Result { id: u64, result: Box<OracleResult> },
-    Error { id: u64, message: String },
+    Error {
+        id: u64,
+        message: String,
+        /// The copied item, so the panel can show what was read when nothing else came back.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
     Waystone { id: u64, check: Box<waystone::WaystoneCheck> },
 }
 
@@ -601,13 +639,13 @@ fn on_hotkey(app: AppHandle) {
             Ok(_) => {
                 let message = "o texto copiado não é um item".to_string();
                 let _ = app.emit("price", PriceEvent::Error { id, message: message.clone() });
-                let _ = app.emit("oracle", OracleEvent::Error { id, message });
+                let _ = app.emit("oracle", OracleEvent::Error { id, message, source: None });
                 return;
             }
             Err(e) => {
                 let message = format!("{e:#}");
                 let _ = app.emit("price", PriceEvent::Error { id, message: message.clone() });
-                let _ = app.emit("oracle", OracleEvent::Error { id, message });
+                let _ = app.emit("oracle", OracleEvent::Error { id, message, source: None });
                 return;
             }
         };
@@ -681,7 +719,7 @@ fn start_item_reading(app: AppHandle, text: String, id: u64) {
         let state = a.state::<AppState>();
         let ev = match run_oracle(&a, &state, &t).await {
             Ok(r) => OracleEvent::Result { id, result: Box::new(r) },
-            Err(message) => OracleEvent::Error { id, message },
+            Err(message) => OracleEvent::Error { id, message, source: Some(t.clone()) },
         };
         let _ = a.emit("oracle", ev);
     });
@@ -858,6 +896,13 @@ async fn alert_loop(app: AppHandle) {
             if state.watch_wake.load(Ordering::SeqCst) || state.running.load(Ordering::SeqCst) {
                 break;
             }
+            // The watch never waits on the trade's limit: the upgrade search and the item
+            // panel come first. Try again next round.
+            let busy = std::time::Duration::from_secs(5);
+            if state.trade.wait_hint("search").await > busy || state.trade.wait_hint("fetch").await > busy {
+                stopped = Some("limite do trade".to_string());
+                break;
+            }
             let label = SLOT_PT.iter().find(|(k, _)| k == slot).map(|(_, v)| *v).unwrap_or(slot);
             emit(&format!("olhando {label}"), true);
             let a = AnalysisOptions {
@@ -942,6 +987,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             import_build,
+            pob_builds,
+            pob_build_modified,
+            import_pob_file,
             list_leagues,
             default_rates,
             start_analysis,

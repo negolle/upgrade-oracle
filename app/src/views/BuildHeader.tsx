@@ -19,6 +19,7 @@ export function BuildHeader({ build, onChangeBuild }: { build: BuildSummary; onC
             <span>Nível {build.level ?? "?"}</span>
             {base && <span>{base}</span>}
             {build.mainSkill && <span className="skill">{build.mainSkill}</span>}
+            {build.source?.name && <span className="muted" title={build.source.path}>“{build.source.name}” do Path of Building</span>}
             <span className="muted">PoB {build.pobVersion}</span>
           </div>
         </div>

@@ -1,6 +1,6 @@
 [package]
 name = "upgrade-oracle"
-version = "0.1.5"
+version = "0.1.6"
 description = "Sugere upgrades de itens do trade do PoE2 a partir de uma build do Path of Building"
 authors = ["negolle"]
 edition = "2024"
@@ -34,6 +34,7 @@ tauri-plugin-process = "2"
 tauri-plugin-global-shortcut = "2"
 enigo = "0.6"
 arboard = { version = "3", default-features = false }
+dirs = "7"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }

@@ -27,17 +27,31 @@ Testes: `cd app/src-tauri && cargo test` (os testes que precisam do LuaJIT rodam
 
 Como funciona cada slot:
 
-1. O PoB calcula quais mods ajudam a build e monta a busca ponderada (`trade_query`).
-2. Sem login a busca ponderada é recusada, então ela vira uma busca `count`: pelo menos 3 dos 8 mods de maior impacto, ordenada pelo menor preço (`trade::weighted_to_count`).
+1. O PoB calcula quais mods ajudam a build e monta a busca ponderada (`trade_query`), só com itens de nível exigido até o nível do personagem.
+2. Sem login a busca ponderada é recusada (mesmo com dois mods), então ela vira uma busca `count`: pelo menos 3 dos 8 mods de maior impacto, ordenada pelo menor preço (`trade::weighted_to_count`). Cada mod pede um valor mínimo que carrega a sua parte do peso mínimo do PoB (o quanto o item atual vale), limitado à rolagem típica do mod; assim os mais baratos não são itens piores que o equipado. Se nada aparecer, o app busca de novo aceitando qualquer valor.
 3. Os 20 primeiros anúncios são baixados (2 fetches), convertidos em itens do PoB e simulados no slot.
 4. Pontuação = (% DPS × peso DPS + % EHP × peso defesa) ÷ preço em exalt. Avisos quando uma resistência sai do teto ou falta atributo para os requisitos.
-5. A fila respeita os cabeçalhos `X-Rate-Limit-*`, deixa uma requisição de folga em cada janela e para tudo em caso de 429 ou falta de conexão.
+5. A fila respeita os cabeçalhos `X-Rate-Limit-*`, deixa uma requisição de folga em cada janela e para tudo em caso de 429 ou falta de conexão. Cada janela (10 s, 60 s, 5 min e 6 h nas buscas) é conferida com a contagem que o servidor deu para ela mais o que o app mandou depois; a conta de 6 horas não enche as janelas curtas. Os alertas não esperam pelo limite: se a próxima busca teria de esperar, a rodada fica para depois.
+6. Embaixo da barra aparece o resultado de cada espaço (quantos anúncios, quantos upgrades ou o erro do trade).
 
 Instalador Windows: o workflow `.github/workflows/windows.yml` compila o LuaJIT (no mesmo commit que o PoB usa) e o `lua-utf8`, roda os testes com o PoB no Windows e gera o instalador NSIS como artefato `upgrade-oracle-windows`. O `scripts/stage-engine.mjs` copia para o app só o que o PoB precisa para calcular (sem imagens: ~50 MB em vez de ~400 MB).
 
 Publicar uma versão: aumente `version` em `app/src-tauri/tauri.conf.json`, `app/src-tauri/Cargo.toml` e `app/package.json` e envie o commit para a branch `release`. O workflow gera o instalador assinado e cria a release `vX.Y.Z` com o `latest.json`; quem já tem o app recebe a atualização ao abrir.
 
 Preços: a cotação das moedas e dos únicos vem do poe.ninja (`app/src-tauri/src/prices.rs`). Como a documentação do poe.ninja pede que apps desktop não chamem a API de cada máquina, o workflow `.github/workflows/prices.yml` baixa tudo uma vez por hora (`scripts/prices-snapshot.mjs`) e publica um arquivo por liga na branch `prices`; o app lê esse arquivo e só vai direto ao poe.ninja (no máximo uma vez por hora) se ele faltar ou estiver velho. Sem conexão, usa o último preço guardado e, por fim, a tabela aproximada (`analysis::default_rates`). O agendamento só roda a partir da branch padrão do GitHub, então o `prices.yml` precisa estar também na `main`.
+
+## Trazer a build (pasta do Path of Building ou código)
+
+A tela inicial tem duas abas:
+
+- **Builds do Path of Building**: lista as builds que o PoB-PoE2 salvou neste computador, a mais recente no topo (`app/src-tauri/src/pobfiles.rs`). A pasta é `Documentos\Path of Building (PoE2)\Builds` (a pasta Documentos real do Windows, inclusive quando está no OneDrive) ou a "Build save path" das opções do PoB, lida do `Settings.xml`. O arquivo salvo é o mesmo XML que vai dentro do código da build, então carrega igual. A lista é relida a cada 6 s e quando a janela volta ao foco; se a build importada for salva de novo no PoB, aparece "Atualizar build". Só arquivos `.xml` de dentro dessa pasta são lidos. `UO_POB_USER_DIR` troca a pasta (testes ou PoB portátil).
+- **Colar código**: o código de "Build Sharing", como antes.
+
+É assim que o personagem da conta chega ao app sem esperar a aprovação do login próprio na GGG: o PoB já tem o login oficial ("Authorize with Path of Exile"), importa o personagem e salva; o app lê o arquivo salvo. O app não usa nem lê o login do PoB. O tutorial (`app/src/Tutorial.tsx`) mostra os dois caminhos passo a passo, com desenhos das telas do PoB 0.23.
+
+## Instalador
+
+O instalador NSIS usa o modelo do Tauri com o tema do app (`app/src-tauri/nsis/`): fundo escuro e dourado em todas as páginas, imagens da lateral e do cabeçalho, ícone do app, textos em português (`PortugueseBR.nsh`) e "Upgrade Oracle X.Y.Z" no rodapé em vez de "Nullsoft Install System". O `installer.nsi` é uma cópia do modelo do tauri-bundler 2.11.0 (o do `@tauri-apps/cli` 2.13.0, fixado no `package.json`) com os trechos marcados "Upgrade Oracle"; ao atualizar o CLI, copie o modelo novo e reaplique esses trechos. As cores e a pintura de cada página ficam em `theme.nsh`.
 
 ## Painel do item (Alt+D)
 
@@ -51,7 +65,7 @@ Com o mouse sobre um item no jogo, aperte **Alt+D** (só com a mão esquerda; d�
 
 Como funciona:
 
-1. **Leitura** (`engine/craft.lua`): o PoB lê o item. Na cópia avançada (Ctrl+Alt+C) cada mod vem com prefixo/sufixo e tier; na cópia simples o Oráculo deduz pelo texto e pela faixa de valores. Cliente em português: o texto é traduzido para inglês com as listas de mods e bases do próprio site de trade (`/api/trade2/data/stats` e `items` em www e br.pathofexile.com, guardadas em cache por 3 dias) e os mods voltam para o português na tela (`app/src-tauri/src/i18n.rs`).
+1. **Leitura** (`engine/craft.lua`): o PoB lê o item. Na cópia avançada (Ctrl+Alt+C) cada mod vem com prefixo/sufixo e tier; na cópia simples o Oráculo deduz pelo texto e pela faixa de valores. Cliente em português: o texto é traduzido para inglês com as listas de mods e bases do próprio site de trade (`/api/trade2/data/stats` e `items` em www e br.pathofexile.com, guardadas em cache por 3 dias) e os mods voltam para o português na tela (`app/src-tauri/src/i18n.rs`). A lista de bases em português do trade junta bases que têm o mesmo nome e fica mais curta que a inglesa; as duas são pareadas pelos únicos de cada grupo, e o que sobra sai de `app/src-tauri/data/names-pt-BR.tsv` (nomes do próprio jogo, gerados por `node scripts/names-ptbr.mjs`; rode de novo quando uma liga trouxer bases novas). Nos itens mágicos a base é procurada dentro do nome, entre o prefixo e o sufixo.
 2. **Valor de cada mod**: para cada mod que ainda pode cair na base (dentro do nível do item), o PoB simula o item com esse mod na build importada e mede DPS, vida efetiva e velocidade de movimento. Sem build importada, o valor é a qualidade do tier.
 3. **Chances** (`app/src-tauri/src/craft.rs`): 4.000 simulações por caminho (Exaltado normal/Maior/Perfeito, presságios Sinistro/Destro e de Exaltação Maior, Caos, Caos com Desbaste, Anulação, Régio, essências e Divino), com as regras do patch 0.5: pisos de nível 35/50 das versões Maior/Perfeita (44/70 para Transmutação e Aumento), famílias que não se repetem, mods fraturados que não saem e o nível exigido de 80% do maior nível de mod.
 4. **Dicas**: melhor custo-benefício, maior chance de item excelente (60% do caminho até o item ideal para a build), qual lado mirar com presságio, chance de acertar cada mod desejado, alertas de Caos em item bom e de nível exigido acima do personagem.

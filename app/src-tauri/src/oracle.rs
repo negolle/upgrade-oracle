@@ -145,7 +145,7 @@ impl Oracle {
         let stats_e = self.data(trade, Lang::En, "stats").await.context("lista de mods em inglês")?;
         let items_l = self.data(trade, lang, "items").await.context("lista de bases traduzida")?;
         let items_e = self.data(trade, Lang::En, "items").await.context("lista de bases em inglês")?;
-        let t = Arc::new(Translator::from_trade(&stats_l, &stats_e, &items_l, &items_e));
+        let t = Arc::new(Translator::from_trade(&stats_l, &stats_e, &items_l, &items_e).with_known_names(lang));
         if t.is_empty() {
             bail!("o site do trade não devolveu a lista de mods");
         }
@@ -172,7 +172,10 @@ impl Oracle {
                 let t = self.translator(trade, lang).await?;
                 let out = t.translate(source);
                 if !out.base_found {
-                    bail!("não reconheci a base deste item na tradução");
+                    bail!(
+                        "não reconheci a base de \"{}\". Se for uma base nova desta liga, o app ainda não tem o nome dela em português",
+                        out.base_line.trim()
+                    );
                 }
                 translator = Some(t);
                 (out.text, out.missing)
@@ -270,5 +273,26 @@ mod tests {
             std::fs::write(format!("{dir}/rare.json"), serde_json::to_string(&r).unwrap()).unwrap();
             std::fs::write(format!("{dir}/unique.json"), serde_json::to_string(&u).unwrap()).unwrap();
         }
+    }
+
+    /// Erick's magic body armour from the Portuguese client, translated and read by PoB.
+    /// Needs LuaJIT; run with `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn magic_body_armour_from_portuguese() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        let xml = crate::buildcode::decode(include_str!("../../../fixtures/ranger-lightning-arrow.txt")).unwrap();
+        engine.call("load_build", json!({ "xml": xml })).await.unwrap();
+        let pt = include_str!("../../../fixtures/items/body-magic-ptbr.txt");
+        let t = crate::i18n::tests::translator_short_pt_list().translate(pt);
+        assert!(t.base_found);
+        let params = json!({ "text": t.text, "useBuild": true, "statWeights": { "dps": 1.0, "ehp": 0.5, "move": 0.5 } });
+        let raw = engine.call("craft_analyze", params).await.unwrap();
+        assert_eq!(raw["item"]["rarity"], "MAGIC", "{raw:#}");
+        assert_eq!(raw["item"]["base"], "Pilgrim Vestments", "{raw:#}");
+        assert_eq!(raw["item"]["type"], "Body Armour", "{raw:#}");
+        let affixes: Vec<&str> = raw["affixes"].as_array().unwrap().iter().filter_map(|a| a["affix"].as_str()).collect();
+        assert_eq!(affixes, ["Hale", "of the Newt"]);
+        assert!(raw["current"]["diff"].is_object(), "{raw:#}");
     }
 }

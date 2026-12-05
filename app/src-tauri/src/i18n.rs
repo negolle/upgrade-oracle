@@ -54,6 +54,9 @@ const PT_LABELS: &[(&str, &str)] = &[
     ("Requer:", "Requires:"),
     ("Requisitos:", "Requirements:"),
 ];
+/// Portuguese → English names of bases and uniques from the game data, for the bases the trade
+/// lists can't pair. Written by `scripts/names-ptbr.mjs`.
+const PT_NAMES: &str = include_str!("../data/names-pt-BR.tsv");
 const PT_RARITY: &[(&str, &str)] = &[("Normal", "Normal"), ("Mágico", "Magic"), ("Raro", "Rare"), ("Único", "Unique")];
 const PT_FLAGS: &[(&str, &str)] = &[
     ("Corrompido", "Corrupted"),
@@ -164,6 +167,8 @@ pub struct Translated {
     /// Mod lines that could not be translated (left out of the item).
     pub missing: Vec<String>,
     pub base_found: bool,
+    /// The name line the base was looked for in (the base for rares, the whole name for magic).
+    pub base_line: String,
 }
 
 impl Translator {
@@ -196,29 +201,65 @@ impl Translator {
         let groups_e = items_en["result"].as_array().cloned().unwrap_or_default();
         for g in &groups_l {
             let Some(ge) = groups_e.iter().find(|x| x["id"] == g["id"]) else { continue };
-            let el = g["entries"].as_array().cloned().unwrap_or_default();
-            let ee = ge["entries"].as_array().cloned().unwrap_or_default();
-            if el.len() != ee.len() {
-                continue;
-            }
-            for (a, b) in el.iter().zip(ee.iter()) {
-                if a.get("name").is_some() || b.get("name").is_some() {
+            let (ul, bl) = split_entries(&g["entries"]);
+            let (ue, be) = split_entries(&ge["entries"]);
+            // Every unique is listed in both languages, in the same order. Each pair also
+            // names its base in both languages, which anchors the base lists below.
+            let mut anchors: HashMap<&str, Option<&str>> = HashMap::new();
+            if ul.len() == ue.len() {
+                for (a, b) in ul.iter().zip(&ue) {
                     if let (Some(l), Some(e)) = (a["name"].as_str(), b["name"].as_str()) {
                         uniques.push((l.to_string(), e.to_string()));
                     }
-                    continue;
-                }
-                if let (Some(l), Some(e)) = (a["type"].as_str(), b["type"].as_str()) {
-                    bases.push((l.to_string(), e.to_string()));
+                    if let (Some(l), Some(e)) = (a["type"].as_str(), b["type"].as_str()) {
+                        let slot = anchors.entry(l).or_insert(Some(e));
+                        if *slot != Some(e) {
+                            *slot = None; // one local name for two English bases: no anchor
+                        }
+                    }
                 }
             }
+            let bl: Vec<&str> = bl.iter().filter_map(|e| e["type"].as_str()).collect();
+            let be: Vec<&str> = be.iter().filter_map(|e| e["type"].as_str()).collect();
+            bases.extend(align_bases(&bl, &be, &anchors));
         }
-        // Longest names first, so "Luvas Barrocas Rúnicas" wins over "Luvas Barrocas".
-        bases.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-        bases.dedup();
-        uniques.sort();
-        uniques.dedup();
-        Self { stats, local, bases, uniques }
+        let mut t = Self { stats, local, bases, uniques };
+        t.sort_names();
+        t
+    }
+
+    /// Adds the names the trade lists could not pair, from the game data bundled for `lang`
+    /// (the trade site's names win where both have one).
+    pub fn with_known_names(mut self, lang: Lang) -> Self {
+        let table = match lang {
+            Lang::PtBr => PT_NAMES,
+            Lang::En => return self,
+        };
+        let have_b: std::collections::HashSet<String> = self.bases.iter().map(|(l, _)| l.to_lowercase()).collect();
+        let have_u: std::collections::HashSet<String> = self.uniques.iter().map(|(l, _)| l.to_lowercase()).collect();
+        for row in table.lines().filter(|l| !l.starts_with('#')) {
+            let mut f = row.split('\t');
+            let (Some(kind), Some(l), Some(e)) = (f.next(), f.next(), f.next()) else { continue };
+            let (have, list) = match kind {
+                "b" => (&have_b, &mut self.bases),
+                "u" => (&have_u, &mut self.uniques),
+                _ => continue,
+            };
+            if !have.contains(&l.to_lowercase()) {
+                list.push((l.to_string(), e.to_string()));
+            }
+        }
+        self.sort_names();
+        self
+    }
+
+    fn sort_names(&mut self) {
+        // Longest names first, so "Luvas Barrocas Rúnicas" wins over "Luvas Barrocas"; the
+        // first English name of a local name shared by two bases is kept first.
+        self.bases.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        self.bases.dedup();
+        self.uniques.sort();
+        self.uniques.dedup();
     }
 
     /// English mod line (from the game copy or PoB's data, ranges allowed) in the player's
@@ -240,8 +281,8 @@ impl Translator {
 
     /// English name of a unique from its name in the player's language.
     pub fn unique_name(&self, local: &str) -> Option<String> {
-        let l = local.trim();
-        self.uniques.iter().find(|(n, _)| n == l).map(|(_, e)| e.clone())
+        let l = local.trim().to_lowercase();
+        self.uniques.iter().find(|(n, _)| n.to_lowercase() == l).map(|(_, e)| e.clone())
     }
 
     /// One localised mod line in English (numbers kept), or None when the stat list lacks it.
@@ -274,8 +315,12 @@ impl Translator {
         Some(out)
     }
 
-    fn base(&self, line: &str) -> Option<String> {
-        self.bases.iter().find(|(l, _)| line.contains(l.as_str())).map(|(_, e)| e.clone())
+    /// English base type in a name line: the whole line for normal and rare items, the base
+    /// with its affixes around it for magic ones ("Vestimentas do Peregrino Sadias da
+    /// Salamandra"). The longest base found as whole words wins.
+    pub fn base(&self, line: &str) -> Option<String> {
+        let line = line.trim().to_lowercase();
+        self.bases.iter().find(|(l, _)| contains_words(&line, &l.to_lowercase())).map(|(_, e)| e.clone())
     }
 
     /// Translates a Portuguese copy into English item text.
@@ -283,6 +328,7 @@ impl Translator {
         let mut out = Vec::new();
         let mut missing = Vec::new();
         let mut base_found = false;
+        let mut base_line = String::new();
         // Lines 0..: class, rarity, then one or two name lines before the first separator.
         let mut section = 0;
         let mut in_block = false;
@@ -296,6 +342,7 @@ impl Translator {
                     for (i, l) in name_lines.drain(..).enumerate() {
                         let l: String = l;
                         if i + 1 == n {
+                            base_line = l.clone();
                             match self.base(&l) {
                                 Some(b) => {
                                     base_found = true;
@@ -372,8 +419,64 @@ impl Translator {
                 }
             }
         }
-        Translated { text: out.join("\n"), missing, base_found }
+        Translated { text: out.join("\n"), missing, base_found, base_line }
     }
+}
+
+/// Entries of one trade item group, split into uniques (with a name) and bases.
+fn split_entries(entries: &Value) -> (Vec<&Value>, Vec<&Value>) {
+    entries.as_array().into_iter().flatten().partition(|e| e.get("name").is_some())
+}
+
+/// Pairs the local and English base lists of one trade group. They are in the same order, but
+/// a localised list lists once the bases that share a name there (the English list has
+/// "Twisted Amulet" and "Distorted Amulet", the Portuguese one "Amuleto Distorcido" once), so it
+/// can be shorter. Bases known from the uniques split the lists into stretches; a stretch of the
+/// same length on both sides pairs one to one, a shorter one is left to the bundled names.
+fn align_bases(local: &[&str], en: &[&str], anchors: &HashMap<&str, Option<&str>>) -> Vec<(String, String)> {
+    let pair = |l: &str, e: &str| (l.to_string(), e.to_string());
+    if local.len() == en.len() {
+        return local.iter().zip(en).map(|(l, e)| pair(l, e)).collect();
+    }
+    let mut en_index = HashMap::new();
+    for (j, e) in en.iter().enumerate() {
+        en_index.entry(*e).or_insert(j);
+    }
+    // (local index, English index) of each anchor, both increasing.
+    let mut marks = vec![(-1isize, -1isize)];
+    for (i, l) in local.iter().enumerate() {
+        let Some(Some(e)) = anchors.get(l) else { continue };
+        let Some(&j) = en_index.get(e) else { continue };
+        if j as isize > marks.last().unwrap().1 {
+            marks.push((i as isize, j as isize));
+        }
+    }
+    marks.push((local.len() as isize, en.len() as isize));
+    let mut out = Vec::new();
+    for w in marks.windows(2) {
+        let ((i0, j0), (i1, j1)) = (w[0], w[1]);
+        if i0 >= 0 {
+            out.push(pair(local[i0 as usize], en[j0 as usize]));
+        }
+        if i1 - i0 == j1 - j0 {
+            for d in 1..(i1 - i0) {
+                out.push(pair(local[(i0 + d) as usize], en[(j0 + d) as usize]));
+            }
+        }
+    }
+    out
+}
+
+/// `needle` in `hay` as whole words (both already lower case).
+fn contains_words(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    hay.match_indices(needle).any(|(i, _)| {
+        let before = hay[..i].chars().next_back();
+        let after = hay[i + needle.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
 }
 
 pub(crate) fn split_marker(line: &str) -> (&str, &str) {
@@ -422,7 +525,7 @@ fn advanced_header(h: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -452,6 +555,101 @@ mod tests {
             { "type": "Luvas Barrocas" }, { "name": "Um Único", "type": "Luvas Barrocas" }, { "type": "Luvas Barrocas Rúnicas" }
         ]}]});
         Translator::from_trade(&stats_pt, &stats_en, &items_pt, &items_en)
+    }
+
+    /// Trade lists shaped like the real ones: the Portuguese armour list lists "Cota de Malha"
+    /// and "Luvas Vaal" once where English has two bases each, so it is shorter.
+    pub(crate) fn translator_short_pt_list() -> Translator {
+        let stats_en = json!({ "result": [{ "id": "explicit", "entries": [
+            { "id": "explicit.stat_2", "text": "+# to maximum Life" },
+            { "id": "explicit.stat_8", "text": "# Life Regeneration per second" },
+        ]}]});
+        let stats_pt = json!({ "result": [{ "id": "explicit", "entries": [
+            { "id": "explicit.stat_2", "text": "+# de vida máxima" },
+            { "id": "explicit.stat_8", "text": "# de regeneração de vida por segundo" },
+        ]}]});
+        let items_en = json!({ "result": [{ "id": "armour", "entries": [
+            { "type": "Ring Mail" }, { "type": "Chain Mail" }, { "type": "Pilgrim Vestments" },
+            { "type": "Runeforged Pilgrim Vestments" }, { "type": "Vaal Gloves" }, { "type": "Vaal Mitts" },
+            { "type": "Baroque Gloves" }, { "type": "Runeforged Baroque Gloves" },
+            { "name": "Enfolding Dawn", "type": "Pilgrim Vestments" },
+            { "name": "Some Unique", "type": "Baroque Gloves" },
+        ]}]});
+        let items_pt = json!({ "result": [{ "id": "armour", "entries": [
+            { "type": "Cota de Malha" }, { "type": "Vestimentas do Peregrino" },
+            { "type": "Vestimentas do Peregrino Runiforjadas" }, { "type": "Luvas Vaal" },
+            { "type": "Luvas Barrocas" }, { "type": "Luvas Barrocas Rúnicas" },
+            { "name": "Alvorada Envolvente", "type": "Vestimentas do Peregrino" },
+            { "name": "Um Único", "type": "Luvas Barrocas" },
+        ]}]});
+        Translator::from_trade(&stats_pt, &stats_en, &items_pt, &items_en)
+    }
+
+    #[test]
+    fn pairs_bases_when_the_local_list_is_shorter() {
+        let t = translator_short_pt_list();
+        // Anchored by the uniques, and the stretch after the last one has the same length.
+        assert_eq!(t.base("Vestimentas do Peregrino").as_deref(), Some("Pilgrim Vestments"));
+        assert_eq!(t.base("Luvas Barrocas").as_deref(), Some("Baroque Gloves"));
+        assert_eq!(t.base("Luvas Barrocas Rúnicas").as_deref(), Some("Runeforged Baroque Gloves"));
+        assert_eq!(t.unique_name("Alvorada Envolvente").as_deref(), Some("Enfolding Dawn"));
+        // Stretches of different lengths can't be paired from the trade lists alone...
+        assert_eq!(t.base("Cota de Malha"), None);
+        assert_eq!(t.base("Vestimentas do Peregrino Runiforjadas").as_deref(), Some("Pilgrim Vestments"));
+        // ...the game's names fill them.
+        let t = t.with_known_names(Lang::PtBr);
+        assert_eq!(t.base("Cota de Malha").as_deref(), Some("Chain Mail"));
+        assert_eq!(t.base("Vestimentas do Peregrino Runiforjadas").as_deref(), Some("Runeforged Pilgrim Vestments"));
+        assert_eq!(t.base("Luvas Vaal").as_deref(), Some("Vaal Gloves"));
+        // The trade site's own pairs are kept.
+        assert_eq!(t.base("Luvas Barrocas").as_deref(), Some("Baroque Gloves"));
+    }
+
+    #[test]
+    fn finds_the_base_inside_magic_names() {
+        let t = translator_short_pt_list().with_known_names(Lang::PtBr);
+        // Prefix and suffix after the base, agreeing with it.
+        assert_eq!(t.base("Vestimentas do Peregrino Sadias da Salamandra").as_deref(), Some("Pilgrim Vestments"));
+        assert_eq!(t.base("Luvas Barrocas Rúnicas da Raposa").as_deref(), Some("Runeforged Baroque Gloves"));
+        assert_eq!(t.base("vestimentas do peregrino sadias").as_deref(), Some("Pilgrim Vestments"));
+        // Whole words only: "Luvas Vaal" is not in "Luvas Vaaladas".
+        assert_eq!(t.base("Luvas Vaaladas"), None);
+    }
+
+    #[test]
+    fn translates_erick_magic_body_armour() {
+        let pt = include_str!("../../../fixtures/items/body-magic-ptbr.txt");
+        let t = translator_short_pt_list().translate(pt);
+        assert!(t.base_found, "{}", t.base_line);
+        assert!(t.missing.is_empty(), "{:?}", t.missing);
+        let lines: Vec<&str> = t.text.lines().collect();
+        assert_eq!(&lines[..3], ["Rarity: Magic", "Pilgrim Vestments", "--------"]);
+        assert!(lines.contains(&"+17 to maximum Life"));
+        assert!(lines.contains(&"1.4 Life Regeneration per second"));
+        assert!(lines.contains(&"Item Level: 9"));
+    }
+
+    #[test]
+    fn names_the_line_when_the_base_is_unknown() {
+        let pt = "Classe do Item: Botas\nRaridade: Mágico\nBotas Inventadas da Raposa\n--------\n+17 de vida máxima\n";
+        let t = translator_short_pt_list().with_known_names(Lang::PtBr).translate(pt);
+        assert!(!t.base_found);
+        assert_eq!(t.base_line, "Botas Inventadas da Raposa");
+    }
+
+    #[test]
+    fn bundled_names_cover_the_bases() {
+        let t = Translator::default().with_known_names(Lang::PtBr);
+        assert!(t.bases.len() > 1000, "{}", t.bases.len());
+        // Bases the real trade lists leave unpaired.
+        for (pt, en) in [
+            ("Vestimentas do Peregrino", "Pilgrim Vestments"),
+            ("Coroa da Floresta", "Forest Crown"),
+            ("Bastão Lunar", "Lunar Quarterstaff"),
+            ("Besta Flexionada", "Flexed Crossbow"),
+        ] {
+            assert_eq!(t.base(pt).as_deref(), Some(en), "{pt}");
+        }
     }
 
     #[test]
