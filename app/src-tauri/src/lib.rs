@@ -6,6 +6,8 @@ mod flip;
 mod hotkey;
 mod i18n;
 mod oracle;
+mod pricecheck;
+mod prices;
 mod trade;
 
 use analysis::{Analysis, AnalysisOptions, Progress};
@@ -13,10 +15,12 @@ use engine::{Engine, EngineConfig};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::Mutex;
 use oracle::{Oracle, OracleOptions, OracleResult};
+use pricecheck::PriceCheck;
+use prices::{PriceService, PriceSnapshot};
 use trade::TradeClient;
 
 /// Contact shown in the User-Agent, as GGG asks of tools that use its site.
@@ -34,6 +38,11 @@ struct AppState {
     oracle_options: std::sync::Mutex<OracleOptions>,
     /// Set once the player imports a build; until then items are judged by tier only.
     build_imported: AtomicBool,
+    prices: Arc<PriceService>,
+    /// Trade leagues, read once per run.
+    leagues: Mutex<Option<Vec<String>>>,
+    /// Counts item readings, so a newer hotkey press makes older ones stop and be ignored.
+    reading: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -47,6 +56,34 @@ impl AppState {
         let engine = Arc::new(Engine::start(&cfg).await.map_err(|e| format!("{e:#}"))?);
         *guard = Some(engine.clone());
         Ok(engine)
+    }
+
+    async fn trade_leagues(&self) -> Vec<String> {
+        let mut guard = self.leagues.lock().await;
+        if let Some(l) = guard.as_ref() {
+            return l.clone();
+        }
+        match self.trade.leagues().await {
+            Ok(l) if !l.is_empty() => {
+                *guard = Some(l.clone());
+                l
+            }
+            _ => vec!["Standard".into()],
+        }
+    }
+
+    /// League chosen by the player, else the first one the trade site lists (the current one).
+    async fn league(&self) -> String {
+        let chosen = self.oracle_options.lock().unwrap().league.clone();
+        if !chosen.is_empty() {
+            return chosen;
+        }
+        self.trade_leagues().await.into_iter().next().unwrap_or_else(|| "Standard".into())
+    }
+
+    /// Prices of the league, or None when they can't be had quickly (callers use the table).
+    async fn prices_quick(&self, league: &str) -> Option<Arc<PriceSnapshot>> {
+        tokio::time::timeout(std::time::Duration::from_secs(8), self.prices.snapshot(league)).await.ok()?.ok()
     }
 }
 
@@ -63,12 +100,82 @@ async fn import_build(app: AppHandle, state: State<'_, AppState>, code: String) 
 
 #[tauri::command]
 async fn list_leagues(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    state.trade.leagues().await.map_err(|e| format!("{e:#}"))
+    let ls = state.trade.leagues().await.map_err(|e| format!("{e:#}"))?;
+    *state.leagues.lock().await = Some(ls.clone());
+    Ok(ls)
 }
 
 #[tauri::command]
 fn default_rates() -> HashMap<String, f64> {
     analysis::default_rates()
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Rates {
+    league: String,
+    /// Trade currency id -> value in exalts.
+    rates: HashMap<String, f64>,
+    /// "poe.ninja", "poe.ninja direto", "cache" or "tabela" (the rough built-in table).
+    source: String,
+    updated_at: Option<u64>,
+    divine_in_exalted: f64,
+    error: Option<String>,
+}
+
+/// Currency values of a league for pricing listings: poe.ninja, else the built-in table.
+#[tauri::command]
+async fn currency_rates(state: State<'_, AppState>, league: Option<String>) -> Result<Rates, String> {
+    let league = match league.filter(|l| !l.is_empty()) {
+        Some(l) => l,
+        None => state.league().await,
+    };
+    let mut table = analysis::default_rates();
+    match state.prices.snapshot(&league).await {
+        Ok(s) => {
+            table.extend(s.rates());
+            Ok(Rates {
+                league,
+                rates: table,
+                source: s.source.clone(),
+                updated_at: Some(s.updated_at),
+                divine_in_exalted: s.divine_in_exalted,
+                error: None,
+            })
+        }
+        Err(e) => Ok(Rates {
+            league,
+            divine_in_exalted: table["divine"],
+            rates: table,
+            source: "tabela".into(),
+            updated_at: None,
+            error: Some(format!("{e:#}")),
+        }),
+    }
+}
+
+/// The whole price list of a league (currency and uniques), for screens that list prices.
+#[tauri::command]
+async fn price_snapshot(state: State<'_, AppState>, league: Option<String>) -> Result<Arc<PriceSnapshot>, String> {
+    let league = match league.filter(|l| !l.is_empty()) {
+        Some(l) => l,
+        None => state.league().await,
+    };
+    state.prices.snapshot(&league).await.map_err(|e| format!("{e:#}"))
+}
+
+/// Remembers the league picked in the app (prices and the item panel use it).
+#[tauri::command]
+fn set_league(app: AppHandle, state: State<'_, AppState>, league: String) {
+    let opts = {
+        let mut o = state.oracle_options.lock().unwrap();
+        if o.league == league {
+            return;
+        }
+        o.league = league;
+        o.clone()
+    };
+    save_oracle_options(&app, &opts);
 }
 
 /// Starts the search in the background. Progress arrives as `analysis` events.
@@ -198,7 +305,40 @@ async fn run_oracle(app: &AppHandle, state: &AppState, text: &str) -> Result<Ora
     let engine = state.engine(app).await?;
     let opts = state.oracle_options.lock().unwrap().clone();
     let imported = state.build_imported.load(Ordering::SeqCst);
-    state.oracle.analyze(&engine, &state.trade, text, &opts, imported).await.map_err(|e| format!("{e:#}"))
+    let league = state.league().await;
+    let craft_rates = state.prices_quick(&league).await.map(|p| p.craft_rates());
+    state.oracle.analyze(&engine, &state.trade, text, &opts, imported, craft_rates).await.map_err(|e| format!("{e:#}"))
+}
+
+/// How much the item is worth (pasted text; the hotkey sends `price` events instead).
+#[tauri::command]
+async fn price_item(state: State<'_, AppState>, text: String) -> Result<PriceCheck, String> {
+    let id = state.reading.load(Ordering::SeqCst);
+    run_price(&state, &text, id, &|_| {}).await
+}
+
+async fn run_price(
+    state: &AppState,
+    text: &str,
+    id: u64,
+    on_wait: &(dyn Fn(std::time::Duration) + Send + Sync),
+) -> Result<PriceCheck, String> {
+    let league = state.league().await;
+    let prices = state.prices_quick(&league).await;
+    let reading = state.reading.clone();
+    let cancelled = move || reading.load(Ordering::SeqCst) != id;
+    let hooks = pricecheck::Hooks { on_wait, cancelled: &cancelled };
+    pricecheck::check(&state.oracle, &state.trade, prices.as_deref(), text, &league, &hooks)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Runs a search body on the trade site and returns the link that shows it there.
+#[tauri::command]
+async fn trade_search_url(state: State<'_, AppState>, body: Value) -> Result<String, String> {
+    let league = state.league().await;
+    let found = state.trade.search(&league, &body, &|_| {}).await.map_err(|e| format!("{e:#}"))?;
+    Ok(trade::search_url(&league, &found.id))
 }
 
 #[tauri::command]
@@ -211,11 +351,24 @@ fn oracle_options(state: State<'_, AppState>) -> OracleOptions {
 fn set_oracle_options(app: AppHandle, state: State<'_, AppState>, options: OracleOptions) -> Result<OracleOptions, String> {
     let old = state.oracle_options.lock().unwrap().hotkey.clone();
     if options.hotkey != old {
-        register_hotkey(&app, &options.hotkey)?;
+        if hotkey::is_game_copy(&options.hotkey) {
+            return Err("esse atalho é a cópia do próprio jogo; escolha outro".into());
+        }
+        if let Err(e) = register_hotkey(&app, &options.hotkey) {
+            // Keep the one that worked.
+            let _ = register_hotkey(&app, &old);
+            return Err(e);
+        }
     }
     *state.oracle_options.lock().unwrap() = options.clone();
     save_oracle_options(&app, &options);
     Ok(options)
+}
+
+/// Warnings for a hotkey: needs two hands, clashes with the game or other tools.
+#[tauri::command]
+fn check_hotkey(hotkey: String) -> Vec<String> {
+    hotkey::warnings(&hotkey)
 }
 
 #[tauri::command]
@@ -237,8 +390,9 @@ fn options_file(app: &AppHandle) -> Option<std::path::PathBuf> {
 fn load_oracle_options(app: &AppHandle) -> OracleOptions {
     options_file(app)
         .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|t| serde_json::from_str::<OracleOptions>(&t).ok())
         .unwrap_or_default()
+        .migrate()
 }
 
 fn save_oracle_options(app: &AppHandle, opts: &OracleOptions) {
@@ -288,9 +442,17 @@ fn show_oracle_window(app: &AppHandle) {
 #[derive(serde::Serialize, Clone)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 enum OracleEvent {
-    Reading,
-    Result { result: Box<OracleResult> },
-    Error { message: String },
+    Reading { id: u64 },
+    Result { id: u64, result: Box<OracleResult> },
+    Error { id: u64, message: String },
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum PriceEvent {
+    Waiting { id: u64, seconds: u64 },
+    Result { id: u64, price: Box<PriceCheck> },
+    Error { id: u64, message: String },
 }
 
 fn on_hotkey(app: AppHandle) {
@@ -301,27 +463,57 @@ fn on_hotkey(app: AppHandle) {
     std::thread::spawn(move || {
         let copied = hotkey::copy_item();
         show_oracle_window(&app);
-        let _ = app.emit("oracle", OracleEvent::Reading);
+        let id = app.state::<AppState>().reading.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = app.emit("oracle", OracleEvent::Reading { id });
         let text = match copied {
             Ok(t) if hotkey::looks_like_item(&t) => t,
             Ok(_) => {
-                let _ = app.emit("oracle", OracleEvent::Error { message: "o texto copiado não é um item".into() });
+                let _ = app.emit("oracle", OracleEvent::Error { id, message: "o texto copiado não é um item".into() });
                 return;
             }
             Err(e) => {
-                let _ = app.emit("oracle", OracleEvent::Error { message: format!("{e:#}") });
+                let _ = app.emit("oracle", OracleEvent::Error { id, message: format!("{e:#}") });
                 return;
             }
         };
-        tauri::async_runtime::spawn(async move {
-            let state = app.state::<AppState>();
-            let ev = match run_oracle(&app, &state, &text).await {
-                Ok(r) => OracleEvent::Result { result: Box::new(r) },
-                Err(message) => OracleEvent::Error { message },
-            };
-            let _ = app.emit("oracle", ev);
-        });
+        start_reading(app, text, id);
     });
+}
+
+/// Price and analysis run side by side; each part shows up in the panel when it is ready.
+fn start_reading(app: AppHandle, text: String, id: u64) {
+    let (a, t) = (app.clone(), text.clone());
+    tauri::async_runtime::spawn(async move {
+        let state = a.state::<AppState>();
+        let ev = match run_oracle(&a, &state, &t).await {
+            Ok(r) => OracleEvent::Result { id, result: Box::new(r) },
+            Err(message) => OracleEvent::Error { id, message },
+        };
+        let _ = a.emit("oracle", ev);
+    });
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let waiter = app.clone();
+        let on_wait = move |d: std::time::Duration| {
+            let _ = waiter.emit("price", PriceEvent::Waiting { id, seconds: d.as_secs().max(1) });
+        };
+        let ev = match run_price(&state, &text, id, &on_wait).await {
+            Ok(p) => PriceEvent::Result { id, price: Box::new(p) },
+            Err(message) => PriceEvent::Error { id, message },
+        };
+        if state.reading.load(Ordering::SeqCst) == id {
+            let _ = app.emit("price", ev);
+        }
+    });
+}
+
+/// Reads pasted item text the same way the hotkey does (events included).
+#[tauri::command]
+fn read_item(app: AppHandle, state: State<'_, AppState>, text: String) -> u64 {
+    let id = state.reading.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = app.emit("oracle", OracleEvent::Reading { id });
+    start_reading(app.clone(), text, id);
+    id
 }
 
 fn register_hotkey(app: &AppHandle, shortcut: &str) -> Result<(), String> {
@@ -348,6 +540,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let opts = load_oracle_options(&handle);
             let cache = handle.path().app_cache_dir().ok();
+            let prices = Arc::new(PriceService::new(&contact(), cache.clone()).expect("cliente HTTP de preços"));
             app.manage(AppState {
                 engine: Mutex::new(None),
                 trade,
@@ -356,10 +549,14 @@ pub fn run() {
                 oracle: Oracle::new(cache),
                 oracle_options: std::sync::Mutex::new(opts.clone()),
                 build_imported: AtomicBool::new(false),
+                prices,
+                leagues: Mutex::new(None),
+                reading: Arc::new(AtomicU64::new(0)),
             });
             if let Err(e) = register_hotkey(&handle, &opts.hotkey) {
                 eprintln!("{e}");
             }
+            save_oracle_options(&handle, &opts);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -375,7 +572,14 @@ pub fn run() {
             oracle_options,
             set_oracle_options,
             default_craft_rates,
-            close_oracle_window
+            close_oracle_window,
+            currency_rates,
+            price_snapshot,
+            set_league,
+            price_item,
+            trade_search_url,
+            read_item,
+            check_hotkey
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

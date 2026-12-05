@@ -1,0 +1,46 @@
+name: Preços
+
+# Once an hour, reads the PoE2 overviews from poe.ninja and publishes one snapshot per league
+# on the `prices` branch (a single commit, replaced each time). The app reads
+# https://raw.githubusercontent.com/negolle/upgrade-oracle/prices/poe2/<league>.json, so
+# players' machines don't each call poe.ninja, as its API docs ask of desktop apps.
+# Schedules only run from the default branch: this file must also be there.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: prices
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Baixar preços do poe.ninja
+        run: node scripts/prices-snapshot.mjs "$RUNNER_TEMP/prices/poe2"
+
+      - name: Publicar na branch prices
+        working-directory: ${{ runner.temp }}/prices
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q -b prices
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Preços do poe.ninja $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" prices
