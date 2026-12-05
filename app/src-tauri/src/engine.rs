@@ -98,7 +98,7 @@ impl Engine {
             std::env::var("LUA_PATH").unwrap_or_else(|_| ";".into())
         );
         let mut cmd = Command::new(&cfg.luajit);
-        cmd.arg(&cfg.bridge).current_dir(&cfg.pob_src).env("LUA_PATH", lua_path);
+        cmd.arg(lua_safe(&cfg.bridge)).current_dir(&cfg.pob_src).env("LUA_PATH", lua_path);
         // Bundled C modules (lua-utf8) live next to the LuaJIT binary. On Windows LuaJIT
         // already searches the executable's folder; elsewhere point LUA_CPATH at it.
         if !cfg!(windows) && std::env::var_os("LUA_CPATH").is_none() {

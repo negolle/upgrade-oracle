@@ -1,0 +1,29 @@
+Item Class: Gloves
+Rarity: Rare
+MãoAlma
+Baroque Gloves
+--------
+Quality: +20% (augmented)
+--------
+Requires: Level 54, 67 Int
+--------
+Sockets: S 
+--------
+Item Level: 70
+--------
++12 to Intelligence (rune)
+Bonded: +20 to maximum Life (rune)
+Bonded: +20 to maximum Mana (rune)
+--------
+{ Prefix Modifier "" (Tier: 3) }
++38(36-41) to maximum Energy Shield
+{ Prefix Modifier "" (Tier: 6) }
++53(40-59) to maximum Life
+{ Prefix Modifier "" (Tier: 2) }
+81(80-91)% increased Energy Shield
+{ Suffix Modifier "" (Tier: 1) }
++2 to Level of all Melee Skills
+{ Suffix Modifier "" (Tier: 2) }
++30(28-30) to Intelligence
+{ Suffix Modifier "" (Tier: 1) }
+Gain 5 Life per Enemy Hit with Attacks

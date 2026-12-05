@@ -229,6 +229,15 @@ function handlers.convert_listings(p)
 	return out
 end
 
+-- Item crafting analysis lives in craft.lua, next to this file.
+do
+	-- arg[0] may be a Windows verbatim path ("\\?\D:\...") where "/" is not a separator.
+	local script = (arg and arg[0] or ""):gsub("^\\\\%?\\", "")
+	local here, sep = script:match("^(.*)([/\\])")
+	local craft = dofile(here and (here .. sep .. "craft.lua") or "craft.lua")
+	craft.register(handlers)
+end
+
 local function respond(id, result, err)
 	local msg = { id = id }
 	if err then msg.error = err else msg.result = result end

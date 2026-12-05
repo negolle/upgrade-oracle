@@ -39,6 +39,21 @@ Publicar uma versão: aumente `version` em `app/src-tauri/tauri.conf.json`, `app
 
 Pendências conhecidas: a cotação das moedas é uma tabela fixa e aproximada (`analysis::default_rates`).
 
+## Oráculo de itens (Alt+P)
+
+Com o mouse sobre um item no jogo, aperte **Alt+P** (dá para trocar nos ajustes do Oráculo). O app envia uma vez o Ctrl+Alt+C do próprio jogo, lê o item da área de transferência, devolve o que estava lá antes e abre uma janela flutuante com a análise. O atalho só age quando a janela do jogo está em foco; nada lê a memória do jogo nem automatiza ações. Também dá para colar o texto do item na aba "Oráculo de itens".
+
+Como funciona:
+
+1. **Leitura** (`engine/craft.lua`): o PoB lê o item. Na cópia avançada (Ctrl+Alt+C) cada mod vem com prefixo/sufixo e tier; na cópia simples o Oráculo deduz pelo texto e pela faixa de valores. Cliente em português: o texto é traduzido para inglês com as listas de mods e bases do próprio site de trade (`/api/trade2/data/stats` e `items` em www e br.pathofexile.com, guardadas em cache por 3 dias) e os mods voltam para o português na tela (`app/src-tauri/src/i18n.rs`).
+2. **Valor de cada mod**: para cada mod que ainda pode cair na base (dentro do nível do item), o PoB simula o item com esse mod na build importada e mede DPS, vida efetiva e velocidade de movimento. Sem build importada, o valor é a qualidade do tier.
+3. **Chances** (`app/src-tauri/src/craft.rs`): 4.000 simulações por caminho (Exaltado normal/Maior/Perfeito, presságios Sinistro/Destro e de Exaltação Maior, Caos, Caos com Desbaste, Anulação, Régio, essências e Divino), com as regras do patch 0.5: pisos de nível 35/50 das versões Maior/Perfeita (44/70 para Transmutação e Aumento), famílias que não se repetem, mods fraturados que não saem e o nível exigido de 80% do maior nível de mod.
+4. **Dicas**: melhor custo-benefício, maior chance de item excelente (60% do caminho até o item ideal para a build), qual lado mirar com presságio, chance de acertar cada mod desejado, alertas de Caos em item bom e de nível exigido acima do personagem.
+
+Limitações: a GGG não publica a chance real de cada mod no PoE2 (os arquivos só dizem se o mod pode cair). O Oráculo usa pesos estimados (os 3 melhores tiers de cada família valem 25%, 50% e 75% dos demais), marcados como estimativa na tela. Preços das moedas são uma tabela aproximada (`craft::default_craft_rates`).
+
+Testes: `cargo test` cobre tradução, regras e chances; `cargo test -- --include-ignored` também lê os itens de `fixtures/items/` no PoB. `cd poc && node craft-demo.mjs ../fixtures/items/boots-advanced.txt` mostra a análise do engine no terminal.
+
 ## Fase 0 (prova de conceito)
 
 | Peça | Estado |

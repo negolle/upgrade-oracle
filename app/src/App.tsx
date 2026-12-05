@@ -1,19 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type { AnalysisOptions, BuildSummary, Progress, Upgrade } from "./lib/types";
-import { SEARCHABLE, SLOT_LABELS, describeGains, formatPrice } from "./lib/format";
+import { SEARCHABLE, SLOT_LABELS } from "./lib/format";
 import { UpdateBanner } from "./UpdateBanner";
 import { Tutorial } from "./Tutorial";
-import "./App.css";
+import { PaperDoll, type SlotState } from "./views/PaperDoll";
+import { BuildHeader } from "./views/BuildHeader";
+import { UpgradeList } from "./views/Upgrades";
+import { ItemOracle } from "./views/ItemOracle";
+import { useOracle } from "./lib/oracle";
+import { Glyph, Sigil } from "./ui/icons";
+import { TooltipProvider } from "./ui/Tooltip";
+import { RARITY_COLOR } from "./lib/item";
+import { ArtProvider } from "./lib/art";
+import "./theme.css";
 
-type SlotStatus = { message: string; state: "idle" | "running" | "done" | "error" };
+type SlotStatus = { message: string; state: SlotState };
+type View = "upgrades" | "oracle";
+
+// Keep the doll's slot order when listing slots elsewhere.
+const SLOT_ORDER = SEARCHABLE;
 
 function App() {
+  const [view, setView] = useState<View>("upgrades");
   const [code, setCode] = useState("");
   const [build, setBuild] = useState<BuildSummary | null>(null);
   const [importing, setImporting] = useState(false);
+  const [importOpen, setImportOpen] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [leagues, setLeagues] = useState<string[]>([]);
@@ -31,6 +45,11 @@ function App() {
   const [loggedIn, setLoggedIn] = useState(false);
   // Open until the first build is imported; the user can toggle it any time.
   const [tutorialOpen, setTutorialOpen] = useState(true);
+  // A new item analysis (hotkey in the game) brings the oracle tab forward.
+  const oracle = useOracle();
+  useEffect(() => {
+    if (oracle.status === "reading") setView("oracle");
+  }, [oracle.status]);
 
   useEffect(() => {
     invoke<{ loggedIn: boolean }>("auth_status").then((a) => setLoggedIn(a.loggedIn)).catch(() => {});
@@ -79,7 +98,7 @@ function App() {
           // Slots still queued when the run stopped early (cancel, network, rate limit).
           setSlotStatus((s) =>
             Object.fromEntries(
-              Object.entries(s).map(([k, v]) => [k, v.state === "idle" ? { message: "não buscado", state: "idle" } : v]),
+              Object.entries(s).map(([k, v]) => [k, v.state === "queued" ? { message: "não buscado", state: "idle" } : v]),
             ),
           );
           setRunning(false);
@@ -99,6 +118,19 @@ function App() {
     return () => clearTimeout(t);
   }, [waiting]);
 
+  // Alt+P with the app focused opens the item oracle view. In the game, the global hotkey
+  // copies the item and opens the floating oracle window.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setView("oracle");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   async function importBuild() {
     setImporting(true);
     setError(null);
@@ -106,9 +138,11 @@ function App() {
       const b = await invoke<BuildSummary>("import_build", { code });
       setBuild(b);
       setTutorialOpen(false);
+      setImportOpen(false);
       setSelected(b.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)));
       setUpgrades([]);
       setSlotStatus({});
+      setSlotFilter("all");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -118,7 +152,8 @@ function App() {
 
   async function startAnalysis() {
     setUpgrades([]);
-    setSlotStatus(Object.fromEntries(selected.map((s) => [s, { message: "na fila", state: "idle" }])));
+    setSlotFilter("all");
+    setSlotStatus(Object.fromEntries(selected.map((s) => [s, { message: "na fila", state: "queued" as const }])));
     setError(null);
     const options: AnalysisOptions = { league, slots: selected, dpsWeight, ehpWeight, listingsPerSlot: 20, rates };
     try {
@@ -130,189 +165,248 @@ function App() {
     }
   }
 
-  const sorted = useMemo(
-    () =>
-      upgrades
-        .filter((u) => slotFilter === "all" || u.slot === slotFilter)
-        .sort((a, b) => b.score - a.score || b.gain - a.gain),
-    [upgrades, slotFilter],
+  const ranked = useMemo(() => [...upgrades].sort((a, b) => b.score - a.score || b.gain - a.gain), [upgrades]);
+  const shown = useMemo(
+    () => ranked.filter((u) => slotFilter === "all" || u.slot === slotFilter),
+    [ranked, slotFilter],
   );
+  const found = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const u of upgrades) m[u.slot] = (m[u.slot] ?? 0) + 1;
+    return m;
+  }, [upgrades]);
+  const resultSlots = SLOT_ORDER.filter((s) => found[s]);
 
-  const s = build?.stats;
+  const searchable = build?.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)) ?? [];
+  const tracked = Object.values(slotStatus);
+  const finished = tracked.filter((t) => t.state === "done" || t.state === "error").length;
+  const current = Object.entries(slotStatus).find(([, v]) => v.state === "running");
+
+  function toggleSlot(slot: string) {
+    if (!build || running || !SEARCHABLE.includes(slot)) return;
+    setSelected((cur) => (cur.includes(slot) ? cur.filter((x) => x !== slot) : [...cur, slot]));
+  }
 
   return (
-    <main className="app">
-      <UpdateBanner />
-      <header>
-        <h1>Upgrade Oracle</h1>
-        <span className="muted">Path of Exile 2</span>
-        <span className="spacer" />
-        {loggedIn ? (
-          <>
-            <span className="ok small">Conectado ao trade: busca ponderada</span>
-            <button className="secondary" onClick={() => invoke<{ loggedIn: boolean }>("logout").then((a) => setLoggedIn(a.loggedIn))}>
-              Sair
+    <ArtProvider>
+    <TooltipProvider>
+      <div className="shell">
+        <header className="topbar">
+          <div className="brand">
+            <Sigil className="brand-sigil" />
+            <div>
+              <h1>Upgrade Oracle</h1>
+              <span className="brand-sub">Path of Exile 2</span>
+            </div>
+          </div>
+          <nav className="tabs">
+            <button className={view === "upgrades" ? "on" : ""} onClick={() => setView("upgrades")}>
+              Upgrades da build
             </button>
-          </>
-        ) : (
-          <>
-            <span className="muted small">Sem login: busca simples</span>
-            <button className="secondary" onClick={() => invoke("open_login").catch((e) => setError(String(e)))}>
-              Entrar no Path of Exile
+            <button className={view === "oracle" ? "on" : ""} onClick={() => setView("oracle")}>
+              Oráculo de itens <kbd>Alt+P</kbd>
             </button>
-          </>
-        )}
-      </header>
-
-      <section className="card">
-        <label htmlFor="code">Código da build do Path of Building</label>
-        <textarea
-          id="code"
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          placeholder="Cole aqui o código exportado pelo Path of Building (PoE2)"
-          rows={3}
-        />
-        <div className="row">
-          <button onClick={importBuild} disabled={!code.trim() || importing}>
-            {importing ? "Lendo build…" : "Importar build"}
-          </button>
-          {error && <span className="error">{error}</span>}
-        </div>
-        <Tutorial open={tutorialOpen} onToggle={() => setTutorialOpen((o) => !o)} />
-      </section>
-
-      {build && s && (
-        <section className="card">
-          <div className="build-head">
-            <strong>
-              {[build.ascendancy, build.className].find((c) => c && c !== "None") ?? "Build"}
-              {build.level ? ` nível ${build.level}` : ""}
-            </strong>
-            <span>{build.mainSkill}</span>
-            <span className="muted">PoB {build.pobVersion}</span>
-          </div>
-          <div className="stats">
-            <Stat label="DPS" value={s.FullDPS || s.CombinedDPS} />
-            <Stat label="Vida" value={s.Life} />
-            <Stat label="ES" value={s.EnergyShield} />
-            <Stat label="EHP" value={s.TotalEHP} />
-            <Stat label="Fogo" value={s.FireResist} suffix="%" />
-            <Stat label="Frio" value={s.ColdResist} suffix="%" />
-            <Stat label="Raio" value={s.LightningResist} suffix="%" />
-            <Stat label="Caos" value={s.ChaosResist} suffix="%" />
-          </div>
-
-          <div className="slots">
-            {build.items
-              .filter((i) => SEARCHABLE.includes(i.slot))
-              .map((i) => {
-                const st = slotStatus[i.slot];
-                return (
-                  <label key={i.slot} className={`slot ${st?.state ?? ""}`}>
-                    <input
-                      type="checkbox"
-                      checked={selected.includes(i.slot)}
-                      disabled={running}
-                      onChange={(e) =>
-                        setSelected((cur) =>
-                          e.target.checked ? [...cur, i.slot] : cur.filter((x) => x !== i.slot),
-                        )
-                      }
-                    />
-                    <span className="slot-name">{SLOT_LABELS[i.slot] ?? i.slot}</span>
-                    <span className="slot-body">
-                      <span className="muted ellipsis">{i.name}</span>
-                      {st && (
-                        <span className={`slot-status ${st.state} ellipsis`} title={st.message}>
-                          {st.message}
-                        </span>
-                      )}
-                    </span>
-                  </label>
-                );
-              })}
-          </div>
-
-          <div className="row controls">
-            <label>
-              Liga
-              <select value={league} onChange={(e) => setLeague(e.target.value)} disabled={running}>
-                {leagues.map((l) => (
-                  <option key={l}>{l}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Peso DPS
-              <input type="number" step="0.1" min="0" value={dpsWeight} onChange={(e) => setDpsWeight(+e.target.value)} />
-            </label>
-            <label>
-              Peso defesa (EHP)
-              <input type="number" step="0.1" min="0" value={ehpWeight} onChange={(e) => setEhpWeight(+e.target.value)} />
-            </label>
-            {running ? (
-              <button className="secondary" onClick={() => invoke("cancel_analysis")}>
-                Parar
+          </nav>
+          <div className={`trade-seal ${loggedIn ? "on" : ""}`}>
+            <span className="dot" />
+            <span className="ts-text">
+              <b>{loggedIn ? "Conectado ao trade" : "Sem login no trade"}</b>
+              <span>{loggedIn ? "busca ponderada" : "busca simples"}</span>
+            </span>
+            {loggedIn ? (
+              <button className="btn quiet small" onClick={() => invoke<{ loggedIn: boolean }>("logout").then((a) => setLoggedIn(a.loggedIn))}>
+                Sair
               </button>
             ) : (
-              <button onClick={startAnalysis} disabled={!selected.length || !league}>
-                Buscar upgrades
+              <button className="btn quiet small" onClick={() => invoke("open_login").catch((e) => setError(String(e)))}>
+                <Glyph.Key /> Entrar
               </button>
             )}
-            {waiting && <span className="muted">Aguardando {waiting}s pelo limite do trade…</span>}
           </div>
-        </section>
-      )}
+        </header>
 
-      {upgrades.length > 0 && (
-        <section className="card">
-          <div className="row">
-            <h2>Melhores upgrades por custo-benefício</h2>
-            <select value={slotFilter} onChange={(e) => setSlotFilter(e.target.value)}>
-              <option value="all">Todos os slots</option>
-              {[...new Set(upgrades.map((u) => u.slot))].map((sl) => (
-                <option key={sl} value={sl}>
-                  {SLOT_LABELS[sl] ?? sl}
-                </option>
-              ))}
-            </select>
-          </div>
-          <ol className="results">
-            {sorted.map((u, i) => (
-              <li key={i} onClick={() => openUrl(u.tradeUrl)} title={u.itemText}>
-                <span className="slot-tag">{SLOT_LABELS[u.slot] ?? u.slot}</span>
-                <span className="item-name">{u.name}</span>
-                <span className="gains">{describeGains(u).join(", ")}</span>
-                <span className="price">{formatPrice(u)}</span>
-                {u.warnings.length > 0 && <span className="warn">⚠ {u.warnings.join("; ")}</span>}
-              </li>
-            ))}
-          </ol>
-          <p className="muted small">
-            Clique num item para abrir a busca no trade. Preços convertidos para exalt com cotação aproximada.
-          </p>
-        </section>
-      )}
+        <UpdateBanner />
 
-      <footer className="muted small">
-        This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
-      </footer>
-    </main>
+        {view === "oracle" ? (
+          <main className="single">
+            <ItemOracle hasBuild={!!build} />
+          </main>
+        ) : (
+          <main className="layout">
+            <aside className="left">
+              <PaperDoll
+                items={build?.items ?? []}
+                selected={selected}
+                status={slotStatus}
+                found={found}
+                locked={!build || running}
+                focus={slotFilter}
+                onToggle={toggleSlot}
+                onFocus={setSlotFilter}
+              />
+              {build && (
+                <div className="doll-actions">
+                  <span className="muted small">
+                    <b className="gold">{selected.length}</b> de {searchable.length} espaços na busca
+                  </span>
+                  <span className="spacer" />
+                  <button className="link" disabled={running} onClick={() => setSelected(searchable)}>Todos</button>
+                  <button className="link" disabled={running} onClick={() => setSelected([])}>Nenhum</button>
+                </div>
+              )}
+              {!build && <p className="doll-hint muted small">Importe uma build para ver o seu equipamento aqui.</p>}
+              {build && <Legend />}
+            </aside>
+
+            <div className="right">
+              {(!build || importOpen) && (
+                <section className={`import panel ${build ? "compact" : ""}`}>
+                  {!build && (
+                    <div className="import-hero">
+                      <h2>Descubra o próximo upgrade da sua build</h2>
+                      <p className="muted">
+                        Cole o código do Path of Building. O Oráculo lê o seu equipamento, busca no trade e simula cada
+                        item na sua build para mostrar o que vale cada exalt.
+                      </p>
+                    </div>
+                  )}
+                  <label htmlFor="code" className="field-label">Código da build do Path of Building</label>
+                  <div className="inscription">
+                    <textarea
+                      id="code"
+                      value={code}
+                      onChange={(e) => setCode(e.target.value)}
+                      placeholder="Cole aqui o código exportado pelo Path of Building (PoE2)"
+                      rows={build ? 2 : 4}
+                      spellCheck={false}
+                    />
+                  </div>
+                  <div className="row">
+                    <button className="btn primary" onClick={importBuild} disabled={!code.trim() || importing}>
+                      <Glyph.Rune /> {importing ? "Lendo build…" : "Importar build"}
+                    </button>
+                    {build && (
+                      <button className="btn quiet" onClick={() => setImportOpen(false)}>Cancelar</button>
+                    )}
+                    {error && <span className="error">{error}</span>}
+                  </div>
+                  <Tutorial open={tutorialOpen} onToggle={() => setTutorialOpen((o) => !o)} />
+                </section>
+              )}
+
+              {build && <BuildHeader build={build} onChangeBuild={() => setImportOpen((o) => !o)} />}
+
+              {build && (
+                <section className="ritual panel">
+                  <div className="ritual-row">
+                    <label className="field">
+                      <span className="field-label">Liga</span>
+                      <select value={league} onChange={(e) => setLeague(e.target.value)} disabled={running}>
+                        {leagues.map((l) => (
+                          <option key={l}>{l}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <Weight label="Peso do dano" icon={<Glyph.Dps />} value={dpsWeight} onChange={setDpsWeight} cls="dps" />
+                    <Weight label="Peso da defesa" icon={<Glyph.Ehp />} value={ehpWeight} onChange={setEhpWeight} cls="def" />
+                  </div>
+                  <div className="ritual-go">
+                    {tracked.length > 0 ? (
+                      <div className={`progress ${running ? "live" : ""}`}>
+                        <div className="pbar"><i style={{ width: `${(finished / tracked.length) * 100}%` }} /></div>
+                        <span className="ptext">
+                          {waiting ? (
+                            <><Glyph.Hourglass className="spin-slow" /> Aguardando {waiting}s pelo limite do trade…</>
+                          ) : running && current ? (
+                            <><span className="pulse-dot" /> {SLOT_LABELS[current[0]] ?? current[0]}: {current[1].message}</>
+                          ) : running ? (
+                            <><span className="pulse-dot" /> Preparando a busca…</>
+                          ) : (
+                            <>Busca concluída: {upgrades.length} upgrade{upgrades.length === 1 ? "" : "s"} em {finished} espaço{finished === 1 ? "" : "s"}</>
+                          )}
+                        </span>
+                        <span className="pcount">{finished}/{tracked.length}</span>
+                      </div>
+                    ) : (
+                      <span className="muted small go-hint">
+                        O Oráculo busca no trade os espaços marcados no equipamento e simula cada anúncio na sua build.
+                      </span>
+                    )}
+                    {running ? (
+                      <button className="btn danger" onClick={() => invoke("cancel_analysis")}>
+                        Parar busca
+                      </button>
+                    ) : (
+                      <button className="btn primary" onClick={startAnalysis} disabled={!selected.length || !league}>
+                        <Glyph.Eye /> Buscar upgrades
+                      </button>
+                    )}
+                  </div>
+                  {error && build && <span className="error">{error}</span>}
+                </section>
+              )}
+
+              {upgrades.length > 0 && (
+                <UpgradeList
+                  upgrades={shown}
+                  best={ranked[0]?.score ?? 0}
+                  filter={slotFilter}
+                  setFilter={setSlotFilter}
+                  slots={resultSlots}
+                />
+              )}
+
+              {build && upgrades.length === 0 && running && (
+                <section className="scrying panel">
+                  <div className="scry-orb" />
+                  <span className="muted">O Oráculo está consultando o trade. Os resultados aparecem aqui conforme chegam.</span>
+                </section>
+              )}
+
+              <footer className="muted small">
+                This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
+              </footer>
+            </div>
+          </main>
+        )}
+      </div>
+    </TooltipProvider>
+    </ArtProvider>
   );
 }
 
-function Stat({ label, value, suffix = "" }: { label: string; value?: number; suffix?: string }) {
-  if (value == null) return null;
+function Weight({
+  label, icon, value, onChange, cls,
+}: { label: string; icon: React.ReactNode; value: number; onChange: (v: number) => void; cls: string }) {
   return (
-    <div className="stat">
-      <span className="muted">{label}</span>
-      <strong>
-        {Math.round(value).toLocaleString("pt-BR")}
-        {suffix}
-      </strong>
-    </div>
+    <label className={`field weight ${cls}`}>
+      <span className="field-label">{icon}{label}<b>{value.toFixed(1)}</b></span>
+      <input
+        type="range"
+        min="0"
+        max="2"
+        step="0.1"
+        value={value}
+        onChange={(e) => onChange(+e.target.value)}
+        style={{ "--p": `${(value / 2) * 100}%` } as React.CSSProperties}
+      />
+    </label>
   );
 }
+
+function Legend() {
+  return (
+    <section className="legend panel">
+      <div className="legend-rarity">
+        {(["normal", "magic", "rare", "unique"] as const).map((r) => (
+          <span key={r} style={{ color: RARITY_COLOR[r] }}>{RARITY_NAME[r]}</span>
+        ))}
+      </div>
+      <p>Clique num item para tirá-lo ou incluí-lo na busca; itens apagados ficam de fora. O número no canto mostra quantos upgrades vieram e filtra a lista.</p>
+    </section>
+  );
+}
+
+const RARITY_NAME = { normal: "Normal", magic: "Mágico", rare: "Raro", unique: "Único" };
 
 export default App;

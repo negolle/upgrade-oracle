@@ -319,6 +319,29 @@ impl TradeClient {
             .collect())
     }
 
+    /// Public data lists (`stats`, `items`...) from the English site or a localised one
+    /// (e.g. br.pathofexile.com). Sent without the session cookie, which only ever goes to
+    /// www.pathofexile.com.
+    pub async fn public_data(&self, host: &str, kind: &str) -> Result<String> {
+        if !host.starts_with("https://") || !host.ends_with(".pathofexile.com") {
+            bail!("host de dados inesperado: {host}");
+        }
+        self.acquire("data", &|_| {}).await;
+        let resp = self
+            .http
+            .get(format!("{host}/api/trade2/data/{kind}"))
+            .send()
+            .await
+            .map_err(|e| anyhow!("sem conexão com {host} ({e})"))?;
+        self.sync("data", &resp).await;
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            bail!("{host} respondeu HTTP {status} para {kind}");
+        }
+        Ok(body)
+    }
+
     /// `body` is the full search body: `{ "query": ..., "sort": ... }`.
     pub async fn search(
         &self,

@@ -45,7 +45,7 @@ export function UpdateBanner() {
       {progress ? (
         <span className="muted">{progress}</span>
       ) : (
-        <button onClick={install}>Atualizar agora</button>
+        <button className="btn primary small" onClick={install}>Atualizar agora</button>
       )}
       {error && <span className="error">{error}</span>}
     </div>

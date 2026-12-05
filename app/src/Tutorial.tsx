@@ -3,12 +3,12 @@
 // names match PoB 0.23 ("Import/Export Build", "Build Sharing", "Generate", "Copy").
 
 const C = {
-  bg: "#0d0c0b",
-  panel: "#1a1815",
-  line: "#3a342c",
-  text: "#b5ad9f",
-  dim: "#6d675d",
-  hi: "#d9b36c",
+  bg: "#0b0908",
+  panel: "#17130f",
+  line: "#3a3027",
+  text: "#c4b8a2",
+  dim: "#6b6255",
+  hi: "#e3c47e",
 };
 
 function Frame({ children }: { children: React.ReactNode }) {
