@@ -32,9 +32,18 @@ function ItemPanelBody({ state, compact }: { state: Reading; compact?: boolean }
   const analysisError = state.status === "error" && !isCurrency ? state.message : null;
 
   if (state.status === "error" && price.status === "error" && !result) {
+    const read = state.source ? readCopy(state.source) : null;
+    if (!read) {
+      return (
+        <div className="overlay-wait">
+          <div className="note bad"><Glyph.Warning /> {state.message}</div>
+        </div>
+      );
+    }
     return (
-      <div className="overlay-wait">
+      <div className={`item-panel ${compact ? "compact" : ""}`}>
         <div className="note bad"><Glyph.Warning /> {state.message}</div>
+        <ReadItem item={read} />
       </div>
     );
   }
@@ -364,6 +373,50 @@ function EquipDetails({ result }: { result: OracleResult }) {
           </span>
         ))}
       </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// What was read, when neither the price nor the analysis came back
+
+type ReadCopy = { names: string[]; kind: string | null; rarity: string | null; lines: string[] };
+
+const LABELS = /^(Classe do Item|Item Class|Raridade|Rarity|Nível do Item|Item Level|Requer|Requires|Requisitos|Requirements|Qualidade|Quality|Encaixes|Sockets):/;
+
+/** The name, class and mod lines of a copied item (any language), without separators and labels. */
+export function readCopy(text: string): ReadCopy | null {
+  const all = text.replace(/\r/g, "").split("\n").map((l) => l.trim());
+  const sep = all.indexOf("--------");
+  if (sep < 0) return null;
+  const head = all.slice(0, sep);
+  const kind = head.find((l) => /^(Classe do Item|Item Class):/.test(l))?.replace(/^[^:]+:\s*/, "") ?? null;
+  const rarity = head.find((l) => /^(Raridade|Rarity):/.test(l))?.replace(/^[^:]+:\s*/, "") ?? null;
+  const names = head.filter((l) => l && !LABELS.test(l));
+  const lines = all
+    .slice(sep + 1)
+    .filter((l) => l && l !== "--------" && !LABELS.test(l) && !l.startsWith("{") && !l.startsWith("("));
+  if (!names.length) return null;
+  return { names, kind, rarity, lines };
+}
+
+const RARITY_CLASS: Record<string, string> = {
+  "Mágico": "magic", Magic: "magic", Raro: "rare", Rare: "rare", "Único": "unique", Unique: "unique",
+};
+
+function ReadItem({ item }: { item: ReadCopy }) {
+  return (
+    <section className="read-item">
+      <span className="sum-k">O que foi lido</span>
+      <div className={`read-name ${RARITY_CLASS[item.rarity ?? ""] ?? ""}`}>
+        {item.names.map((n) => <b key={n}>{n}</b>)}
+        {item.kind && <span className="muted">{item.kind}</span>}
+      </div>
+      {item.lines.length > 0 && (
+        <ul>
+          {item.lines.map((l, i) => <li key={i}>{l}</li>)}
+        </ul>
+      )}
     </section>
   );
 }

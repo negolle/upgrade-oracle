@@ -606,7 +606,13 @@ fn show_oracle_window(app: &AppHandle) {
 enum OracleEvent {
     Reading { id: u64 },
     Result { id: u64, result: Box<OracleResult> },
-    Error { id: u64, message: String },
+    Error {
+        id: u64,
+        message: String,
+        /// The copied item, so the panel can show what was read when nothing else came back.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
     Waystone { id: u64, check: Box<waystone::WaystoneCheck> },
 }
 
@@ -633,13 +639,13 @@ fn on_hotkey(app: AppHandle) {
             Ok(_) => {
                 let message = "o texto copiado não é um item".to_string();
                 let _ = app.emit("price", PriceEvent::Error { id, message: message.clone() });
-                let _ = app.emit("oracle", OracleEvent::Error { id, message });
+                let _ = app.emit("oracle", OracleEvent::Error { id, message, source: None });
                 return;
             }
             Err(e) => {
                 let message = format!("{e:#}");
                 let _ = app.emit("price", PriceEvent::Error { id, message: message.clone() });
-                let _ = app.emit("oracle", OracleEvent::Error { id, message });
+                let _ = app.emit("oracle", OracleEvent::Error { id, message, source: None });
                 return;
             }
         };
@@ -713,7 +719,7 @@ fn start_item_reading(app: AppHandle, text: String, id: u64) {
         let state = a.state::<AppState>();
         let ev = match run_oracle(&a, &state, &t).await {
             Ok(r) => OracleEvent::Result { id, result: Box::new(r) },
-            Err(message) => OracleEvent::Error { id, message },
+            Err(message) => OracleEvent::Error { id, message, source: Some(t.clone()) },
         };
         let _ = a.emit("oracle", ev);
     });

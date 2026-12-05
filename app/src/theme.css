@@ -652,6 +652,12 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
 /* Item panel: price, equip, craft and what to do, together */
 .item-panel { display: flex; flex-direction: column; gap: 16px; animation: fade .2s ease-out; }
 .item-panel.compact { gap: 12px; }
+/* What was read, when neither the price nor the analysis came back */
+.read-item { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); background: var(--panel); }
+.read-name { display: flex; flex-direction: column; gap: 2px; }
+.read-name b { font-weight: 500; font-size: 15px; color: var(--ink); }
+.read-name.magic b { color: #8888ff; } .read-name.rare b { color: #ffff77; } .read-name.unique b { color: #af6025; }
+.read-item ul { margin: 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; color: #8888ff; font-size: 14px; }
 .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .sum-card {
   --sc: var(--line-2); display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 10px 12px;

@@ -213,13 +213,15 @@ export type OracleState =
       /** Set instead of `result` when the item is a waystone. */
       waystone?: WaystoneCheck;
       message?: string;
+      /** The copied item, sent with an analysis error. */
+      source?: string;
       price: PriceState;
     };
 
 type OracleEvent =
   | { kind: "reading"; id: number }
   | { kind: "result"; id: number; result: OracleResult }
-  | { kind: "error"; id: number; message: string }
+  | { kind: "error"; id: number; message: string; source?: string }
   | { kind: "waystone"; id: number; check: WaystoneCheck };
 
 type PriceEvent =
@@ -247,7 +249,7 @@ function ensureListening() {
     if (state.status === "idle" || p.id !== state.id) return;
     if (p.kind === "waystone") set({ status: "done", id: p.id, waystone: p.check, price: { status: "skipped" } });
     else if (p.kind === "result") set({ ...state, status: "done", result: p.result, message: undefined });
-    else set({ ...state, status: "error", message: p.message });
+    else set({ ...state, status: "error", message: p.message, source: p.source });
   }).catch(() => {
     listening = false;
   });
