@@ -28,10 +28,11 @@ Testes: `cd app/src-tauri && cargo test` (os testes que precisam do LuaJIT rodam
 Como funciona cada slot:
 
 1. O PoB calcula quais mods ajudam a build e monta a busca ponderada (`trade_query`).
-2. Sem login a busca ponderada é recusada, então ela vira uma busca `count`: pelo menos 3 dos 8 mods de maior impacto, ordenada pelo menor preço (`trade::weighted_to_count`).
+2. Sem login a busca ponderada é recusada (mesmo com dois mods), então ela vira uma busca `count`: pelo menos 3 dos 8 mods de maior impacto, ordenada pelo menor preço (`trade::weighted_to_count`). Cada mod pede um valor mínimo que carrega a sua parte do peso mínimo do PoB (o quanto o item atual vale), limitado à rolagem típica do mod; assim os mais baratos não são itens piores que o equipado. Se nada aparecer, o app busca de novo aceitando qualquer valor.
 3. Os 20 primeiros anúncios são baixados (2 fetches), convertidos em itens do PoB e simulados no slot.
 4. Pontuação = (% DPS × peso DPS + % EHP × peso defesa) ÷ preço em exalt. Avisos quando uma resistência sai do teto ou falta atributo para os requisitos.
-5. A fila respeita os cabeçalhos `X-Rate-Limit-*`, deixa uma requisição de folga em cada janela e para tudo em caso de 429 ou falta de conexão.
+5. A fila respeita os cabeçalhos `X-Rate-Limit-*`, deixa uma requisição de folga em cada janela e para tudo em caso de 429 ou falta de conexão. Cada janela (10 s, 60 s, 5 min e 6 h nas buscas) é conferida com a contagem que o servidor deu para ela mais o que o app mandou depois; a conta de 6 horas não enche as janelas curtas. Os alertas não esperam pelo limite: se a próxima busca teria de esperar, a rodada fica para depois.
+6. Embaixo da barra aparece o resultado de cada espaço (quantos anúncios, quantos upgrades ou o erro do trade).
 
 Instalador Windows: o workflow `.github/workflows/windows.yml` compila o LuaJIT (no mesmo commit que o PoB usa) e o `lua-utf8`, roda os testes com o PoB no Windows e gera o instalador NSIS como artefato `upgrade-oracle-windows`. O `scripts/stage-engine.mjs` copia para o app só o que o PoB precisa para calcular (sem imagens: ~50 MB em vez de ~400 MB).
 

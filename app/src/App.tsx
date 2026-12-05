@@ -119,7 +119,15 @@ function App() {
         case "slotDone":
           setSlotStatus((s) => ({
             ...s,
-            [p.slot]: { message: `${p.found} upgrades em ${p.checked} anúncios`, state: "done" },
+            [p.slot]: {
+              message:
+                p.checked === 0
+                  ? "nenhum anúncio com os mods que a build quer"
+                  : p.found === 0
+                    ? `nenhum dos ${p.checked} anúncios mais baratos é melhor que o seu`
+                    : `${p.found} upgrade${p.found === 1 ? "" : "s"} em ${p.checked} anúncios`,
+              state: "done",
+            },
           }));
           break;
         case "slotError":
@@ -404,6 +412,17 @@ function App() {
                       </button>
                     )}
                   </div>
+                  {tracked.length > 0 && finished > 0 && (
+                    <ul className="slot-outcomes">
+                      {Object.entries(slotStatus)
+                        .filter(([, v]) => v.state === "done" || v.state === "error")
+                        .map(([slot, v]) => (
+                          <li key={slot} className={v.state}>
+                            <b>{SLOT_LABELS[slot] ?? slot}:</b> {v.message}
+                          </li>
+                        ))}
+                    </ul>
+                  )}
                   {error && build && <span className="error">{error}</span>}
                 </section>
               )}

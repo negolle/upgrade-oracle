@@ -163,16 +163,25 @@ impl Analysis {
             anyhow::bail!("{err}");
         }
         // Logged in, the trade site accepts PoB's weighted-sum search as is. Without login it
-        // refuses it, so fall back to "at least 3 of the 8 most valuable mods".
-        let query = if self.trade.logged_in() {
-            generated["query"].clone()
-        } else {
-            trade::weighted_to_count(&generated["query"], 8, 3)
-        };
-
+        // refuses it, so fall back to "at least 3 of the 8 most valuable mods", each with a
+        // roll that matters for the build. If nothing is listed like that, any roll counts.
         say("buscando no trade");
-        let body = json!({ "query": query, "sort": { "price": "asc" } });
-        let found = self.trade.search(&opts.league, &body, on_wait).await?;
+        let found = if self.trade.logged_in() {
+            let body = json!({ "query": generated["query"], "sort": { "price": "asc" } });
+            self.trade.search(&opts.league, &body, on_wait).await?
+        } else {
+            let strict = trade::weighted_to_count(&generated["query"], 8, 3, Some(&generated["mods"]));
+            let body = json!({ "query": strict, "sort": { "price": "asc" } });
+            let found = self.trade.search(&opts.league, &body, on_wait).await?;
+            let loose = trade::weighted_to_count(&generated["query"], 8, 3, None);
+            if found.total == 0 && loose != strict {
+                say("nada com valores altos; buscando qualquer valor dos mods");
+                let body = json!({ "query": loose, "sort": { "price": "asc" } });
+                self.trade.search(&opts.league, &body, on_wait).await?
+            } else {
+                found
+            }
+        };
         let trade_url = trade::search_url(&opts.league, &found.id);
         say(&format!("{} anúncios encontrados", found.total));
         let wanted: Vec<String> = found.ids.iter().take(opts.listings_per_slot).cloned().collect();
@@ -289,9 +298,11 @@ mod pipeline_tests {
         engine.call("load_build", json!({ "xml": xml })).await.unwrap();
 
         let generated = engine.call("trade_query", json!({ "slot": "Boots" })).await.unwrap();
-        let q = trade::weighted_to_count(&generated["query"], 8, 3);
+        let q = trade::weighted_to_count(&generated["query"], 8, 3, Some(&generated["mods"]));
         assert_eq!(q["stats"][0]["type"], "count");
         assert_eq!(q["stats"][0]["filters"].as_array().unwrap().len(), 8);
+        // Typical rolls from PoB turn into minimum values (the boots are worth something).
+        assert!(q["stats"][0]["filters"].as_array().unwrap().iter().any(|f| f["value"]["min"].as_f64().is_some_and(|v| v > 0.0)));
 
         let raw = include_str!("../../../fixtures/trade2-fetch-boots.json");
         let converted = engine.call("convert_listings", json!({ "json": raw })).await.unwrap();

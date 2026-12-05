@@ -263,6 +263,14 @@ function handlers.trade_query(p)
 	end
 	assert(result, "query generator did not finish")
 	result.seconds = os.clock() - t0
+	-- Typical roll of each mod (the generator's mean stat diff over its weight), so a search
+	-- without login can ask for values that matter instead of any roll of the mod.
+	result.mods = {}
+	for _, m in ipairs(queryGen.modWeights or {}) do
+		if m.weight and m.weight ~= 0 and m.meanStatDiff then
+			table.insert(result.mods, { id = m.tradeModId, weight = m.weight, mean = m.meanStatDiff / m.weight })
+		end
+	end
 	result.filterCount = result.query and #result.query.stats[1].filters or 0
 	return result
 end

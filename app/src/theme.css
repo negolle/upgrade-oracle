@@ -312,6 +312,9 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
 .progress.live .pbar::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(212, 189, 138, .45), transparent); animation: sweep 2s ease-in-out infinite; }
 @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 .ptext { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--ink-2); min-width: 0; }
+.slot-outcomes { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 12.5px; color: var(--ink-3); }
+.slot-outcomes b { color: var(--ink-2); font-weight: 500; }
+.slot-outcomes li.error, .slot-outcomes li.error b { color: var(--bad); }
 .pcount { font-size: 12.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .pulse-dot { width: 5px; height: 5px; background: var(--gold); transform: rotate(45deg); animation: blink 1.2s ease-in-out infinite; flex: none; }
 @keyframes blink { 50% { opacity: .25; } }

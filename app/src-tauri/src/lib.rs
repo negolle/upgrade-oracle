@@ -896,6 +896,13 @@ async fn alert_loop(app: AppHandle) {
             if state.watch_wake.load(Ordering::SeqCst) || state.running.load(Ordering::SeqCst) {
                 break;
             }
+            // The watch never waits on the trade's limit: the upgrade search and the item
+            // panel come first. Try again next round.
+            let busy = std::time::Duration::from_secs(5);
+            if state.trade.wait_hint("search").await > busy || state.trade.wait_hint("fetch").await > busy {
+                stopped = Some("limite do trade".to_string());
+                break;
+            }
             let label = SLOT_PT.iter().find(|(k, _)| k == slot).map(|(_, v)| *v).unwrap_or(slot);
             emit(&format!("olhando {label}"), true);
             let a = AnalysisOptions {
