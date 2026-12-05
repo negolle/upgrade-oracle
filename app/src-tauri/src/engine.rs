@@ -68,6 +68,16 @@ impl EngineConfig {
     }
 }
 
+/// Lua search paths use `?` as the module-name placeholder, so a Windows verbatim prefix
+/// (`\\?\C:\...`, which `canonicalize` produces) breaks them. Strip it.
+fn lua_safe(p: &Path) -> String {
+    let s = p.display().to_string();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => s,
+    }
+}
+
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
 
 /// A running engine. Calls are serialised by the bridge itself (one at a time, in order).
@@ -84,7 +94,7 @@ impl Engine {
         let runtime_lua = cfg.pob_src.join("../runtime/lua");
         let lua_path = format!(
             "{0}/?.lua;{0}/?/init.lua;{1}",
-            runtime_lua.display(),
+            lua_safe(&runtime_lua),
             std::env::var("LUA_PATH").unwrap_or_else(|_| ";".into())
         );
         let mut cmd = Command::new(&cfg.luajit);
@@ -93,7 +103,7 @@ impl Engine {
         // already searches the executable's folder; elsewhere point LUA_CPATH at it.
         if !cfg!(windows) && std::env::var_os("LUA_CPATH").is_none() {
             if let Some(bin) = cfg.luajit.parent().filter(|p| !p.as_os_str().is_empty()) {
-                cmd.env("LUA_CPATH", format!("{}/?.so;;", bin.display()));
+                cmd.env("LUA_CPATH", format!("{}/?.so;;", lua_safe(bin)));
             }
         }
         #[cfg(windows)]
@@ -185,6 +195,12 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        assert_eq!(lua_safe(Path::new(r"\\?\D:\a\runtime\lua")), r"D:\a\runtime\lua");
+        assert_eq!(lua_safe(Path::new("/home/x/lua")), "/home/x/lua");
+    }
 
     /// Needs LuaJIT (2026+) and lua-utf8 installed; run with `cargo test -- --ignored`.
     #[tokio::test]
