@@ -2,6 +2,7 @@ mod analysis;
 mod buildcode;
 mod craft;
 mod engine;
+mod flip;
 mod hotkey;
 mod i18n;
 mod oracle;

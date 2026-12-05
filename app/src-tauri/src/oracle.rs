@@ -59,7 +59,7 @@ impl Oracle {
 
     /// Reads one trade data list, from the disk cache when fresh, else from the site
     /// (falling back to a stale cache when the site can't be reached).
-    async fn data(&self, trade: &TradeClient, lang: Lang, kind: &str) -> Result<Value> {
+    pub async fn data(&self, trade: &TradeClient, lang: Lang, kind: &str) -> Result<Value> {
         let file = self.cache_dir.as_ref().map(|d| d.join(format!("trade-{}-{kind}.json", lang.code())));
         let cached = file.as_ref().and_then(|f| {
             let meta = std::fs::metadata(f).ok()?;

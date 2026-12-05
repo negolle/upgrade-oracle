@@ -10,6 +10,14 @@ use tokio::sync::Mutex;
 
 pub const HOST: &str = "https://www.pathofexile.com";
 
+/// Link that opens a bulk-exchange search on the trade site.
+pub fn exchange_url(league: &str, query_id: &str) -> String {
+    format!("{HOST}/trade2/exchange/poe2/{}/{}", urlencoding::encode(league), query_id)
+}
+
+/// GGG's public, hourly digest of the in-game Currency Exchange (no login needed).
+pub const CX_HOST: &str = "https://web.poecdn.com";
+
 /// Link that opens a search on the trade site.
 pub fn search_url(league: &str, query_id: &str) -> String {
     format!("{HOST}/trade2/search/poe2/{}/{}", urlencoding::encode(league), query_id)
@@ -222,6 +230,9 @@ impl TradeClient {
         limiters.insert("search", Limiter::with_rules(parse_rules("5:10:60,15:60:300,30:300:1800")));
         limiters.insert("fetch", Limiter::with_rules(parse_rules("12:4:10,16:12:300,50:300:300")));
         limiters.insert("data", Limiter::with_rules(parse_rules("5:10:60")));
+        limiters.insert("exchange", Limiter::with_rules(parse_rules("5:15:60,10:90:300,30:300:1800")));
+        // Hourly data: a handful of calls per hour at most.
+        limiters.insert("cx", Limiter::with_rules(parse_rules("3:10:60")));
         let offline_fetch = std::env::var_os("UO_OFFLINE_FETCH").and_then(|p| std::fs::read_to_string(p).ok());
         Ok(Self { http, limiters: Mutex::new(limiters), offline_fetch, session: Default::default() })
     }
@@ -368,6 +379,44 @@ impl TradeClient {
                 .filter_map(|x| x.as_str().map(String::from))
                 .collect(),
         })
+    }
+
+    /// Bulk exchange search (`/trade2/exchange`). `have` is what the buyer pays with, `want`
+    /// what they get. Returns the raw JSON: listings come inline, no fetch needed.
+    pub async fn exchange(
+        &self,
+        league: &str,
+        have: &[&str],
+        want: &[&str],
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+    ) -> Result<Value> {
+        let body = json!({
+            "query": { "status": { "option": "online" }, "have": have, "want": want },
+            "sort": { "have": "asc" },
+            "engine": "new",
+        });
+        let url = format!("{HOST}/api/trade2/exchange/poe2/{}", urlencoding::encode(league));
+        let text = self.send("exchange", self.http.post(url).json(&body), on_wait).await?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    /// One hour of the in-game Currency Exchange digest for PoE2, starting at `id` (a unix
+    /// timestamp on the hour). Sent without the session cookie.
+    pub async fn cx_digest(&self, id: u64) -> Result<Value> {
+        self.acquire("cx", &|_| {}).await;
+        let resp = self
+            .http
+            .get(format!("{CX_HOST}/api/currency-exchange/poe2/{id}"))
+            .send()
+            .await
+            .map_err(|e| anyhow!("sem conexão com a Casa de Câmbio da GGG ({e})"))?;
+        self.sync("cx", &resp).await;
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            bail!("a Casa de Câmbio da GGG respondeu HTTP {status}");
+        }
+        Ok(serde_json::from_str(&body)?)
     }
 
     /// Fetches up to 10 listings; returns the raw JSON text for PoB's converter.
