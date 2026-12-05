@@ -209,6 +209,17 @@ function Advice({ result, price, loading }: { result?: OracleResult; price: Pric
       score: worth ? 50 + Math.log10(ex) : 1,
     });
   }
+  // Resale: a copy listed well below the rest, or the trade and the exchange disagreeing.
+  const flip = price?.flip;
+  if (flip && price?.kind !== "currency" && (flip.resaleProfitEx != null || flip.lines.length > 1)) {
+    const profit = flip.resaleProfitEx;
+    opts.push({
+      key: "flip",
+      title: profit != null ? `Revender: lucro de ~${fmtPrice(profit, div)}` : "Dá para lucrar na diferença",
+      detail: flip.lines.slice(1).join(" "),
+      score: profit != null && profit >= 5 ? 45 + Math.log10(profit) : 20,
+    });
+  }
   const best = result?.report?.tips.find((t) => t.kind === "best");
   if (result?.report?.promising && best) {
     opts.push({ key: "craft", title: best.title.replace("Melhor custo-benefício", "Craftar"), detail: best.detail, score: 40 });
@@ -224,7 +235,7 @@ function Advice({ result, price, loading }: { result?: OracleResult; price: Pric
   if (!opts.length) return null;
   opts.sort((a, b) => b.score - a.score);
   const ICON: Record<string, React.ReactNode> = {
-    equip: <Glyph.Ehp />, sell: <Currency id="exalted" />, craft: <Glyph.Rune />, skip: <Glyph.Close />,
+    equip: <Glyph.Ehp />, sell: <Currency id="exalted" />, craft: <Glyph.Rune />, skip: <Glyph.Close />, flip: <Currency id="divine" />,
   };
   return (
     <section className="advice">

@@ -2,6 +2,7 @@ mod analysis;
 mod buildcode;
 mod craft;
 mod engine;
+mod flip;
 mod hotkey;
 mod i18n;
 mod oracle;
@@ -42,6 +43,9 @@ struct AppState {
     leagues: Mutex<Option<Vec<String>>>,
     /// Counts item readings, so a newer hotkey press makes older ones stop and be ignored.
     reading: Arc<AtomicU64>,
+    /// Profit finder ("Oportunidades"): stop flag and whether a scan is on.
+    flip_cancel: Arc<AtomicBool>,
+    flip_running: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -284,6 +288,86 @@ async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<AuthState,
     Ok(AuthState { logged_in: false })
 }
 
+// ---------------------------------------------------------------------------------------------
+// Profit finder ("Oportunidades")
+
+/// Items that trade in bulk (currency, essences, omens...), with Portuguese names when the
+/// Brazilian site's list is available.
+async fn bulk_catalog(state: &AppState) -> Result<Vec<flip::BulkItem>, String> {
+    let en = state.oracle.data(&state.trade, i18n::Lang::En, "static").await.map_err(|e| format!("{e:#}"))?;
+    let pt = state.oracle.data(&state.trade, i18n::Lang::PtBr, "static").await.ok();
+    Ok(flip::catalog(&en, pt.as_ref()))
+}
+
+#[tauri::command]
+async fn flip_catalog(state: State<'_, AppState>) -> Result<Vec<flip::BulkItem>, String> {
+    bulk_catalog(&state).await
+}
+
+/// Starts watching the trade site for deals. Progress and deals arrive as `flip` events.
+/// Rounds repeat every `repeatMinutes` until `stop_flip`.
+#[tauri::command]
+async fn start_flip(app: AppHandle, state: State<'_, AppState>, options: flip::FlipOptions) -> Result<(), String> {
+    if state.flip_running.swap(true, Ordering::SeqCst) {
+        return Err("a busca de oportunidades já está rodando".into());
+    }
+    state.flip_cancel.store(false, Ordering::SeqCst);
+    let catalog = match bulk_catalog(&state).await {
+        Ok(c) => c,
+        Err(e) => {
+            state.flip_running.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
+    let scanner = flip::Scanner { trade: state.trade.clone(), cancel: state.flip_cancel.clone() };
+    let prices = state.prices.clone();
+    let running = state.flip_running.clone();
+    tauri::async_runtime::spawn(async move {
+        let emit = |e: flip::FlipEvent| {
+            let _ = app.emit("flip", e);
+        };
+        loop {
+            let reference = match prices.snapshot(&options.league).await {
+                Ok(s) => flip::reference_from_prices(&s),
+                Err(_) => flip::fallback_reference(&scanner.trade, &options.league).await,
+            };
+            let res = scanner.round(&catalog, &reference, &options, &emit).await;
+            let stop = scanner.cancel.load(Ordering::Relaxed) || res.is_err() || options.repeat_minutes == 0;
+            let (checked, found) = res.unwrap_or((0, 0));
+            emit(flip::FlipEvent::RoundDone { checked, found, next_in: (!stop).then_some(options.repeat_minutes * 60) });
+            if stop {
+                break;
+            }
+            // Wait for the next round, checking the stop flag every second.
+            for _ in 0..options.repeat_minutes * 60 {
+                if scanner.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            if scanner.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+        emit(flip::FlipEvent::Done);
+        running.store(false, Ordering::SeqCst);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_flip(state: State<'_, AppState>) {
+    state.flip_cancel.store(true, Ordering::SeqCst);
+}
+
+/// Puts a whisper on the clipboard, for the player to paste in the game's chat.
+#[tauri::command]
+fn copy_text(text: String) -> Result<(), String> {
+    arboard::Clipboard::new()
+        .and_then(|mut c| c.set_text(text))
+        .map_err(|e| format!("não foi possível copiar: {e}"))
+}
+
 #[tauri::command]
 fn cancel_analysis(state: State<'_, AppState>) {
     state.cancel.store(true, Ordering::SeqCst);
@@ -329,9 +413,11 @@ async fn run_price(
     let hooks = pricecheck::Hooks { on_wait, cancelled: &cancelled };
     // The engine only helps widen a search with too few results; don't wait for it to start.
     let engine = state.engine.lock().await.clone();
-    pricecheck::check(&state.oracle, &state.trade, engine.as_deref(), prices.as_deref(), text, &league, &hooks)
+    let mut pc = pricecheck::check(&state.oracle, &state.trade, engine.as_deref(), prices.as_deref(), text, &league, &hooks)
         .await
-        .map_err(|e| format!("{e:#}"))
+        .map_err(|e| format!("{e:#}"))?;
+    pc.flip = flip::for_check(&pc);
+    Ok(pc)
 }
 
 /// Runs a search body on the trade site and returns the link that shows it there.
@@ -557,6 +643,8 @@ pub fn run() {
                 prices,
                 leagues: Mutex::new(None),
                 reading: Arc::new(AtomicU64::new(0)),
+                flip_cancel: Arc::new(AtomicBool::new(false)),
+                flip_running: Arc::new(AtomicBool::new(false)),
             });
             if let Err(e) = register_hotkey(&handle, &opts.hotkey) {
                 eprintln!("{e}");
@@ -584,7 +672,11 @@ pub fn run() {
             price_item,
             trade_search_url,
             read_item,
-            check_hotkey
+            check_hotkey,
+            flip_catalog,
+            start_flip,
+            stop_flip,
+            copy_text
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

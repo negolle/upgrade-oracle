@@ -60,6 +60,26 @@ Limitações: a GGG não publica a chance real de cada mod no PoE2 (os arquivos 
 
 Testes: `cargo test` cobre tradução, regras e chances; `cargo test -- --include-ignored` também lê os itens de `fixtures/items/` no PoB. `cd poc && node craft-demo.mjs ../fixtures/items/boots-advanced.txt` mostra a análise do engine no terminal.
 
+## Oportunidades (lucro com revenda)
+
+A aba "Oportunidades" procura no trade itens que dá para comprar e revender com lucro. O app só lê os anúncios públicos, no ritmo que o site permite, e mostra o que achou. Comprar é sempre uma ação do jogador: o botão "Copiar compra" põe a mensagem do vendedor na área de transferência para colar no chat do jogo, e "trade" abre o anúncio no site. Nada é comprado, sussurrado ou clicado sozinho.
+
+Tipos de oportunidade (`app/src-tauri/src/flip.rs`):
+
+1. **Comprar barato**: item em quantidade (essências, presságios, catalisadores, núcleos de alma...) anunciado no trade abaixo do preço da Casa de Câmbio do jogo. Compra no trade, vende na Casa de Câmbio.
+2. **Vender caro**: alguém no trade paga mais por um item do que ele custa na Casa de Câmbio.
+3. **Entre jogadores**: um vende abaixo do que outro paga, os dois no trade. Não precisa de preço de referência, então funciona desde os primeiros minutos de uma liga nova.
+4. **Únicos**: o anúncio mais barato bem abaixo dos seguintes e do poe.ninja (sem corrompidos).
+
+Como funciona:
+
+- Preço de referência: o snapshot do poe.ninja (`prices.rs`), só com linhas que tiveram volume. Sem ele (começo de liga), divine e chaos vêm do resumo por hora da Casa de Câmbio que a GGG publica em `web.poecdn.com/api/currency-exchange/poe2` e, para itens com 5 ou mais anúncios, a referência é a mediana dos anúncios (marcada como estimativa).
+- Busca em massa: `POST /api/trade2/exchange/poe2/<liga>` com `have`/`want`. Para cada item são duas buscas (quem vende e quem compra). O limite dessa rota sem login é 5 a cada 15 s, 10 a cada 90 s e 30 a cada 5 min, então uma rodada confere uns 15 itens a cada 5 minutos. Únicos usam a busca normal e o fetch, que têm limites próprios e rodam em paralelo.
+- Lucro: venda na Casa de Câmbio com 5% de folga (taxa e variação). Quantidade limitada pelo estoque, por lotes inteiros e pelo "Gastar no máximo". Avisos quando o vendedor está ausente ou offline e quando o preço está tão baixo que pode ser isca.
+- Em 5 de dezembro de 2026 o trade não tinha anúncio de moeda por moeda (Divine por Exalted) na liga atual: isso é negociado na Casa de Câmbio do jogo. Itens em quantidade aparecem, mas com poucos anúncios, e é aí que surgem os preços errados.
+
+Testes: `cargo test flip` (fixtures `trade2-exchange-sellers.json`, copiado de uma resposta real, e `cx-digest-poe2.json`).
+
 ## Fase 0 (prova de conceito)
 
 | Peça | Estado |

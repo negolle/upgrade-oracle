@@ -715,3 +715,67 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
   .summary { grid-template-columns: 1fr 1fr; }
   .summary .sum-card:first-child { grid-column: 1 / -1; }
 }
+
+/* ------------------------------------------------------------------ */
+/* Opportunities (profit finder)                                       */
+/* ------------------------------------------------------------------ */
+
+.flip { width: 100%; max-width: 1180px; display: flex; flex-direction: column; gap: 18px; }
+.flip-setup { display: flex; flex-direction: column; gap: 16px; }
+.flip-fields { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: flex-end; }
+.num-field .field-label i { margin-left: 8px; font-style: normal; text-transform: none; letter-spacing: 0; color: var(--ink-3); }
+.num-input { display: flex; align-items: center; border: 1px solid var(--line-2); background: #0b0a09; }
+.num-input input { width: 84px; padding: 8px 4px 8px 12px; border: 0; background: none; font-variant-numeric: tabular-nums; }
+.num-input input:focus { outline: none; }
+.num-input:focus-within { border-color: var(--gold-dim); }
+.num-input span { padding-right: 12px; font-size: 13px; color: var(--ink-3); }
+.num-input input::-webkit-inner-spin-button { opacity: .3; }
+
+.flip-cats, .flip-pins { display: flex; flex-direction: column; gap: 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; font-size: 13px; cursor: pointer;
+  border: 1px solid var(--line-2); background: #0b0a09; color: var(--ink-3); transition: color .15s, border-color .15s;
+}
+.chip:hover:not(:disabled) { color: var(--ink); }
+.chip.on { color: var(--gold-hi); border-color: var(--gold-dim); background: linear-gradient(#1d1710, #120e0a); }
+.chip:disabled { cursor: default; opacity: .6; }
+.chip.pinned { cursor: default; padding-right: 6px; }
+.chip.pinned img { width: 20px; height: 20px; object-fit: contain; }
+.chip.pinned button { display: grid; place-items: center; border: 0; background: none; padding: 2px; cursor: pointer; color: var(--ink-3); }
+.chip.pinned button:hover { color: var(--bad); }
+.pin-add input { width: 300px; padding: 5px 10px; font-size: 13px; border: 1px dashed var(--line-2); background: none; }
+.pin-add input:focus { outline: none; border-color: var(--gold-dim); border-style: solid; }
+
+.keep { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.keep input { accent-color: var(--gold); }
+.flip-source { margin: -4px 0 0; }
+.flip-source b { font-weight: 500; color: var(--ink); }
+.flip-list .panel-head .link { font-size: 13px; }
+.subtabs .n { margin-left: 4px; font-size: 11.5px; color: var(--ink-3); }
+.flip-empty { display: flex; align-items: center; gap: 14px; padding: 18px 4px; }
+
+.up.opp { grid-template-columns: 64px minmax(170px, 1fr) minmax(0, 1.7fr) 190px; cursor: default; }
+.opp .up-name { white-space: normal; }
+.opp-steps { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 13.5px; color: var(--ink-2); }
+.step { display: flex; gap: 9px; align-items: baseline; }
+.step > i {
+  flex: none; display: grid; place-items: center; width: 17px; height: 17px; transform: translateY(2px);
+  font-style: normal; font-size: 10.5px; font-family: var(--display); color: var(--gold); border: 1px solid var(--gold-dim); border-radius: 50%;
+}
+.step b { font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+.who b { font-weight: 500; }
+.st { font-size: 11.5px; padding: 0 5px; border: 1px solid currentColor; border-radius: 2px; opacity: .85; }
+.st.online { color: var(--good); }
+.st.afk { color: var(--warn); }
+.st.offline { color: var(--ink-3); }
+.amt { white-space: nowrap; }
+.amt img { width: 18px; height: 18px; object-fit: contain; vertical-align: -4px; }
+.opp-profit { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; text-align: right; }
+.opp-gain { display: inline-flex; align-items: center; gap: 2px; font-family: var(--display); font-size: 19px; color: var(--good); }
+.money { display: inline-flex; align-items: center; gap: 5px; }
+.money b { font-variant-numeric: tabular-nums; }
+.money.big b { font-family: var(--display); font-size: 19px; font-weight: 600; color: var(--good); }
+.opp-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 10px; margin-top: 2px; }
+.opp-actions .link { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
+.opp .crown { white-space: nowrap; }

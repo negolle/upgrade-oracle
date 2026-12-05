@@ -72,6 +72,8 @@ pub struct PriceCheck {
     /// Search body to run when there is no `trade_url` yet (the button runs it on demand).
     pub search: Option<Value>,
     pub notes: Vec<String>,
+    /// Resale tip for the panel's "Lucro" line (filled by `flip::for_check`).
+    pub flip: Option<crate::flip::FlipHint>,
 }
 
 // ---------------------------------------------------------------------------------------------

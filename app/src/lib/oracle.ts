@@ -162,6 +162,14 @@ export interface PriceCheck {
   tradeUrl: string | null;
   search: unknown;
   notes: string[];
+  /** Resale tip (src-tauri/src/flip.rs `for_check`). */
+  flip: FlipHint | null;
+}
+
+export interface FlipHint {
+  listAtEx: number;
+  resaleProfitEx: number | null;
+  lines: string[];
 }
 
 export type PriceState =

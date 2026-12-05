@@ -9,6 +9,7 @@ import { PaperDoll, type SlotState } from "./views/PaperDoll";
 import { BuildHeader } from "./views/BuildHeader";
 import { UpgradeList } from "./views/Upgrades";
 import { ItemOracle } from "./views/ItemOracle";
+import { Opportunities } from "./views/Opportunities";
 import { useOracle } from "./lib/oracle";
 import { Glyph, Sigil } from "./ui/icons";
 import { TooltipProvider } from "./ui/Tooltip";
@@ -19,7 +20,7 @@ import "./theme.css";
 
 type SlotStatus = { message: string; state: SlotState };
 type RatesInfo = { league: string; rates: Record<string, number>; source: string; updatedAt: number | null; divineInExalted: number; error: string | null };
-type View = "upgrades" | "oracle";
+type View = "upgrades" | "oracle" | "flip";
 
 // Keep the doll's slot order when listing slots elsewhere.
 const SLOT_ORDER = SEARCHABLE;
@@ -237,6 +238,9 @@ function App() {
             <button className={view === "oracle" ? "on" : ""} onClick={() => setView("oracle")}>
               Oráculo de itens <kbd>{hotkey}</kbd>
             </button>
+            <button className={view === "flip" ? "on" : ""} onClick={() => setView("flip")}>
+              Oportunidades
+            </button>
           </nav>
           <div className={`trade-seal ${loggedIn ? "on" : ""}`}>
             <span className="dot" />
@@ -261,6 +265,10 @@ function App() {
         {view === "oracle" ? (
           <main className="single">
             <ItemOracle hasBuild={!!build} />
+          </main>
+        ) : view === "flip" ? (
+          <main className="single">
+            <Opportunities leagues={leagues} league={league} setLeague={setLeague} />
           </main>
         ) : (
           <main className="layout">

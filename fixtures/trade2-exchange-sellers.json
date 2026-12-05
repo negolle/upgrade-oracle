@@ -1,0 +1,61 @@
+{
+  "id": "H4sIAAAAAAAAA6tWKkotLs0pUbJSSk4sLkktUtJRSs7PSSzJzEsHsgxNlYxMlWoBAA",
+  "complexity": null,
+  "result": {
+    "93fe2fa9ea7cc2319d4b7ef28d4ff2d4472bd4bcffdafe137a1db9f34202ce5b": {
+      "id": "93fe2fa9ea7cc2319d4b7ef28d4ff2d4472bd4bcffdafe137a1db9f34202ce5b",
+      "item": null,
+      "listing": {
+        "indexed": "2026-12-05T15:13:34+00:00",
+        "account": {
+          "name": "seller#1234",
+          "online": { "league": "Runes of Aldur" },
+          "lastCharacterName": "seller_char",
+          "language": "en_US",
+          "realm": "poe2"
+        },
+        "offers": [
+          {
+            "exchange": { "currency": "exalted", "amount": 50, "whisper": "{0} Exalted Orb" },
+            "item": {
+              "currency": "essence-of-the-breach",
+              "amount": 1,
+              "stock": 10,
+              "id": "93fe2fa9ea7cc2319d4b7ef28d4ff2d4472bd4bcffdafe137a1db9f34202ce5b",
+              "whisper": "{0} Essence of the Breach"
+            }
+          }
+        ],
+        "whisper": "@seller_char Hi, I'd like to buy your {0} for my {1} in Runes of Aldur."
+      }
+    },
+    "2de6475f4d8bccc11f0350b2d040e198c6f4e739a8522e5d229b29c689806f1d": {
+      "id": "2de6475f4d8bccc11f0350b2d040e198c6f4e739a8522e5d229b29c689806f1d",
+      "item": null,
+      "listing": {
+        "indexed": "2026-12-05T15:45:47+00:00",
+        "account": {
+          "name": "other#5678",
+          "online": { "league": "Runes of Aldur", "status": "afk" },
+          "lastCharacterName": "other_char",
+          "language": "en_US",
+          "realm": "poe2"
+        },
+        "offers": [
+          {
+            "exchange": { "currency": "divine", "amount": 1, "whisper": "{0} Divine Orb" },
+            "item": {
+              "currency": "essence-of-the-breach",
+              "amount": 1,
+              "stock": 5,
+              "id": "2de6475f4d8bccc11f0350b2d040e198c6f4e739a8522e5d229b29c689806f1d",
+              "whisper": "{0} Essence of the Breach"
+            }
+          }
+        ],
+        "whisper": "@other_char Hi, I'd like to buy your {0} for my {1} in Runes of Aldur."
+      }
+    }
+  },
+  "total": 2
+}
