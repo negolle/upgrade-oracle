@@ -210,7 +210,13 @@ impl TradeClient {
     /// `contact` goes into the User-Agent, as GGG asks of every tool.
     pub fn new(contact: &str) -> Result<Self> {
         let ua = format!("UpgradeOracle/{} (contact: {})", env!("CARGO_PKG_VERSION"), contact);
-        let http = reqwest::Client::builder().user_agent(ua).timeout(Duration::from_secs(30)).build()?;
+        // No redirects: the session cookie must never follow a redirect to another host.
+        let http = reqwest::Client::builder()
+            .user_agent(ua)
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(true)
+            .build()?;
         let mut limiters = HashMap::new();
         // Values seen without login in Dec 2026; replaced by the server's headers on first use.
         limiters.insert("search", Limiter::with_rules(parse_rules("5:10:60,15:60:300,30:300:1800")));

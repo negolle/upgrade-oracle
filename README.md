@@ -89,3 +89,10 @@ No Windows, o próprio release do PoB já traz `lua51.dll` e `lua-utf8.dll`; o a
 - **Logado** (testado no Chrome em 5 dez 2026): a busca ponderada completa do PoB (17 mods) é aceita. Limites: busca `Account 3:5:60` mais `Ip 8:10:60,15:60:120,60:300:1800`; fetch `Account 6:4:10` mais `Ip 12:4:60,16:12:60,100:300:300`. O app respeita os dois conjuntos ao mesmo tempo.
 - O site fica atrás de uma verificação "você é humano" (Cloudflare). O Chrome normal passa; o navegador embutido do Claude travou nela. Falta testar se a janela de login do app (WebView2 no Windows) e as chamadas diretas do app passam.
 - Estratégia: sem login, usar um grupo `count` com os mods de maior peso que o PoB calculou e reordenar localmente com o simulador; com login, usar a soma ponderada do PoB direto.
+
+## Segurança e privacidade
+
+- **Login:** a senha é digitada só na página oficial da GGG, numa janela própria. O app lê apenas o cookie de sessão (`POESESSID`), mantém na memória e envia somente para `https://www.pathofexile.com`. O cliente HTTP não segue redirecionamentos, então o cookie nunca vai para outro endereço. "Sair" apaga o cookie.
+- **Janela de login sem acesso ao app:** só a janela principal tem permissões do Tauri; páginas externas não conseguem chamar comandos do app. A janela principal tem CSP restrita.
+- **Atualizações assinadas:** o app só instala atualizações assinadas com a chave do projeto. A chave privada fica apenas no segredo `TAURI_SIGNING_PRIVATE_KEY` do GitHub e nunca no repositório.
+- **Dados de teste:** `fixtures/` tem uma build criada no próprio PoB e anúncios públicos do trade com nomes de conta trocados por `x`.
