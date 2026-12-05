@@ -1,0 +1,17 @@
+Item Class: Boots
+Rarity: Rare
+Grim Spark
+Lizardscale Boots
+--------
+Evasion Rating: 102
+--------
+Requires: Level 33, 50 Dex
+--------
+Item Level: 68
+--------
+{ Prefix Modifier "Stout" (Tier: 8) — Life }
++65(60-69) to maximum Life
+{ Suffix Modifier "of the Kiln" (Tier: 5) — Elemental, Fire, Resistance }
++22(21-25)% to Fire Resistance
+{ Suffix Modifier "of the Penguin" (Tier: 7) — Elemental, Cold, Resistance }
++12(11-15)% to Cold Resistance

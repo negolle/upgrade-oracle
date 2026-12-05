@@ -1,0 +1,14 @@
+Item Class: Boots
+Rarity: Rare
+Grim Spark
+Lizardscale Boots
+--------
+Evasion Rating: 102
+--------
+Requires: Level 33, 50 Dex
+--------
+Item Level: 68
+--------
++65 to maximum Life
++22% to Fire Resistance
++12% to Cold Resistance

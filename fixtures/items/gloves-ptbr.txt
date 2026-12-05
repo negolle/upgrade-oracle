@@ -1,0 +1,30 @@
+Classe do Item: Luvas
+Raridade: Raro
+MãoAlma
+Luvas Barrocas
+--------
+Qualidade: +20% (augmented)
+Escudo de Energia: 167 (augmented)
+--------
+Requer: Nível 54, 67 Int
+--------
+Encaixes: S 
+--------
+Nível do Item: 70
+--------
++12 à Inteligência (rune)
+Vinculado: +20 de vida máxima (rune)
+Vinculado: +20 de mana máximo (rune)
+--------
+{ Modificador de Prefixo "Radiante"(Nível: 3) — Escudo de Energia }
++38(36-41) de escudo de energia máximo
+{ Modificador de Prefixo "Rija"(Nível: 6) — Vida }
++53(40-59) de vida máxima
+{ Modificador de Prefixo "Indômita"(Nível: 2) — Escudo de Energia }
+Escudo de energia aumentado em 81(80-91)%
+{ Modificador de Sufixo "do Duelo"(Nível: 1) — Ataque }
++2 ao nível de todas as habilidades corpo a corpo
+{ Modificador de Sufixo "do Entendido"(Nível: 2) — Atributo }
++30(28-30) à Inteligência
+{ Modificador de Sufixo "do Sustento"(Nível: 1) — Vida, Ataque }
+Ganha 5 de vida por inimigo atingido com ataques

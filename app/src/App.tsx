@@ -9,6 +9,7 @@ import { PaperDoll, type SlotState } from "./views/PaperDoll";
 import { BuildHeader } from "./views/BuildHeader";
 import { UpgradeList } from "./views/Upgrades";
 import { ItemOracle } from "./views/ItemOracle";
+import { useOracle } from "./lib/oracle";
 import { Glyph, Sigil } from "./ui/icons";
 import { TooltipProvider } from "./ui/Tooltip";
 import { RARITY_COLOR } from "./lib/item";
@@ -44,6 +45,11 @@ function App() {
   const [loggedIn, setLoggedIn] = useState(false);
   // Open until the first build is imported; the user can toggle it any time.
   const [tutorialOpen, setTutorialOpen] = useState(true);
+  // A new item analysis (hotkey in the game) brings the oracle tab forward.
+  const oracle = useOracle();
+  useEffect(() => {
+    if (oracle.status === "reading") setView("oracle");
+  }, [oracle.status]);
 
   useEffect(() => {
     invoke<{ loggedIn: boolean }>("auth_status").then((a) => setLoggedIn(a.loggedIn)).catch(() => {});
@@ -112,7 +118,8 @@ function App() {
     return () => clearTimeout(t);
   }, [waiting]);
 
-  // Alt+P opens the item oracle view (the analysis itself comes with that feature).
+  // Alt+P with the app focused opens the item oracle view. In the game, the global hotkey
+  // copies the item and opens the floating oracle window.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.altKey && e.key.toLowerCase() === "p") {
@@ -222,7 +229,7 @@ function App() {
 
         {view === "oracle" ? (
           <main className="single">
-            <ItemOracle />
+            <ItemOracle hasBuild={!!build} />
           </main>
         ) : (
           <main className="layout">

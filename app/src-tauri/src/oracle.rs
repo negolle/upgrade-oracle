@@ -1,0 +1,182 @@
+//! The item oracle: copied item text in, crafting report out.
+
+use crate::craft::{self, CraftReport, EngineItem};
+use crate::engine::Engine;
+use crate::i18n::{self, Lang, Translator};
+use crate::trade::TradeClient;
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use tokio::sync::Mutex;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleOptions {
+    pub dps_weight: f64,
+    pub ehp_weight: f64,
+    /// Weight of 1% movement speed (PoB gives it no DPS or EHP value).
+    pub move_weight: f64,
+    /// Currency values in exalted orbs; missing keys use `craft::default_craft_rates`.
+    pub rates: HashMap<String, f64>,
+    pub hotkey: String,
+}
+
+impl Default for OracleOptions {
+    fn default() -> Self {
+        Self { dps_weight: 1.0, ehp_weight: 0.5, move_weight: 0.5, rates: HashMap::new(), hotkey: "Alt+P".into() }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleResult {
+    pub lang: String,
+    /// The item as the game copied it.
+    pub source: String,
+    /// The English text analysed (same as `source` for an English client).
+    pub text: String,
+    /// Lines that could not be translated and were left out.
+    pub missing: Vec<String>,
+    pub engine: Value,
+    pub report: CraftReport,
+}
+
+pub struct Oracle {
+    translators: Mutex<HashMap<&'static str, Arc<Translator>>>,
+    cache_dir: Option<PathBuf>,
+}
+
+const CACHE_MAX_AGE: Duration = Duration::from_secs(3 * 24 * 3600);
+
+impl Oracle {
+    pub fn new(cache_dir: Option<PathBuf>) -> Self {
+        Self { translators: Mutex::new(HashMap::new()), cache_dir }
+    }
+
+    /// Reads one trade data list, from the disk cache when fresh, else from the site
+    /// (falling back to a stale cache when the site can't be reached).
+    async fn data(&self, trade: &TradeClient, lang: Lang, kind: &str) -> Result<Value> {
+        let file = self.cache_dir.as_ref().map(|d| d.join(format!("trade-{}-{kind}.json", lang.code())));
+        let cached = file.as_ref().and_then(|f| {
+            let meta = std::fs::metadata(f).ok()?;
+            let age = SystemTime::now().duration_since(meta.modified().ok()?).unwrap_or_default();
+            Some((std::fs::read_to_string(f).ok()?, age))
+        });
+        if let Some((text, age)) = &cached {
+            if *age < CACHE_MAX_AGE {
+                if let Ok(v) = serde_json::from_str(text) {
+                    return Ok(v);
+                }
+            }
+        }
+        match trade.public_data(lang.host(), kind).await {
+            Ok(text) => {
+                if let Some(f) = &file {
+                    if let Some(dir) = f.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = std::fs::write(f, &text);
+                }
+                Ok(serde_json::from_str(&text)?)
+            }
+            Err(e) => match cached {
+                Some((text, _)) => Ok(serde_json::from_str(&text)?),
+                None => Err(e),
+            },
+        }
+    }
+
+    async fn translator(&self, trade: &TradeClient, lang: Lang) -> Result<Arc<Translator>> {
+        let mut map = self.translators.lock().await;
+        if let Some(t) = map.get(lang.code()) {
+            return Ok(t.clone());
+        }
+        let stats_l = self.data(trade, lang, "stats").await.context("lista de mods traduzida")?;
+        let stats_e = self.data(trade, Lang::En, "stats").await.context("lista de mods em inglês")?;
+        let items_l = self.data(trade, lang, "items").await.context("lista de bases traduzida")?;
+        let items_e = self.data(trade, Lang::En, "items").await.context("lista de bases em inglês")?;
+        let t = Arc::new(Translator::from_trade(&stats_l, &stats_e, &items_l, &items_e));
+        if t.is_empty() {
+            bail!("o site do trade não devolveu a lista de mods");
+        }
+        map.insert(lang.code(), t.clone());
+        Ok(t)
+    }
+
+    pub async fn analyze(
+        &self,
+        engine: &Engine,
+        trade: &TradeClient,
+        source: &str,
+        opts: &OracleOptions,
+        build_imported: bool,
+    ) -> Result<OracleResult> {
+        let lang = i18n::detect(source).ok_or_else(|| {
+            anyhow!("isso não parece um item do jogo. Copie com o mouse sobre o item (Ctrl+Alt+C) e tente de novo")
+        })?;
+        let mut translator = None;
+        let (text, missing) = match lang {
+            Lang::En => (source.to_string(), Vec::new()),
+            _ => {
+                let t = self.translator(trade, lang).await?;
+                let out = t.translate(source);
+                if !out.base_found {
+                    bail!("não reconheci a base deste item na tradução");
+                }
+                translator = Some(t);
+                (out.text, out.missing)
+            }
+        };
+        let raw = engine
+            .call(
+                "craft_analyze",
+                json!({
+                    "text": text,
+                    "useBuild": build_imported,
+                    "statWeights": { "dps": opts.dps_weight, "ehp": opts.ehp_weight, "move": opts.move_weight },
+                }),
+            )
+            .await?;
+        let data: EngineItem = serde_json::from_value(raw.clone()).context("resposta inesperada do engine")?;
+        let mut rates = craft::default_craft_rates();
+        rates.extend(opts.rates.iter().map(|(k, v)| (k.clone(), *v)));
+        let mut report = craft::analyze(&data, &craft::Options { rates, ..Default::default() });
+        let mut raw = raw;
+        if let Some(t) = &translator {
+            localize(t, &mut raw, &mut report);
+        }
+        Ok(OracleResult { lang: lang.code().into(), source: source.into(), text, missing, engine: raw, report })
+    }
+}
+
+/// Shows mod texts in the player's language (the analysis itself runs on English text).
+fn localize(t: &Translator, engine: &mut Value, report: &mut CraftReport) {
+    let join = |text: &str| text.split(" / ").map(|l| t.localize(l)).collect::<Vec<_>>().join(" / ");
+    for key in ["affixes", "pool"] {
+        if let Some(list) = engine[key].as_array_mut() {
+            for m in list {
+                if let Some(lines) = m["lines"].as_array_mut() {
+                    for l in lines {
+                        if let Some(s) = l.as_str() {
+                            *l = Value::String(t.localize(s));
+                        }
+                    }
+                }
+                if let Some(s) = m["text"].as_str() {
+                    m["text"] = Value::String(join(s));
+                }
+            }
+        }
+    }
+    for target in &mut report.targets {
+        let local = join(&target.text);
+        for tip in &mut report.tips {
+            tip.title = tip.title.replace(&target.text, &local);
+        }
+        target.text = local;
+    }
+}
