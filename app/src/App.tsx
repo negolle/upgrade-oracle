@@ -5,6 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { AnalysisOptions, BuildSummary, Progress, Upgrade } from "./lib/types";
 import { SEARCHABLE, SLOT_LABELS, describeGains, formatPrice } from "./lib/format";
 import { UpdateBanner } from "./UpdateBanner";
+import { Tutorial } from "./Tutorial";
 import "./App.css";
 
 type SlotStatus = { message: string; state: "idle" | "running" | "done" | "error" };
@@ -28,6 +29,8 @@ function App() {
   const [upgrades, setUpgrades] = useState<Upgrade[]>([]);
   const [slotFilter, setSlotFilter] = useState<string>("all");
   const [loggedIn, setLoggedIn] = useState(false);
+  // Open until the first build is imported; the user can toggle it any time.
+  const [tutorialOpen, setTutorialOpen] = useState(true);
 
   useEffect(() => {
     invoke<{ loggedIn: boolean }>("auth_status").then((a) => setLoggedIn(a.loggedIn)).catch(() => {});
@@ -102,6 +105,7 @@ function App() {
     try {
       const b = await invoke<BuildSummary>("import_build", { code });
       setBuild(b);
+      setTutorialOpen(false);
       setSelected(b.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)));
       setUpgrades([]);
       setSlotStatus({});
@@ -175,6 +179,7 @@ function App() {
           </button>
           {error && <span className="error">{error}</span>}
         </div>
+        <Tutorial open={tutorialOpen} onToggle={() => setTutorialOpen((o) => !o)} />
       </section>
 
       {build && s && (

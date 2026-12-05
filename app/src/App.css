@@ -60,3 +60,9 @@ footer { text-align: center; }
   background: #2a2416; border: 1px solid #d9b36c; color: #e8d18e;
 }
 .update-banner span:first-child { flex: 1; }
+.tutorial { border-top: 1px solid #2f2a24; padding-top: 10px; }
+.tutorial summary { cursor: pointer; color: #d9b36c; font-weight: 600; user-select: none; }
+.tut-steps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.tut-steps li { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.tut-img { width: 100%; height: auto; display: block; }
+@media (max-width: 900px) { .tut-steps { grid-template-columns: repeat(2, 1fr); } }
