@@ -84,4 +84,6 @@ No Windows, o próprio release do PoB já traz `lua51.dll` e `lua-utf8.dll`; o a
 - Busca: `x-rate-limit-ip: 5:10:60,15:60:300,30:300:1800,600:21600:3600` (requisições:janela:punição em segundos). Ou seja, 15 buscas por minuto e 30 a cada 5 minutos.
 - Fetch: `12:4:10,16:12:300,50:300:300,1000:21600:1800`, até 10 itens por fetch.
 - **A busca de soma ponderada ("weight") é recusada sem login** ("Query is too complex... Logging in will increase this limit"), mesmo com 3 mods. Buscas `and` e `count` com 8 mods funcionam sem login.
+- **Logado** (testado no Chrome em 5 dez 2026): a busca ponderada completa do PoB (17 mods) é aceita. Limites: busca `Account 3:5:60` mais `Ip 8:10:60,15:60:120,60:300:1800`; fetch `Account 6:4:10` mais `Ip 12:4:60,16:12:60,100:300:300`. O app respeita os dois conjuntos ao mesmo tempo.
+- O site fica atrás de uma verificação "você é humano" (Cloudflare). O Chrome normal passa; o navegador embutido do Claude travou nela. Falta testar se a janela de login do app (WebView2 no Windows) e as chamadas diretas do app passam.
 - Estratégia: sem login, usar um grupo `count` com os mods de maior peso que o PoB calculou e reordenar localmente com o simulador; com login, usar a soma ponderada do PoB direto.

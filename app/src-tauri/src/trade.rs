@@ -27,9 +27,11 @@ pub struct Rule {
 }
 
 /// Tracks one policy (search, fetch...) locally and syncs with what the server reports.
+/// Logged in, the server applies an `Account` rule set on top of the `Ip` one; every set
+/// is kept separately and all of them must allow a request.
 #[derive(Debug, Default)]
 pub struct Limiter {
-    rules: Vec<Rule>,
+    rules: HashMap<String, Vec<Rule>>,
     history: VecDeque<Instant>,
     blocked_until: Option<Instant>,
 }
@@ -65,18 +67,22 @@ pub fn parse_state(header: &str) -> Vec<(u32, Duration, u64)> {
 impl Limiter {
     /// Conservative limits used until the server tells us the real ones.
     pub fn with_rules(rules: Vec<Rule>) -> Self {
-        Self { rules, ..Default::default() }
+        Self { rules: HashMap::from([("ip".to_string(), rules)]), ..Default::default() }
+    }
+
+    fn all_rules(&self) -> impl Iterator<Item = &Rule> {
+        self.rules.values().flatten()
     }
 
     /// How long to wait before the next request may be sent. Keeps one request of headroom
     /// in every window, because other tools (or the browser) may share the same IP.
     pub fn wait_time(&mut self, now: Instant) -> Duration {
-        let longest = self.rules.iter().map(|r| r.period).max().unwrap_or_default();
+        let longest = self.all_rules().map(|r| r.period).max().unwrap_or_default();
         while self.history.front().is_some_and(|t| now.duration_since(*t) > longest) {
             self.history.pop_front();
         }
         let mut wait = self.blocked_until.map(|t| t.saturating_duration_since(now)).unwrap_or_default();
-        for rule in &self.rules {
+        for rule in self.all_rules() {
             let allowed = rule.max.saturating_sub(1).max(1) as usize;
             let in_window: Vec<&Instant> =
                 self.history.iter().filter(|t| now.duration_since(**t) < rule.period).collect();
@@ -94,11 +100,11 @@ impl Limiter {
         self.history.push_back(now);
     }
 
-    /// Sync with `X-Rate-Limit-Ip` / `-State` (or Account) headers after a response.
-    pub fn update_from_headers(&mut self, rules: &str, state: &str, now: Instant) {
+    /// Sync with one `X-Rate-Limit-<Name>` / `-State` pair (Ip, Account) after a response.
+    pub fn update_from_headers(&mut self, name: &str, rules: &str, state: &str, now: Instant) {
         let parsed = parse_rules(rules);
         if !parsed.is_empty() {
-            self.rules = parsed;
+            self.rules.insert(name.to_ascii_lowercase(), parsed);
         }
         for (hits, period, penalty) in parse_state(state) {
             if penalty > 0 {
@@ -253,7 +259,7 @@ impl TradeClient {
         let lim = limiters.get_mut(policy).unwrap();
         for rule in get("x-rate-limit-rules").split(',').map(str::trim).filter(|r| !r.is_empty()) {
             let key = format!("x-rate-limit-{}", rule.to_ascii_lowercase());
-            lim.update_from_headers(&get(&key), &get(&format!("{key}-state")), now);
+            lim.update_from_headers(rule, &get(&key), &get(&format!("{key}-state")), now);
         }
         if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let secs = get("retry-after").parse().unwrap_or(60);
@@ -388,13 +394,29 @@ mod tests {
     fn respects_server_penalty_and_counts() {
         let mut lim = Limiter::with_rules(parse_rules("5:10:60"));
         let now = Instant::now();
-        lim.update_from_headers("5:10:60,15:60:300", "1:10:0,1:60:120", now);
+        lim.update_from_headers("Ip", "5:10:60,15:60:300", "1:10:0,1:60:120", now);
         assert!(lim.wait_time(now) >= Duration::from_secs(119));
 
         let mut lim = Limiter::with_rules(parse_rules("5:10:60"));
         // Server saw 4 searches we did not make: next one must wait.
-        lim.update_from_headers("5:10:60", "4:10:0", now);
+        lim.update_from_headers("Ip", "5:10:60", "4:10:0", now);
         assert!(!lim.wait_time(now).is_zero());
+    }
+
+    #[test]
+    fn account_and_ip_rules_both_apply() {
+        // Headers seen logged in (Dec 2026): Account 3 per 5 s on top of Ip 8 per 10 s.
+        let mut lim = Limiter::default();
+        let t0 = Instant::now();
+        lim.update_from_headers("Account", "3:5:60", "0:5:0", t0);
+        lim.update_from_headers("Ip", "8:10:60,15:60:120", "0:10:0,0:60:0", t0);
+        for i in 0..2 {
+            let now = t0 + Duration::from_millis(i * 100);
+            assert!(lim.wait_time(now).is_zero());
+            lim.record(now);
+        }
+        // The stricter Account rule (2 + 1 of headroom) must hold the third request.
+        assert!(lim.wait_time(t0 + Duration::from_millis(300)) > Duration::from_secs(4));
     }
 
     #[test]
