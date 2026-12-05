@@ -138,7 +138,7 @@ pub fn tokenize(line: &str) -> (String, Vec<String>) {
 }
 
 /// Key used to look a template up: lower case, no sign before numbers, single spaces.
-fn key(tpl: &str) -> String {
+pub(crate) fn key(tpl: &str) -> String {
     let t = tpl.to_lowercase().replace("+#", "#");
     let t = t.trim().trim_end_matches(" (local)").trim();
     t.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -152,6 +152,8 @@ pub struct Translator {
     local: HashMap<String, String>,
     /// localised base type → English base type
     bases: Vec<(String, String)>,
+    /// localised unique name → English unique name
+    uniques: Vec<(String, String)>,
 }
 
 /// What came out of a translation.
@@ -189,6 +191,7 @@ impl Translator {
             }
         }
         let mut bases = Vec::new();
+        let mut uniques = Vec::new();
         let groups_l = items_local["result"].as_array().cloned().unwrap_or_default();
         let groups_e = items_en["result"].as_array().cloned().unwrap_or_default();
         for g in &groups_l {
@@ -200,7 +203,10 @@ impl Translator {
             }
             for (a, b) in el.iter().zip(ee.iter()) {
                 if a.get("name").is_some() || b.get("name").is_some() {
-                    continue; // uniques
+                    if let (Some(l), Some(e)) = (a["name"].as_str(), b["name"].as_str()) {
+                        uniques.push((l.to_string(), e.to_string()));
+                    }
+                    continue;
                 }
                 if let (Some(l), Some(e)) = (a["type"].as_str(), b["type"].as_str()) {
                     bases.push((l.to_string(), e.to_string()));
@@ -210,7 +216,9 @@ impl Translator {
         // Longest names first, so "Luvas Barrocas Rúnicas" wins over "Luvas Barrocas".
         bases.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
         bases.dedup();
-        Self { stats, local, bases }
+        uniques.sort();
+        uniques.dedup();
+        Self { stats, local, bases, uniques }
     }
 
     /// English mod line (from the game copy or PoB's data, ranges allowed) in the player's
@@ -228,6 +236,12 @@ impl Translator {
             }
         }
         out
+    }
+
+    /// English name of a unique from its name in the player's language.
+    pub fn unique_name(&self, local: &str) -> Option<String> {
+        let l = local.trim();
+        self.uniques.iter().find(|(n, _)| n == l).map(|(_, e)| e.clone())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -351,7 +365,7 @@ impl Translator {
     }
 }
 
-fn split_marker(line: &str) -> (&str, &str) {
+pub(crate) fn split_marker(line: &str) -> (&str, &str) {
     if let Some(start) = line.rfind(" (") {
         let tail = &line[start..];
         if tail.ends_with(')') && tail[2..tail.len() - 1].chars().all(|c| c.is_ascii_lowercase()) {
@@ -442,6 +456,13 @@ mod tests {
         assert_eq!(t.localize("+(40-59) to maximum Life"), "+(40-59) de vida máxima");
         assert_eq!(t.localize("+53(40-59) to maximum Life"), "+53(40-59) de vida máxima");
         assert_eq!(t.localize("Unknown 5 thing"), "Unknown 5 thing");
+    }
+
+    #[test]
+    fn translates_unique_names() {
+        let t = translator();
+        assert_eq!(t.unique_name("Um Único").as_deref(), Some("Some Unique"));
+        assert_eq!(t.unique_name("Outro"), None);
     }
 
     #[test]

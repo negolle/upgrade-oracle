@@ -37,11 +37,17 @@ Instalador Windows: o workflow `.github/workflows/windows.yml` compila o LuaJIT 
 
 Publicar uma versão: aumente `version` em `app/src-tauri/tauri.conf.json`, `app/src-tauri/Cargo.toml` e `app/package.json` e envie o commit para a branch `release`. O workflow gera o instalador assinado e cria a release `vX.Y.Z` com o `latest.json`; quem já tem o app recebe a atualização ao abrir.
 
-Pendências conhecidas: a cotação das moedas é uma tabela fixa e aproximada (`analysis::default_rates`).
+Preços: a cotação das moedas e dos únicos vem do poe.ninja (`app/src-tauri/src/prices.rs`). Como a documentação do poe.ninja pede que apps desktop não chamem a API de cada máquina, o workflow `.github/workflows/prices.yml` baixa tudo uma vez por hora (`scripts/prices-snapshot.mjs`) e publica um arquivo por liga na branch `prices`; o app lê esse arquivo e só vai direto ao poe.ninja (no máximo uma vez por hora) se ele faltar ou estiver velho. Sem conexão, usa o último preço guardado e, por fim, a tabela aproximada (`analysis::default_rates`). O agendamento só roda a partir da branch padrão do GitHub, então o `prices.yml` precisa estar também na `main`.
 
-## Oráculo de itens (Alt+P)
+## Painel do item (Alt+D)
 
-Com o mouse sobre um item no jogo, aperte **Alt+P** (dá para trocar nos ajustes do Oráculo). O app envia uma vez o Ctrl+Alt+C do próprio jogo, lê o item da área de transferência, devolve o que estava lá antes e abre uma janela flutuante com a análise. O atalho só age quando a janela do jogo está em foco; nada lê a memória do jogo nem automatiza ações. Também dá para colar o texto do item na aba "Oráculo de itens".
+Com o mouse sobre um item no jogo, aperte **Alt+D** (só com a mão esquerda; dá para trocar nos ajustes, apertando as teclas, e o app avisa se a combinação precisa das duas mãos ou briga com o jogo). O app envia uma vez o Ctrl+Alt+C do próprio jogo, lê o item da área de transferência, devolve o que estava lá antes e abre uma janela flutuante com tudo junto:
+
+- **Preço**: moedas, presságios e essências pelo poe.ninja; únicos pelo poe.ninja (ou pelo trade, se ainda não estiverem lá); raros e mágicos por uma busca de itens parecidos no trade (mesma base e mesmos mods a partir de 90% dos valores; se vierem poucos, uma busca mais solta e depois qualquer base do mesmo tipo). O preço é a mediana dos mais baratos, sem os anúncios isca (`pricecheck.rs`).
+- **Equipar?**: o PoB troca o item pelo que você usa e mostra DPS, vida efetiva, vida, escudo, resistências e velocidade (também para únicos).
+- **Craft**: a nota e o melhor caminho do Oráculo, com o custo das moedas pela cotação do poe.ninja.
+- **O que fazer com ele**: equipar, vender, craftar ou deixar para trás, em ordem.
+- **Buscar parecidos no trade**: abre no site a mesma busca usada para o preço. O atalho só age quando a janela do jogo está em foco; nada lê a memória do jogo nem automatiza ações. Também dá para colar o texto do item na aba "Oráculo de itens".
 
 Como funciona:
 

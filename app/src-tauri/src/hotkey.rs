@@ -1,6 +1,7 @@
 //! The "analyse this item" hotkey.
 //!
-//! With the mouse over an item in the game, the player presses the hotkey (Alt+P by default).
+//! With the mouse over an item in the game, the player presses the hotkey (Alt+D by default,
+//! pressed with the left hand alone while the right one stays on the mouse).
 //! We send the game's own advanced copy shortcut (Ctrl+Alt+C) once, read the item text from
 //! the clipboard and put back whatever was there before. One key press, one copy: no reading of
 //! the game's memory and no other automation, the same approach trade tools use.
@@ -88,4 +89,97 @@ pub fn copy_item() -> Result<String> {
 /// Item texts begin with the item class and rarity lines in every language we read.
 pub fn looks_like_item(text: &str) -> bool {
     crate::i18n::detect(text).is_some()
+}
+
+/// Keys the left hand reaches while resting on WASD (the right hand stays on the mouse).
+const LEFT_HAND: &[&str] = &[
+    "`", "1", "2", "3", "4", "5", "6", "Q", "W", "E", "R", "T", "A", "S", "D", "F", "G", "Z", "X", "C", "V", "B",
+    "TAB", "SPACE", "CAPSLOCK", "F1", "F2", "F3", "F4", "F5", "ESCAPE", "ESC",
+];
+
+fn parts(combo: &str) -> (Vec<String>, String) {
+    let mut mods = Vec::new();
+    let mut key = String::new();
+    for p in combo.split('+').map(|p| p.trim().to_ascii_uppercase()).filter(|p| !p.is_empty()) {
+        match p.as_str() {
+            "CTRL" | "CONTROL" | "COMMANDORCONTROL" | "CMDORCTRL" => mods.push("CTRL".to_string()),
+            "ALT" | "OPTION" => mods.push("ALT".to_string()),
+            "SHIFT" => mods.push("SHIFT".to_string()),
+            "SUPER" | "META" | "CMD" | "COMMAND" | "WIN" => mods.push("SUPER".to_string()),
+            _ => key = p.strip_prefix("KEY").map(String::from).unwrap_or(p),
+        }
+    }
+    mods.sort();
+    mods.dedup();
+    (mods, key)
+}
+
+/// Ctrl+Alt+C or Ctrl+C: the hotkey would swallow the copy it sends to the game.
+pub fn is_game_copy(combo: &str) -> bool {
+    let (mods, key) = parts(combo);
+    key == "C" && mods.contains(&"CTRL".to_string()) && !mods.contains(&"SHIFT".to_string())
+}
+
+/// What may go wrong with a hotkey, in the words shown next to the setting.
+pub fn warnings(combo: &str) -> Vec<String> {
+    let (mods, key) = parts(combo);
+    let mut out = Vec::new();
+    if key.is_empty() {
+        out.push("falta a tecla principal (ex.: Alt+D)".into());
+        return out;
+    }
+    if is_game_copy(combo) {
+        out.push("é a cópia do próprio jogo: o atalho não funcionaria".into());
+    }
+    if mods.is_empty() {
+        out.push("sem Ctrl ou Alt o jogo perde essa tecla enquanto o app estiver aberto".into());
+    }
+    if mods.contains(&"SUPER".to_string()) {
+        out.push("a tecla Windows costuma abrir menus do sistema".into());
+    }
+    if !LEFT_HAND.contains(&key.as_str()) {
+        out.push(format!("{key} fica do lado direito do teclado: precisa das duas mãos (a direita está no mouse)"));
+    }
+    if key == "D" && mods == ["CTRL"] {
+        out.push("Ctrl+D é o atalho de preço do Exiled Exchange 2; se ele estiver aberto, um dos dois não recebe".into());
+    }
+    if key == "F4" && mods.contains(&"ALT".to_string()) {
+        out.push("Alt+F4 fecha o jogo".into());
+    }
+    if key == "TAB" && mods.contains(&"ALT".to_string()) {
+        out.push("Alt+Tab troca de janela".into());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_is_one_handed_and_clean() {
+        assert!(warnings(crate::oracle::DEFAULT_HOTKEY).is_empty());
+        assert!(warnings("Ctrl+Shift+S").is_empty());
+    }
+
+    #[test]
+    fn flags_two_handed_and_clashing_keys() {
+        assert_eq!(warnings("Alt+P").len(), 1);
+        assert!(warnings("Alt+P")[0].contains("duas mãos"));
+        assert!(warnings("Ctrl+D").iter().any(|w| w.contains("Exiled Exchange")));
+        assert!(warnings("D").iter().any(|w| w.contains("perde essa tecla")));
+        assert!(is_game_copy("Ctrl+Alt+C"));
+        assert!(is_game_copy("control+c"));
+        assert!(!is_game_copy("Alt+C"));
+        assert!(warnings("Alt+F4").iter().any(|w| w.contains("fecha o jogo")));
+        assert_eq!(warnings("Alt+")[0], "falta a tecla principal (ex.: Alt+D)");
+    }
+
+    #[test]
+    fn migrates_the_old_default() {
+        let o = crate::oracle::OracleOptions { hotkey: "Alt+P".into(), ..Default::default() }.migrate();
+        assert_eq!(o.hotkey, "Alt+D");
+        let o = crate::oracle::OracleOptions { hotkey: "Ctrl+Q".into(), ..Default::default() }.migrate();
+        assert_eq!(o.hotkey, "Ctrl+Q");
+    }
 }

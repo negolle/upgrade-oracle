@@ -14,9 +14,11 @@ import { Glyph, Sigil } from "./ui/icons";
 import { TooltipProvider } from "./ui/Tooltip";
 import { RARITY_COLOR } from "./lib/item";
 import { ArtProvider } from "./lib/art";
+import { ago, SOURCE_LABEL } from "./lib/price";
 import "./theme.css";
 
 type SlotStatus = { message: string; state: SlotState };
+type RatesInfo = { league: string; rates: Record<string, number>; source: string; updatedAt: number | null; divineInExalted: number; error: string | null };
 type View = "upgrades" | "oracle";
 
 // Keep the doll's slot order when listing slots elsewhere.
@@ -36,6 +38,8 @@ function App() {
   const [dpsWeight, setDpsWeight] = useState(1);
   const [ehpWeight, setEhpWeight] = useState(0.5);
   const [rates, setRates] = useState<Record<string, number>>({});
+  const [ratesInfo, setRatesInfo] = useState<RatesInfo | null>(null);
+  const [hotkey, setHotkey] = useState("Alt+D");
 
   const [running, setRunning] = useState(false);
   const [waiting, setWaiting] = useState<number | null>(null);
@@ -61,16 +65,40 @@ function App() {
 
   useEffect(() => {
     invoke<Record<string, number>>("default_rates").then(setRates);
-    invoke<string[]>("list_leagues")
-      .then((ls) => {
+    const saved = invoke<{ league: string; hotkey: string }>("oracle_options").catch(() => null);
+    saved.then((o) => o?.hotkey && setHotkey(o.hotkey));
+    Promise.all([invoke<string[]>("list_leagues"), saved])
+      .then(([ls, o]) => {
         setLeagues(ls);
-        setLeague((cur) => cur || ls[0] || "Standard");
+        setLeague((cur) => cur || (o?.league && ls.includes(o.league) ? o.league : ls[0]) || "Standard");
       })
       .catch(() => {
         setLeagues(["Standard"]);
         setLeague("Standard");
       });
   }, []);
+
+  // Real prices of the chosen league (poe.ninja); the rough table until they arrive.
+  useEffect(() => {
+    if (!league) return;
+    invoke("set_league", { league }).catch(() => {});
+    let live = true;
+    invoke<RatesInfo>("currency_rates", { league })
+      .then((r) => {
+        if (!live) return;
+        setRatesInfo(r);
+        setRates(r.rates);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [league]);
+
+  // The hotkey can change in the item panel's settings.
+  useEffect(() => {
+    invoke<{ hotkey: string }>("oracle_options").then((o) => setHotkey(o.hotkey)).catch(() => {});
+  }, [view]);
 
   useEffect(() => {
     const unlisten = listen<Progress>("analysis", ({ payload: p }) => {
@@ -118,18 +146,21 @@ function App() {
     return () => clearTimeout(t);
   }, [waiting]);
 
-  // Alt+P with the app focused opens the item oracle view. In the game, the global hotkey
-  // copies the item and opens the floating oracle window.
+  // The hotkey with the app focused opens the item view. In the game, the global hotkey
+  // copies the item and opens the floating panel.
   useEffect(() => {
+    const parts = hotkey.toLowerCase().split("+");
+    const key = parts[parts.length - 1];
     const onKey = (e: KeyboardEvent) => {
-      if (e.altKey && e.key.toLowerCase() === "p") {
-        e.preventDefault();
-        setView("oracle");
-      }
+      const code = e.code.toLowerCase().replace(/^key|^digit/, "");
+      if (code !== key) return;
+      if (parts.includes("alt") !== e.altKey || parts.includes("ctrl") !== e.ctrlKey || parts.includes("shift") !== e.shiftKey) return;
+      e.preventDefault();
+      setView("oracle");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [hotkey]);
 
   async function importBuild() {
     setImporting(true);
@@ -204,7 +235,7 @@ function App() {
               Upgrades da build
             </button>
             <button className={view === "oracle" ? "on" : ""} onClick={() => setView("oracle")}>
-              Oráculo de itens <kbd>Alt+P</kbd>
+              Oráculo de itens <kbd>{hotkey}</kbd>
             </button>
           </nav>
           <div className={`trade-seal ${loggedIn ? "on" : ""}`}>
@@ -310,6 +341,13 @@ function App() {
                     <Weight label="Peso do dano" icon={<Glyph.Dps />} value={dpsWeight} onChange={setDpsWeight} cls="dps" />
                     <Weight label="Peso da defesa" icon={<Glyph.Ehp />} value={ehpWeight} onChange={setEhpWeight} cls="def" />
                   </div>
+                  {ratesInfo && (
+                    <span className={`rates-line small ${ratesInfo.source === "tabela" ? "warn" : "muted"}`} title={ratesInfo.error ?? undefined}>
+                      {ratesInfo.source === "tabela"
+                        ? "Sem preços do poe.ninja agora: preços em exalts pela tabela aproximada."
+                        : <>Cotação {SOURCE_LABEL[ratesInfo.source] ?? ratesInfo.source} {ago(ratesInfo.updatedAt)} · 1 div = {Math.round(ratesInfo.divineInExalted)} ex</>}
+                    </span>
+                  )}
                   <div className="ritual-go">
                     {tracked.length > 0 ? (
                       <div className={`progress ${running ? "live" : ""}`}>
@@ -348,6 +386,7 @@ function App() {
 
               {upgrades.length > 0 && (
                 <UpgradeList
+                  liveRates={!!ratesInfo && ratesInfo.source !== "tabela"}
                   upgrades={shown}
                   best={ranked[0]?.score ?? 0}
                   filter={slotFilter}
