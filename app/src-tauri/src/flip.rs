@@ -901,6 +901,34 @@ pub struct FlipHint {
     pub lines: Vec<String>,
 }
 
+/// The panel's resale tip for a price check: stackables sell on the Currency Exchange,
+/// uniques can be flipped when one is listed well below the rest, and for rares (where the
+/// listings are similar items, not the same one) only the asking price is suggested.
+pub fn for_check(pc: &crate::pricecheck::PriceCheck) -> Option<FlipHint> {
+    let from_trade = pc.source == "trade";
+    let listed: Vec<f64> = pc.listings.iter().filter_map(|l| l.exalted).collect();
+    match pc.kind.as_str() {
+        "currency" => {
+            let unit = pc.unit?;
+            let stack = pc.stack.unwrap_or(1.0);
+            let mut lines = vec![if stack > 1.0 {
+                format!("Na Casa de Câmbio vale uns {} ex cada, {} ex o monte.", fmt_ex(unit), fmt_ex(unit * stack))
+            } else {
+                format!("Na Casa de Câmbio vale uns {} ex.", fmt_ex(unit))
+            }];
+            lines.push("Se alguém no trade pagar mais que isso, a aba Oportunidades mostra.".into());
+            Some(FlipHint { list_at_ex: unit * stack, resale_profit_ex: None, lines })
+        }
+        "unique" => hint(&listed, if from_trade { None } else { pc.estimate }),
+        _ => {
+            let mut h = hint(&listed, None)?;
+            h.resale_profit_ex = None;
+            h.lines.truncate(1);
+            Some(h)
+        }
+    }
+}
+
 /// `prices_ex`: the item's listings on the trade site, in exalted orbs (any order).
 /// `reference_ex`: poe.ninja or Currency Exchange price, when known.
 pub fn hint(prices_ex: &[f64], reference_ex: Option<f64>) -> Option<FlipHint> {
@@ -1168,6 +1196,29 @@ mod tests {
         assert!(hint(&[], None).is_none());
         let h = hint(&[], Some(80.0)).unwrap();
         assert!((h.list_at_ex - 77.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn panel_tip_by_item_kind() {
+        use crate::pricecheck::{ListingPrice, PriceCheck};
+        let lp = |v: f64| ListingPrice { amount: v, currency: "exalted".into(), exalted: Some(v) };
+        let cur = PriceCheck { kind: "currency".into(), unit: Some(12.0), stack: Some(10.0), ..Default::default() };
+        let h = for_check(&cur).unwrap();
+        assert_eq!(h.list_at_ex, 120.0);
+        assert!(h.lines[0].contains("12 ex cada, 120 ex o monte"));
+        // A unique found on the trade site with one copy far below the rest.
+        let uni = PriceCheck {
+            kind: "unique".into(),
+            source: "trade".into(),
+            listings: [40.0, 100.0, 105.0, 110.0].into_iter().map(lp).collect(),
+            ..Default::default()
+        };
+        assert!(for_check(&uni).unwrap().resale_profit_ex.is_some());
+        // Rares: similar items, not the same one, so no resale claim.
+        let rare = PriceCheck { kind: "item".into(), source: "trade".into(), listings: uni.listings.clone(), ..Default::default() };
+        let h = for_check(&rare).unwrap();
+        assert!(h.resale_profit_ex.is_none());
+        assert_eq!(h.lines.len(), 1);
     }
 
     #[test]

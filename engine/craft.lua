@@ -667,9 +667,20 @@ function M.compare(p)
 	return result
 end
 
+--- Trade category of an item ("armour.boots", "weapon.bow"...), from PoB's own table.
+--- params: { text }
+function M.category(p)
+	local item = new("Item"):Item((p.text or ""):gsub("\r", ""))
+	if not item.base then return {} end
+	local tradeHelpers = LoadModule("Classes/TradeHelpers")
+	local category = tradeHelpers.getTradeCategory(slotsFor(item)[1], item)
+	return { category = category, type = item.type }
+end
+
 function M.register(handlers)
 	handlers.craft_analyze = M.analyze
 	handlers.equip_compare = M.compare
+	handlers.trade_category = M.category
 end
 
 return M

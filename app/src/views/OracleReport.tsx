@@ -8,7 +8,7 @@ import { RARITY_COLOR, rarityOf } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
 
 /** Real currency art when known, the drawn orb otherwise. `tier` marks Greater/Perfect. */
-function Currency({ id, tier, title }: { id: string; tier?: "greater" | "perfect"; title?: string }) {
+export function Currency({ id, tier, title }: { id: string; tier?: "greater" | "perfect"; title?: string }) {
   const src = currencyArt(id);
   const [state, setState] = useState<"loading" | "ok" | "broken">("loading");
   useEffect(() => setState("loading"), [src]);
@@ -34,8 +34,9 @@ const KIND_BY_TYPE: Record<string, SilhouetteKind> = {
 };
 
 /** The whole analysis of one item. `compact` stacks everything for the floating window. */
-export function OracleReport({ result, compact }: { result: OracleResult; compact?: boolean }) {
-  const { engine, report } = result;
+export function OracleReport({ result, compact, hideCompare }: { result: OracleResult; compact?: boolean; hideCompare?: boolean }) {
+  const { engine } = result;
+  const report = result.report!;
   const affixes = list<OracleAffix>(engine.affixes);
   const maxValue = Math.max(0.01, ...affixes.map((a) => Math.abs(a.value ?? 0)), ...report.targets.map((t) => t.value));
   const verdictCls = `verdict v-${report.verdictKind}`;
@@ -48,7 +49,7 @@ export function OracleReport({ result, compact }: { result: OracleResult; compac
             {engine.buildLoaded ? <>Para a sua build{engine.slot ? <> · {SLOT_PT[engine.slot] ?? engine.slot}</> : null}</> : "Sem build importada: avaliação por tier"}
           </span>
           <h2>{report.verdict}</h2>
-          {engine.buildLoaded && engine.current && (
+          {!hideCompare && engine.buildLoaded && engine.current && (
             <div className="vs-equipped">
               <span className={engine.current.gain >= 0 ? "better" : "worse-than"}>
                 {engine.current.gain >= 0 ? "Melhor" : "Pior"} que {engine.equipped ? <b>{engine.equipped.name}</b> : "o equipado"}
@@ -81,7 +82,7 @@ export function OracleReport({ result, compact }: { result: OracleResult; compac
       <p className="fine-print muted">
         {report.trials.toLocaleString("pt-BR")} simulações por caminho, com os mods que podem cair no nível do item {engine.item.itemLevel}.{" "}
         {report.weightsEstimated && "A GGG não publica a chance de cada mod no PoE2: os pesos são estimados (tiers altos são mais raros). "}
-        Valores em exalts usam uma cotação aproximada.
+        Custos em exalts pela cotação do poe.ninja da liga (ou a tabela aproximada, sem conexão).
       </p>
     </div>
   );
@@ -109,7 +110,8 @@ function tierClass(a: { tier?: number; tierCount?: number }) {
 }
 
 function AnnotatedItem({ result, maxValue }: { result: OracleResult; maxValue: number }) {
-  const { engine, report } = result;
+  const { engine } = result;
+  const report = result.report!;
   const it = engine.item;
   const rarity = rarityOf(it.rarity);
   const color = RARITY_COLOR[rarity];
