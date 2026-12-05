@@ -26,6 +26,15 @@ function App() {
   const [slotStatus, setSlotStatus] = useState<Record<string, SlotStatus>>({});
   const [upgrades, setUpgrades] = useState<Upgrade[]>([]);
   const [slotFilter, setSlotFilter] = useState<string>("all");
+  const [loggedIn, setLoggedIn] = useState(false);
+
+  useEffect(() => {
+    invoke<{ loggedIn: boolean }>("auth_status").then((a) => setLoggedIn(a.loggedIn)).catch(() => {});
+    const un = listen<{ loggedIn: boolean }>("auth", ({ payload }) => setLoggedIn(payload.loggedIn));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
 
   useEffect(() => {
     invoke<Record<string, number>>("default_rates").then(setRates);
@@ -131,6 +140,22 @@ function App() {
       <header>
         <h1>Upgrade Oracle</h1>
         <span className="muted">Path of Exile 2</span>
+        <span className="spacer" />
+        {loggedIn ? (
+          <>
+            <span className="ok small">Conectado ao trade: busca ponderada</span>
+            <button className="secondary" onClick={() => invoke<{ loggedIn: boolean }>("logout").then((a) => setLoggedIn(a.loggedIn))}>
+              Sair
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="muted small">Sem login: busca simples</span>
+            <button className="secondary" onClick={() => invoke("open_login").catch((e) => setError(String(e)))}>
+              Entrar no Path of Exile
+            </button>
+          </>
+        )}
       </header>
 
       <section className="card">

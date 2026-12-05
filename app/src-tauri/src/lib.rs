@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::Mutex;
 use trade::TradeClient;
 
@@ -85,6 +85,87 @@ async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: Ana
     Ok(())
 }
 
+const POE_URL: &str = "https://www.pathofexile.com";
+const LOGIN_WINDOW: &str = "poe-login";
+
+/// Reads POESESSID from the app's cookie store (shared by all its webviews).
+fn read_session(app: &AppHandle) -> Option<String> {
+    let win = app.get_webview_window("main")?;
+    let cookies = win.cookies_for_url(POE_URL.parse().ok()?).ok()?;
+    cookies.into_iter().find(|c| c.name() == "POESESSID").map(|c| c.value().to_string())
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AuthState {
+    logged_in: bool,
+}
+
+/// Restores a login from an earlier run, if the site's cookie is still there.
+#[tauri::command]
+async fn auth_status(app: AppHandle, state: State<'_, AppState>) -> Result<AuthState, String> {
+    // Cookies must be read off the command thread (WebView2 deadlocks otherwise).
+    let a = app.clone();
+    let session = tauri::async_runtime::spawn_blocking(move || read_session(&a)).await.map_err(|e| e.to_string())?;
+    state.trade.set_session(session);
+    Ok(AuthState { logged_in: state.trade.logged_in() })
+}
+
+/// Opens the official login page in its own window. The password is typed on GGG's page;
+/// the app only reads the resulting session cookie, never the credentials.
+#[tauri::command]
+async fn open_login(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window(LOGIN_WINDOW) {
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let url: tauri::Url = format!("{POE_URL}/login").parse().map_err(|e: url::ParseError| e.to_string())?;
+    let handle = app.clone();
+    WebviewWindowBuilder::new(&app, LOGIN_WINDOW, WebviewUrl::External(url))
+        .title("Entrar no Path of Exile")
+        .inner_size(520.0, 760.0)
+        .on_page_load(move |_win, payload| {
+            if payload.event() != tauri::webview::PageLoadEvent::Finished {
+                return;
+            }
+            // Logged in once the site sets POESESSID and leaves the login page.
+            if payload.url().path().starts_with("/login") {
+                return;
+            }
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                if let Some(session) = read_session(&handle) {
+                    handle.state::<AppState>().trade.set_session(Some(session));
+                    let _ = handle.emit("auth", AuthState { logged_in: true });
+                    if let Some(w) = handle.get_webview_window(LOGIN_WINDOW) {
+                        let _ = w.close();
+                    }
+                }
+            });
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<AuthState, String> {
+    state.trade.set_session(None);
+    let a = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(win) = a.get_webview_window("main") {
+            if let Ok(cookies) = win.cookies_for_url(POE_URL.parse().unwrap()) {
+                for c in cookies.into_iter().filter(|c| c.name() == "POESESSID") {
+                    let _ = win.delete_cookie(c);
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(AuthState { logged_in: false })
+}
+
 #[tauri::command]
 fn cancel_analysis(state: State<'_, AppState>) {
     state.cancel.store(true, Ordering::SeqCst);
@@ -106,7 +187,10 @@ pub fn run() {
             list_leagues,
             default_rates,
             start_analysis,
-            cancel_analysis
+            cancel_analysis,
+            auth_status,
+            open_login,
+            logout
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

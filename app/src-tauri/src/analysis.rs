@@ -156,7 +156,13 @@ impl Analysis {
         if let Some(err) = generated["error"].as_str() {
             anyhow::bail!("{err}");
         }
-        let query = trade::weighted_to_count(&generated["query"], 8, 3);
+        // Logged in, the trade site accepts PoB's weighted-sum search as is. Without login it
+        // refuses it, so fall back to "at least 3 of the 8 most valuable mods".
+        let query = if self.trade.logged_in() {
+            generated["query"].clone()
+        } else {
+            trade::weighted_to_count(&generated["query"], 8, 3)
+        };
 
         say("buscando no trade");
         let body = json!({ "query": query, "sort": { "price": "asc" } });

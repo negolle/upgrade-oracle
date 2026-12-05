@@ -195,6 +195,9 @@ pub struct TradeClient {
     /// Development only: a saved `/api/trade2/fetch` response to answer every fetch with,
     /// so the app can be exercised without touching the trade site (`UO_OFFLINE_FETCH=path`).
     offline_fetch: Option<String>,
+    /// The user's own trade-site session (POESESSID), read from the login window's cookie
+    /// store. Kept in memory only and sent only to www.pathofexile.com.
+    session: std::sync::RwLock<Option<String>>,
 }
 
 impl TradeClient {
@@ -208,7 +211,15 @@ impl TradeClient {
         limiters.insert("fetch", Limiter::with_rules(parse_rules("12:4:10,16:12:300,50:300:300")));
         limiters.insert("data", Limiter::with_rules(parse_rules("5:10:60")));
         let offline_fetch = std::env::var_os("UO_OFFLINE_FETCH").and_then(|p| std::fs::read_to_string(p).ok());
-        Ok(Self { http, limiters: Mutex::new(limiters), offline_fetch })
+        Ok(Self { http, limiters: Mutex::new(limiters), offline_fetch, session: Default::default() })
+    }
+
+    pub fn set_session(&self, poesessid: Option<String>) {
+        *self.session.write().unwrap() = poesessid.filter(|s| !s.is_empty());
+    }
+
+    pub fn logged_in(&self) -> bool {
+        self.session.read().unwrap().is_some()
     }
 
     /// Waits for the limiter, reporting any wait longer than a second through `on_wait`.
@@ -257,6 +268,11 @@ impl TradeClient {
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<String> {
         self.acquire(policy, on_wait).await;
+        let session = self.session.read().unwrap().clone();
+        let req = match session {
+            Some(id) => req.header(reqwest::header::COOKIE, format!("POESESSID={id}")),
+            None => req,
+        };
         let resp = req
             .send()
             .await

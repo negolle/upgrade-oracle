@@ -28,6 +28,7 @@ base64 = "0.22"
 flate2 = "1"
 anyhow = "1"
 urlencoding = "2"
+url = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
