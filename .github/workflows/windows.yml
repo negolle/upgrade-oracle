@@ -37,7 +37,7 @@ jobs:
           New-Item -ItemType Directory -Force $bin | Out-Null
           Copy-Item $env:RUNNER_TEMP\LuaJIT\src\luajit.exe, $env:RUNNER_TEMP\LuaJIT\src\lua51.dll $bin
           Push-Location $env:RUNNER_TEMP\luautf8
-          cl /nologo /O2 /LD /I"$env:RUNNER_TEMP\LuaJIT\src" lutf8lib.c "$env:RUNNER_TEMP\LuaJIT\src\lua51.lib" /Fe:"$bin\lua-utf8.dll"
+          cl /nologo /O2 /LD /I"$env:RUNNER_TEMP\LuaJIT\src" lutf8lib.c "$env:RUNNER_TEMP\LuaJIT\src\lua51.lib" /Fe:"$bin\lua-utf8.dll" /link /EXPORT:luaopen_utf8
           if ($LASTEXITCODE -ne 0) { throw "lua-utf8 falhou" }
           Pop-Location
           & "$bin\luajit.exe" -e "local x = 1; x += 1; print('luajit ok', x)"
