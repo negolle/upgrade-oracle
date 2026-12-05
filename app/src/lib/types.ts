@@ -3,6 +3,8 @@ export interface EquippedItem {
   name: string;
   base: string;
   rarity: string;
+  /** PoB item type, e.g. "Bow", "Quiver", "Shield". */
+  type?: string;
   raw: string;
 }
 
