@@ -26,6 +26,22 @@ pub struct OracleOptions {
     /// Trade league for prices and searches; the first league the trade site lists when empty.
     #[serde(default)]
     pub league: String,
+    /// Copies the vendor search for the build (Alt+R by default).
+    #[serde(default = "default_regex_hotkey")]
+    pub regex_hotkey: String,
+    /// Game client language ("en", "pt-BR"), learnt from the last item read; the vendor search
+    /// is written in it.
+    #[serde(default)]
+    pub game_lang: String,
+    #[serde(default)]
+    pub alerts: crate::alerts::AlertOptions,
+}
+
+/// Same hand as Alt+D: R is one key up and left of D.
+pub const DEFAULT_REGEX_HOTKEY: &str = "Alt+R";
+
+fn default_regex_hotkey() -> String {
+    DEFAULT_REGEX_HOTKEY.into()
 }
 
 /// One hand: Alt with the thumb, D with the middle finger. Not a default key of the game,
@@ -43,6 +59,9 @@ impl Default for OracleOptions {
             rates: HashMap::new(),
             hotkey: DEFAULT_HOTKEY.into(),
             league: String::new(),
+            regex_hotkey: DEFAULT_REGEX_HOTKEY.into(),
+            game_lang: String::new(),
+            alerts: Default::default(),
         }
     }
 }

@@ -48,6 +48,10 @@ pub struct Upgrade {
     pub score: f64,
     pub gain: f64,
     pub trade_url: String,
+    /// Trade listing id (the same item listed again keeps it).
+    pub listing_id: String,
+    /// Message for the seller, to paste in the game's chat.
+    pub whisper: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,7 +146,9 @@ impl Analysis {
         Ok(())
     }
 
-    async fn run_slot(
+    /// One slot: search, fetch, simulate and score. Errors of type `trade::StopAll` mean the
+    /// trade site asked us to stop (rate limit) or the connection is gone.
+    pub(crate) async fn run_slot(
         &self,
         slot: &str,
         opts: &AnalysisOptions,
@@ -222,6 +228,8 @@ impl Analysis {
                         score,
                         gain,
                         trade_url: trade_url.clone(),
+                        listing_id: listing["id"].as_str().unwrap_or("").to_string(),
+                        whisper: listing["whisper"].as_str().map(String::from),
                     }),
                 });
             }

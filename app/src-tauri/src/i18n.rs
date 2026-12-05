@@ -244,6 +244,17 @@ impl Translator {
         self.uniques.iter().find(|(n, _)| n == l).map(|(_, e)| e.clone())
     }
 
+    /// One localised mod line in English (numbers kept), or None when the stat list lacks it.
+    pub fn line_to_en(&self, line: &str) -> Option<String> {
+        let (body, marker) = split_marker(line.trim());
+        self.stat(body).map(|e| format!("{e}{marker}"))
+    }
+
+    /// Every stat as (English template key, template in the player's language).
+    pub fn templates(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.local.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.stats.is_empty()
     }

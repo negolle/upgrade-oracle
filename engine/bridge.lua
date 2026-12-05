@@ -105,6 +105,56 @@ function handlers.load_build(p)
 	}
 end
 
+
+-- What the build relies on, for judging waystone mods and writing vendor searches.
+-- returns: numbers from PoB's output plus the main skill's types and damage split.
+local PROFILE_KEYS = {
+	"Life", "EnergyShield", "Mana", "Armour", "Evasion", "Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt",
+	"FireResist", "ColdResist", "LightningResist", "ChaosResist",
+	"FireResistOverCap", "ColdResistOverCap", "LightningResistOverCap",
+	"MissingFireResist", "MissingColdResist", "MissingLightningResist", "MissingChaosResist",
+	"CritChance", "HitChance", "Speed", "CombinedDPS", "FullDPS", "TotalDot",
+	"IgniteDPS", "PoisonDPS", "BleedDPS", "LifeRegenRecovery", "LifeLeechGainRate", "EnergyShieldRecharge",
+	"ManaRegenRecovery", "ManaPerSecondCost", "MovementSpeedMod", "TotalEHP",
+}
+function handlers.build_profile()
+	local o = build.calcsTab.mainOutput
+	local stats = {}
+	for _, k in ipairs(PROFILE_KEYS) do
+		local v = o[k]
+		if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then stats[k] = v end
+	end
+	local env = build.calcsTab.mainEnv
+	local ms = env and env.player and env.player.mainSkill
+	local names = {}
+	for n, id in pairs(SkillType or {}) do names[id] = n end
+	local types = {}
+	for id in pairs(ms and ms.skillTypes or {}) do
+		if names[id] then types[#types + 1] = names[id] end
+	end
+	table.sort(types)
+	-- Average hit by damage type: attacks keep it per hand, spells on the output itself.
+	local damage = {}
+	local src = o.MainHand or o
+	for _, t in ipairs({ "Physical", "Fire", "Cold", "Lightning", "Chaos" }) do
+		local lo, hi = src[t .. "StoredHitMin"] or src[t .. "Min"], src[t .. "StoredHitMax"] or src[t .. "Max"]
+		if type(lo) == "number" and type(hi) == "number" then damage[t] = (lo + hi) / 2 end
+	end
+	local curses = false
+	for _, skill in ipairs(env and env.player and env.player.activeSkillList or {}) do
+		if skill.skillTypes and skill.skillTypes[SkillType.AppliesCurse] then curses = true end
+	end
+	return {
+		className = build.spec and build.spec.curClassName,
+		level = build.characterLevel,
+		mainSkill = mainSkillName(),
+		skillTypes = types,
+		damage = damage,
+		usesCurses = curses,
+		stats = stats,
+	}
+end
+
 function handlers.socket_groups()
 	local groups = {}
 	for i, g in ipairs(build.skillsTab.socketGroupList) do
