@@ -1,0 +1,245 @@
+-- Upgrade Oracle engine bridge.
+-- Loads Path of Building (PoE2) headless and answers JSON requests, one per line on stdin.
+-- Each response is one JSON line on stdout. Everything PoB prints goes to stderr.
+--
+-- Run from PoB's src/ directory:
+--   luajit /path/to/engine/bridge.lua
+-- with LUA_PATH pointing at ../runtime/lua (see engine/run-engine.sh).
+
+local stdout = io.stdout
+local function log(...)
+	local parts = {}
+	for i = 1, select("#", ...) do parts[#parts + 1] = tostring(select(i, ...)) end
+	io.stderr:write(table.concat(parts, "\t"), "\n")
+end
+-- PoB talks a lot through print/ConPrintf; keep stdout clean for the protocol.
+print = log
+
+dofile("HeadlessWrapper.lua")
+function ConPrintf(fmt, ...) log(string.format(fmt, ...)) end
+
+local json = require("dkjson")
+
+-- Stats we report. Values come straight from PoB's main output.
+local STAT_KEYS = {
+	"FullDPS", "TotalDPS", "CombinedDPS", "TotalDot", "Life", "EnergyShield", "Mana", "Spirit",
+	"TotalEHP", "Armour", "Evasion",
+	"FireResist", "ColdResist", "LightningResist", "ChaosResist",
+	"FireResistOverCap", "ColdResistOverCap", "LightningResistOverCap", "ChaosResistOverCap",
+	"Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt", "MovementSpeedMod",
+}
+
+local function pickStats(output)
+	local out = {}
+	for _, k in ipairs(STAT_KEYS) do
+		local v = output[k]
+		if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then
+			out[k] = v
+		end
+	end
+	return out
+end
+
+local function diffStats(base, new)
+	local d = {}
+	for k, v in pairs(new) do
+		local b = base[k]
+		if b and v ~= b then d[k] = v - b end
+	end
+	return d
+end
+
+local function currentStats()
+	return pickStats(build.calcsTab.mainOutput)
+end
+
+local function equippedItems()
+	local list = {}
+	for _, slot in ipairs(build.itemsTab.orderedSlots) do
+		local item = slot.selItemId and build.itemsTab.items[slot.selItemId]
+		if item and not slot.inactive then
+			list[#list + 1] = {
+				slot = slot.slotName,
+				name = item.name,
+				base = item.baseName,
+				type = item.type,
+				rarity = item.rarity,
+				raw = item:BuildRaw(),
+			}
+		end
+	end
+	return list
+end
+
+local function mainSkillName()
+	local ms = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
+	return ms and ms.activeEffect and ms.activeEffect.grantedEffect and ms.activeEffect.grantedEffect.name or nil
+end
+
+local handlers = {}
+
+function handlers.ping() return { pong = true } end
+
+-- params: { xml = "<PathOfBuilding2>...</PathOfBuilding2>" }
+function handlers.load_build(p)
+	assert(type(p.xml) == "string", "xml is required")
+	loadBuildFromXML(p.xml, p.name or "imported")
+	return {
+		className = build.spec and build.spec.curClassName,
+		ascendancy = build.spec and build.spec.curAscendClassName,
+		level = build.characterLevel,
+		mainSkill = mainSkillName(),
+		stats = currentStats(),
+		items = equippedItems(),
+	}
+end
+
+function handlers.socket_groups()
+	local groups = {}
+	for i, g in ipairs(build.skillsTab.socketGroupList) do
+		groups[i] = g.displayLabel or g.label or ""
+	end
+	return { groups = groups }
+end
+
+function handlers.stats() return { stats = currentStats() } end
+function handlers.items() return { items = equippedItems() } end
+
+-- Export the current build as PoB XML (used to make fixtures).
+function handlers.save_xml() return { xml = build:SaveDB("export") } end
+
+-- Paste helpers, mainly for building test fixtures without the GUI.
+function handlers.new_build() newBuild(); return { ok = true } end
+function handlers.equip_raw(p)
+	build.itemsTab:CreateDisplayItemFromRaw(p.text)
+	assert(build.itemsTab.displayItem, "PoB could not read this item")
+	build.itemsTab:AddDisplayItem()
+	runCallback("OnFrame")
+	return { stats = currentStats() }
+end
+function handlers.add_skill(p)
+	build.skillsTab:PasteSocketGroup(p.text)
+	runCallback("OnFrame")
+	return { mainSkill = mainSkillName(), stats = currentStats() }
+end
+-- Select the main skill by socket group index (1-based, as in the Skills tab).
+function handlers.set_main_group(p)
+	build.mainSocketGroup = p.index
+	build.buildFlag = true
+	runCallback("OnFrame")
+	return { mainSkill = mainSkillName(), stats = currentStats() }
+end
+-- Extra mods typed in the Configuration tab ("Custom modifiers").
+function handlers.set_custom_mods(p)
+	build.configTab.input.customMods = p.text
+	build.configTab:BuildModList()
+	build.buildFlag = true
+	runCallback("OnFrame")
+	return { stats = currentStats() }
+end
+function handlers.set_level(p)
+	build.characterLevel = p.level
+	build.configTab:BuildModList()
+	build.buildFlag = true
+	runCallback("OnFrame")
+	return { stats = currentStats() }
+end
+
+-- Simulate swapping one or more candidate items into a slot without changing the build.
+-- params: { slot = "Boots", items = { "Rarity: RARE\n...", ... } }
+-- returns: { base = stats, results = [ { ok, name, stats, diff, error } ] }
+function handlers.compare(p)
+	assert(type(p.slot) == "string", "slot is required")
+	assert(build.itemsTab.slots[p.slot], "unknown slot " .. p.slot)
+	local calcFunc, baseOutput = build.calcsTab:GetMiscCalculator()
+	local base = pickStats(baseOutput)
+	local results = {}
+	for i, text in ipairs(p.items or {}) do
+		local ok, res = pcall(function()
+			local item = new("Item"):Item(text)
+			if not item.base then error("PoB could not read this item") end
+			local output = calcFunc({ repSlotName = p.slot, repItem = item })
+			local stats = pickStats(output)
+			return { ok = true, name = item.name, stats = stats, diff = diffStats(base, stats) }
+		end)
+		results[i] = ok and res or { ok = false, error = tostring(res) }
+	end
+	return { base = base, results = results }
+end
+
+-- Build a weighted-sum trade2 search for one slot using PoB's own Trader query generator.
+-- PoB tests every possible mod for that slot against the build and weights them by
+-- how much they improve the chosen stats (default: Full DPS x1, EHP x0.5).
+-- params: { slot = "Boots", statWeights = [{stat, weightMult}], maxPrice, maxPriceType,
+--           tradeType = "securable"|"available"|"online"|..., includeCorrupted, includeRunes }
+-- returns: { query = <trade2 search body "query" object>, error }
+local queryGen
+function handlers.trade_query(p)
+	local slot = build.itemsTab.slots[p.slot]
+	assert(slot, "unknown slot " .. tostring(p.slot))
+	queryGen = queryGen or new("TradeQueryGenerator"):TradeQueryGenerator({ itemsTab = build.itemsTab })
+	queryGen.itemsTab = build.itemsTab
+	queryGen.queryTab = { itemsTab = build.itemsTab }
+	local tradeTypes = { securable = 1, available = 2, onlineleague = 3, online = 4, any = 5 }
+	queryGen.tradeTypeIndex = tradeTypes[p.tradeType or "securable"] or 1
+	local result
+	queryGen.requesterCallback = function(_, query, errMsg) result = { query = query, error = errMsg } end
+	queryGen.requesterContext = {}
+	queryGen:StartQuery(slot, {
+		statWeights = p.statWeights or { { stat = "FullDPS", weightMult = 1.0 }, { stat = "TotalEHP", weightMult = 0.5 } },
+		maxPrice = p.maxPrice,
+		maxPriceType = p.maxPriceType,
+		includeCorrupted = p.includeCorrupted == true,
+		includeRunes = p.includeRunes == true,
+		includeMirrored = false,
+	})
+	if not queryGen.calcContext.co then
+		error("this slot is not supported for trade queries")
+	end
+	local t0 = os.clock()
+	while queryGen.calcContext.co do
+		queryGen:OnFrame()
+	end
+	assert(result, "query generator did not finish")
+	result.seconds = os.clock() - t0
+	result.filterCount = result.query and #result.query.stats[1].filters or 0
+	return result
+end
+
+-- Convert a trade2 fetch response (the raw JSON text) into PoB item text plus listing info,
+-- reusing PoB's own converter. returns: { items = [ { item_string, amount, currency, id, ... } ] }
+function handlers.convert_listings(p)
+	assert(type(p.json) == "string", "json is required")
+	local req = new("TradeQueryRequests"):TradeQueryRequests()
+	local out
+	req:FetchResultBlock("local", function(items, errMsg) out = { items = items, error = errMsg } end)
+	local queue = req.requestQueue["fetch"]
+	queue[#queue].callback(p.json)
+	return out
+end
+
+local function respond(id, result, err)
+	local msg = { id = id }
+	if err then msg.error = err else msg.result = result end
+	stdout:write(json.encode(msg), "\n")
+	stdout:flush()
+end
+
+respond(nil, { ready = true, pobVersion = launch and launch.versionNumber })
+
+for line in io.stdin:lines() do
+	if line ~= "" then
+		local req, _, decodeErr = json.decode(line)
+		if not req then
+			respond(nil, nil, "invalid json: " .. tostring(decodeErr))
+		else
+			local h = handlers[req.method]
+			if not h then
+				respond(req.id, nil, "unknown method " .. tostring(req.method))
+			else
+				local ok, res = xpcall(function() return h(req.params or {}) end, debug.traceback)
+				if ok then respond(req.id, res) else respond(req.id, nil, res) end
+			end
+		end
+	end
+end

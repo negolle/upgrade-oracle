@@ -1,0 +1,11 @@
+{
+  "name": "upgrade-oracle-poc",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fixture": "node make-fixture.mjs",
+    "compare": "node compare-demo.mjs",
+    "query": "node query-demo.mjs",
+    "listings": "node listing-demo.mjs"
+  }
+}
