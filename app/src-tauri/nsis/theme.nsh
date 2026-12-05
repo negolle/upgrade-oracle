@@ -36,12 +36,14 @@
   Function ${UN}UoGuiInit
     Push $0
     SetCtlColors $HWNDPARENT ${UO_TEXT} ${UO_BG}
-    ; 1028 draws the branding text engraved (white shadow, ignores colors): blank it
-    ; and keep only MUI's copy of the text on top (1256).
+    ; The branding text at the bottom is a disabled static, which Windows draws
+    ; engraved (white shadow) whatever the colors: blank the one behind (1028) and
+    ; enable MUI's copy (1256) so it takes the theme color.
     GetDlgItem $0 $HWNDPARENT 1028
     SetCtlColors $0 ${UO_BG} ${UO_BG}
     SendMessage $0 ${WM_SETTEXT} 0 "STR:"
     GetDlgItem $0 $HWNDPARENT 1256
+    EnableWindow $0 1
     SetCtlColors $0 ${UO_MUTED} ${UO_BG}
     Pop $0
   FunctionEnd
