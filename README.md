@@ -39,6 +39,19 @@ Publicar uma versão: aumente `version` em `app/src-tauri/tauri.conf.json`, `app
 
 Preços: a cotação das moedas e dos únicos vem do poe.ninja (`app/src-tauri/src/prices.rs`). Como a documentação do poe.ninja pede que apps desktop não chamem a API de cada máquina, o workflow `.github/workflows/prices.yml` baixa tudo uma vez por hora (`scripts/prices-snapshot.mjs`) e publica um arquivo por liga na branch `prices`; o app lê esse arquivo e só vai direto ao poe.ninja (no máximo uma vez por hora) se ele faltar ou estiver velho. Sem conexão, usa o último preço guardado e, por fim, a tabela aproximada (`analysis::default_rates`). O agendamento só roda a partir da branch padrão do GitHub, então o `prices.yml` precisa estar também na `main`.
 
+## Trazer a build (pasta do Path of Building ou código)
+
+A tela inicial tem duas abas:
+
+- **Builds do Path of Building**: lista as builds que o PoB-PoE2 salvou neste computador, a mais recente no topo (`app/src-tauri/src/pobfiles.rs`). A pasta é `Documentos\Path of Building (PoE2)\Builds` (a pasta Documentos real do Windows, inclusive quando está no OneDrive) ou a "Build save path" das opções do PoB, lida do `Settings.xml`. O arquivo salvo é o mesmo XML que vai dentro do código da build, então carrega igual. A lista é relida a cada 6 s e quando a janela volta ao foco; se a build importada for salva de novo no PoB, aparece "Atualizar build". Só arquivos `.xml` de dentro dessa pasta são lidos. `UO_POB_USER_DIR` troca a pasta (testes ou PoB portátil).
+- **Colar código**: o código de "Build Sharing", como antes.
+
+É assim que o personagem da conta chega ao app sem esperar a aprovação do login próprio na GGG: o PoB já tem o login oficial ("Authorize with Path of Exile"), importa o personagem e salva; o app lê o arquivo salvo. O app não usa nem lê o login do PoB. O tutorial (`app/src/Tutorial.tsx`) mostra os dois caminhos passo a passo, com desenhos das telas do PoB 0.23.
+
+## Instalador
+
+O instalador NSIS usa o modelo do Tauri com o tema do app (`app/src-tauri/nsis/`): fundo escuro e dourado em todas as páginas, imagens da lateral e do cabeçalho, ícone do app, textos em português (`PortugueseBR.nsh`) e "Upgrade Oracle X.Y.Z" no rodapé em vez de "Nullsoft Install System". O `installer.nsi` é uma cópia do modelo do tauri-bundler 2.11.0 (o do `@tauri-apps/cli` 2.13.0, fixado no `package.json`) com os trechos marcados "Upgrade Oracle"; ao atualizar o CLI, copie o modelo novo e reaplique esses trechos. As cores e a pintura de cada página ficam em `theme.nsh`.
+
 ## Painel do item (Alt+D)
 
 Com o mouse sobre um item no jogo, aperte **Alt+D** (só com a mão esquerda; dá para trocar nos ajustes, apertando as teclas, e o app avisa se a combinação precisa das duas mãos ou briga com o jogo). O app envia uma vez o Ctrl+Alt+C do próprio jogo, lê o item da área de transferência, devolve o que estava lá antes e abre uma janela flutuante com tudo junto:

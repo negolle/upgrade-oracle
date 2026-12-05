@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Upgrade Oracle",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "identifier": "com.upgradeoracle.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -37,7 +37,21 @@
       "resources/engine/": "engine/"
     },
     "shortDescription": "Upgrades de itens do trade do PoE2 para a sua build do Path of Building",
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": true,
+    "windows": {
+      "nsis": {
+        "template": "nsis/installer.nsi",
+        "languages": [
+          "PortugueseBR"
+        ],
+        "customLanguageFiles": {
+          "PortugueseBR": "nsis/PortugueseBR.nsh"
+        },
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "nsis/header.bmp",
+        "sidebarImage": "nsis/sidebar.bmp"
+      }
+    }
   },
   "plugins": {
     "updater": {

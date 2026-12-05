@@ -7,6 +7,7 @@ mod flip;
 mod hotkey;
 mod i18n;
 mod oracle;
+mod pobfiles;
 mod pricecheck;
 mod prices;
 mod profile;
@@ -109,7 +110,38 @@ impl AppState {
 #[tauri::command]
 async fn import_build(app: AppHandle, state: State<'_, AppState>, code: String) -> Result<Value, String> {
     let xml = buildcode::decode(&code).map_err(|e| format!("{e:#}"))?;
-    let engine = state.engine(&app).await?;
+    load_build_xml(&app, &state, xml).await
+}
+
+/// Builds saved by Path of Building on this computer, newest first.
+#[tauri::command]
+async fn pob_builds() -> pobfiles::PobFolder {
+    tauri::async_runtime::spawn_blocking(pobfiles::folder).await.unwrap_or(pobfiles::PobFolder { dir: None, builds: vec![] })
+}
+
+/// Last save time of a PoB build file (seconds), or null when it is gone.
+#[tauri::command]
+fn pob_build_modified(path: String) -> Option<u64> {
+    pobfiles::modified_at(std::path::Path::new(&path))
+}
+
+/// Loads a build saved by Path of Building, like a pasted code.
+#[tauri::command]
+async fn import_pob_file(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<Value, String> {
+    let file = std::path::PathBuf::from(&path);
+    let modified = pobfiles::modified_at(&file);
+    let xml = pobfiles::read(&file).map_err(|e| format!("{e:#}"))?;
+    let mut build = load_build_xml(&app, &state, xml).await?;
+    build["source"] = json!({
+        "path": path,
+        "name": file.file_stem().map(|s| s.to_string_lossy().into_owned()),
+        "modified": modified,
+    });
+    Ok(build)
+}
+
+async fn load_build_xml(app: &AppHandle, state: &AppState, xml: String) -> Result<Value, String> {
+    let engine = state.engine(app).await?;
     let mut build = engine.call("load_build", json!({ "xml": xml })).await.map_err(|e| format!("{e:#}"))?;
     build["pobVersion"] = json!(engine.pob_version);
     state.build_imported.store(true, Ordering::SeqCst);
@@ -942,6 +974,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             import_build,
+            pob_builds,
+            pob_build_modified,
+            import_pob_file,
             list_leagues,
             default_rates,
             start_analysis,
