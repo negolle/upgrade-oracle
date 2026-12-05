@@ -107,14 +107,19 @@ function mainGains(r: OracleResult): string[] {
   const out: string[] = [];
   const sg = (v: number, dig = 0, suf = "") => `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(dig).replace(".", ",")}${suf}`;
   if (Math.abs(c.dpsPct) >= 0.1) out.push(`${sg(c.dpsPct, 1, "%")} DPS`);
+  if (Math.abs(d.MovementSpeedMod ?? 0) >= 0.005) out.push(`${sg((d.MovementSpeedMod ?? 0) * 100, 0, "%")} velocidade`);
   if (Math.abs(d.Life ?? 0) >= 1) out.push(`${sg(d.Life!)} vida`);
   if (Math.abs(d.EnergyShield ?? 0) >= 1) out.push(`${sg(d.EnergyShield!)} escudo`);
-  const res = (d.FireResist ?? 0) + (d.ColdResist ?? 0) + (d.LightningResist ?? 0);
-  if (Math.abs(res) >= 1) out.push(`${sg(res, 0, "%")} resist.`);
-  if (Math.abs(d.MovementSpeedMod ?? 0) >= 0.005) out.push(`${sg((d.MovementSpeedMod ?? 0) * 100, 0, "%")} vel.`);
+  const res = resistDiff(r);
+  if (Math.abs(res) >= 1) out.push(`${sg(res, 0, "%")} resistências`);
   if (!out.length && Math.abs(c.ehpPct) >= 0.1) out.push(`${sg(c.ehpPct, 1, "%")} vida efetiva`);
   return out;
 }
+
+const resistDiff = (r: OracleResult) => {
+  const d = r.engine.current?.diff ?? {};
+  return (d.FireResist ?? 0) + (d.ColdResist ?? 0) + (d.LightningResist ?? 0);
+};
 
 function EquipCard({ state }: { state: Reading }) {
   const r = state.result;
@@ -186,7 +191,9 @@ function Advice({ result, price, loading }: { result?: OracleResult; price: Pric
     opts.push({
       key: "equip",
       title: `Equipar${slot ? ` (${slot.toLowerCase()})` : ""}`,
-      detail: `Melhor que ${result?.engine.equipped?.name ?? "o que você usa"}: ${mainGains(result!).join(", ")}.`,
+      detail:
+        `Melhor que ${result?.engine.equipped?.name ?? "o que você usa"}: ${mainGains(result!).join(", ")}.` +
+        (resistDiff(result!) <= -10 ? " Cuidado: confira se as resistências continuam no teto." : ""),
       score: 100 + c.gain,
     });
   }
@@ -269,19 +276,18 @@ function PriceDetails({ price }: { price: PriceState }) {
           {p.listings.slice(0, 8).map((l, i) => (
             <span key={i} className="lst">
               {l.amount.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}
-              <Currency id={l.currency} title={l.currency} />
-              <i>{CURRENCY_LABELS[l.currency] ?? ""}</i>
+              <Currency id={l.currency} title={CURRENCY_LABELS[l.currency] ?? l.currency} />
             </span>
           ))}
         </div>
       )}
       {p.mods.length > 0 && (
         <p className="muted small">
-          Parecidos = mesma base com {p.relaxed ? "quase todos os" : "os mesmos"} mods, a partir de {p.relaxed ? "80" : "90"}% dos
-          valores deste: {p.mods.join(" · ")}.
+          Parecidos = {p.wide ? "qualquer base do mesmo tipo" : "mesma base"} com {p.relaxed ? "quase todos os" : "os mesmos"} mods, a partir
+          de {p.relaxed ? "80" : "90"}% dos valores deste: {p.mods.join(" · ")}.
         </p>
       )}
-      {p.notes.map((n) => <p key={n} className="muted small">{n}</p>)}
+      {p.notes.filter((n) => !(p.wide && n.startsWith("Poucos desta base"))).map((n) => <p key={n} className="muted small">{n}</p>)}
       <div className="row">
         {canSearch && (
           <button className="btn small" onClick={openSearch} disabled={opening}>
@@ -331,7 +337,9 @@ function EquipDetails({ result }: { result: OracleResult }) {
         {result.engine.slot ? ` (${(SLOT_PT[result.engine.slot] ?? result.engine.slot).toLowerCase()})` : ""}
       </h3>
       <div className="eq-grid">
-        <span className={`eq ${c.dpsPct > 0.05 ? "good" : c.dpsPct < -0.05 ? "bad" : ""}`}><Glyph.Dps /> <b>{sg(c.dpsPct, 1, "%")}</b> DPS</span>
+        {Math.abs(c.dpsPct) >= 0.05 && (
+          <span className={`eq ${c.dpsPct > 0 ? "good" : "bad"}`}><Glyph.Dps /> <b>{sg(c.dpsPct, 1, "%")}</b> DPS</span>
+        )}
         <span className={`eq ${c.ehpPct > 0.05 ? "good" : c.ehpPct < -0.05 ? "bad" : ""}`}><Glyph.Ehp /> <b>{sg(c.ehpPct, 1, "%")}</b> vida efetiva</span>
         {rows.map((r) => (
           <span key={r.key} className={`eq ${r.cls ?? ""} ${r.v > 0 ? "good" : "bad"}`}>

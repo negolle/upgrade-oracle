@@ -157,6 +157,8 @@ export interface PriceCheck {
   listings: ListingPrice[];
   mods: string[];
   relaxed: boolean;
+  wide: boolean;
+  name: string | null;
   tradeUrl: string | null;
   search: unknown;
   notes: string[];

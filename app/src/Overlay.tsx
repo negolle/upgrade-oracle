@@ -21,7 +21,7 @@ export default function Overlay() {
       <header className="overlay-bar" data-tauri-drag-region>
         <Sigil className="overlay-sigil" />
         <span className="overlay-title" data-tauri-drag-region>
-          {s.status !== "idle" && s.result ? s.result.engine.item.name.split(", ")[0] : "Oráculo de itens"}
+          {(s.status !== "idle" && (s.result?.engine.item.name.split(", ")[0] ?? (s.price.status === "done" ? s.price.price.name : null))) || "Oráculo de itens"}
         </span>
         <span className="spacer" data-tauri-drag-region />
         <kbd title="Fecha com Esc">Esc</kbd>

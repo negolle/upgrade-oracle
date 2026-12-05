@@ -63,6 +63,10 @@ pub struct PriceCheck {
     pub listings: Vec<ListingPrice>,
     pub mods: Vec<String>,
     pub relaxed: bool,
+    /// The search looked at every base of the item's kind, not only this base.
+    pub wide: bool,
+    /// Item name as copied (first name line), for titles.
+    pub name: Option<String>,
     /// Opens the comparable search on the trade site.
     pub trade_url: Option<String>,
     /// Search body to run when there is no `trade_url` yet (the button runs it on demand).
@@ -434,6 +438,7 @@ pub async fn check(
 
     // Stackables first: their name is in the trade's `static` list.
     let local = parse_item(&localized_labels(source, lang));
+    out.name = local.names.first().cloned();
     if let Some(first) = local.names.first() {
         let st = oracle.data(trade, lang, "static").await.ok();
         if let Some(id) = st.as_ref().and_then(|s| static_id(s, first)) {
@@ -532,6 +537,7 @@ pub async fn check(
             if t3 > total {
                 out = alt;
                 out.relaxed = true;
+                out.wide = true;
                 out.notes.push("Poucos desta base à venda: o preço considera outras bases do mesmo tipo.".into());
             }
         }
