@@ -1,0 +1,14 @@
+Classe do Item: Armaduras de Corpo
+Raridade: Mágico
+Vestimentas do Peregrino Sadias da Salamandra
+--------
+Armadura: 25
+Escudo de Energia: 16
+--------
+Requisitos:
+Nível: 5
+--------
+Nível do Item: 9
+--------
++17 de vida máxima
+1.4 de regeneração de vida por segundo
