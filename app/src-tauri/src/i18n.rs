@@ -84,6 +84,27 @@ pub fn tokenize(line: &str) -> (String, Vec<String>) {
         j
     };
     while i < b.len() {
+        // bare range from mod data: "(60-69)"
+        if b[i] == b'(' {
+            let mut k = i + 1;
+            if k < b.len() && b[k] == b'-' {
+                k += 1;
+            }
+            let lo_end = num_end(k);
+            if lo_end > k && lo_end < b.len() && b[lo_end] == b'-' {
+                let mut h = lo_end + 1;
+                if h < b.len() && b[h] == b'-' {
+                    h += 1;
+                }
+                let hi_end = num_end(h);
+                if hi_end > h && hi_end < b.len() && b[hi_end] == b')' {
+                    nums.push(line[i..=hi_end].to_string());
+                    tpl.push('#');
+                    i = hi_end + 1;
+                    continue;
+                }
+            }
+        }
         if b[i].is_ascii_digit() {
             let mut j = num_end(i);
             // optional "(lo-hi)" right after the number
@@ -127,6 +148,8 @@ fn key(tpl: &str) -> String {
 pub struct Translator {
     /// localised template key → English template
     stats: HashMap<String, String>,
+    /// English template key → localised template (to show mods in the player's language)
+    local: HashMap<String, String>,
     /// localised base type → English base type
     bases: Vec<(String, String)>,
 }
@@ -153,6 +176,7 @@ impl Translator {
             }
         }
         let mut stats = HashMap::new();
+        let mut local = HashMap::new();
         for g in stats_local["result"].as_array().into_iter().flatten() {
             for e in g["entries"].as_array().into_iter().flatten() {
                 let (Some(id), Some(text)) = (e["id"].as_str(), e["text"].as_str()) else { continue };
@@ -160,6 +184,7 @@ impl Translator {
                 // A stat may have several lines in the trade list ("\n"); keep each pair.
                 for (l, e) in text.split('\n').zip(en.split('\n')) {
                     stats.entry(key(l)).or_insert_with(|| e.trim_end_matches(" (Local)").to_string());
+                    local.entry(key(e)).or_insert_with(|| l.trim_end_matches(" (Local)").to_string());
                 }
             }
         }
@@ -185,7 +210,24 @@ impl Translator {
         // Longest names first, so "Luvas Barrocas Rúnicas" wins over "Luvas Barrocas".
         bases.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
         bases.dedup();
-        Self { stats, bases }
+        Self { stats, local, bases }
+    }
+
+    /// English mod line (from the game copy or PoB's data, ranges allowed) in the player's
+    /// language; the English line when there is no match.
+    pub fn localize(&self, line: &str) -> String {
+        let (tpl, nums) = tokenize(line);
+        let Some(loc) = self.local.get(&key(&tpl)) else { return line.to_string() };
+        let mut out = String::new();
+        let mut it = nums.iter();
+        for c in loc.chars() {
+            if c == '#' {
+                out.push_str(it.next().map(String::as_str).unwrap_or("0"));
+            } else {
+                out.push(c);
+            }
+        }
+        out
     }
 
     pub fn is_empty(&self) -> bool {
@@ -197,8 +239,7 @@ impl Translator {
         let en = self.stats.get(&key(&tpl))?;
         let mut out = String::new();
         let mut it = nums.iter();
-        let mut chars = en.chars().peekable();
-        while let Some(c) = chars.next() {
+        for c in en.chars() {
             if c == '#' {
                 out.push_str(it.next().map(String::as_str).unwrap_or("0"));
             } else {
@@ -393,6 +434,14 @@ mod tests {
         assert_eq!(tokenize("+53(40-59) de vida máxima"), ("+# de vida máxima".into(), vec!["53(40-59)".into()]));
         assert_eq!(tokenize("Adds 3(1-4) to 7 Fire"), ("Adds # to # Fire".into(), vec!["3(1-4)".into(), "7".into()]));
         assert_eq!(tokenize("1.5% x"), ("#% x".into(), vec!["1.5".into()]));
+    }
+
+    #[test]
+    fn localizes_english_lines_and_ranges() {
+        let t = translator();
+        assert_eq!(t.localize("+(40-59) to maximum Life"), "+(40-59) de vida máxima");
+        assert_eq!(t.localize("+53(40-59) to maximum Life"), "+53(40-59) de vida máxima");
+        assert_eq!(t.localize("Unknown 5 thing"), "Unknown 5 thing");
     }
 
     #[test]

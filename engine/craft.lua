@@ -445,9 +445,25 @@ function M.analyze(p)
 		return table.concat(out, "\n")
 	end
 
+	-- PoB replaces non-ASCII letters in names; keep the name as the game wrote it.
+	local name = item.name
+	do
+		local lines, n = {}, {}
+		for l in (text .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = l end
+		for i, l in ipairs(lines) do
+			if l:match("^Rarity:") then
+				for j = i + 1, #lines do
+					if lines[j] == "--------" or lines[j] == "" then break end
+					n[#n + 1] = lines[j]
+				end
+				break
+			end
+		end
+		if #n > 0 then name = table.concat(n, ", ") end
+	end
 	local result = {
 		item = {
-			name = item.name, base = item.baseName, type = item.type, rarity = item.rarity,
+			name = name, base = item.baseName, type = item.type, rarity = item.rarity,
 			itemLevel = ilvl, levelReq = item.requirements and item.requirements.level or 0,
 			baseLevelReq = item.base.req and item.base.req.level or 0,
 			corrupted = item.corrupted or false, mirrored = item.mirrored or false,

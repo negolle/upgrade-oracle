@@ -260,6 +260,8 @@ const ORB_TINT: Record<string, [string, string]> = {
   vaal: ["#ff9c8a", "#8c1c13"],
   annul: ["#e6e6f0", "#5a5a70"],
   mirror: ["#e6fbff", "#4d9ab3"],
+  essence: ["#f0c8ff", "#6a2a8c"],
+  omen: ["#b8fff0", "#1f6b62"],
 };
 
 export function CurrencyOrb({ currency, className }: { currency: string; className?: string }) {

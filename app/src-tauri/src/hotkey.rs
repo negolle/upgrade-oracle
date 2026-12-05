@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 use std::time::Duration;
 
 /// Title of the game window. Only send the copy shortcut there.
-const GAME_TITLES: &[&str] = &["Path of Exile 2", "Path of Exile"];
+const GAME_TITLE: &str = "Path of Exile";
 
 /// True when the focused window is the game (always true on systems where we can't tell).
 pub fn game_focused() -> bool {
@@ -27,12 +27,12 @@ pub fn game_focused() -> bool {
                 return false;
             }
             let title = String::from_utf16_lossy(&buf[..n as usize]);
-            return GAME_TITLES.iter().any(|t| title.trim() == *t);
+            return title.contains(GAME_TITLE);
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = GAME_TITLES;
+        let _ = GAME_TITLE;
         true
     }
 }

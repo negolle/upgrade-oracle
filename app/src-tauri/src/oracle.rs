@@ -118,6 +118,7 @@ impl Oracle {
         let lang = i18n::detect(source).ok_or_else(|| {
             anyhow!("isso não parece um item do jogo. Copie com o mouse sobre o item (Ctrl+Alt+C) e tente de novo")
         })?;
+        let mut translator = None;
         let (text, missing) = match lang {
             Lang::En => (source.to_string(), Vec::new()),
             _ => {
@@ -126,6 +127,7 @@ impl Oracle {
                 if !out.base_found {
                     bail!("não reconheci a base deste item na tradução");
                 }
+                translator = Some(t);
                 (out.text, out.missing)
             }
         };
@@ -142,7 +144,39 @@ impl Oracle {
         let data: EngineItem = serde_json::from_value(raw.clone()).context("resposta inesperada do engine")?;
         let mut rates = craft::default_craft_rates();
         rates.extend(opts.rates.iter().map(|(k, v)| (k.clone(), *v)));
-        let report = craft::analyze(&data, &craft::Options { rates, ..Default::default() });
+        let mut report = craft::analyze(&data, &craft::Options { rates, ..Default::default() });
+        let mut raw = raw;
+        if let Some(t) = &translator {
+            localize(t, &mut raw, &mut report);
+        }
         Ok(OracleResult { lang: lang.code().into(), source: source.into(), text, missing, engine: raw, report })
+    }
+}
+
+/// Shows mod texts in the player's language (the analysis itself runs on English text).
+fn localize(t: &Translator, engine: &mut Value, report: &mut CraftReport) {
+    let join = |text: &str| text.split(" / ").map(|l| t.localize(l)).collect::<Vec<_>>().join(" / ");
+    for key in ["affixes", "pool"] {
+        if let Some(list) = engine[key].as_array_mut() {
+            for m in list {
+                if let Some(lines) = m["lines"].as_array_mut() {
+                    for l in lines {
+                        if let Some(s) = l.as_str() {
+                            *l = Value::String(t.localize(s));
+                        }
+                    }
+                }
+                if let Some(s) = m["text"].as_str() {
+                    m["text"] = Value::String(join(s));
+                }
+            }
+        }
+    }
+    for target in &mut report.targets {
+        let local = join(&target.text);
+        for tip in &mut report.tips {
+            tip.title = tip.title.replace(&target.text, &local);
+        }
+        target.text = local;
     }
 }

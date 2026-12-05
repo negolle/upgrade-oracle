@@ -863,7 +863,14 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
                     if let Some(side) = best_open_side.filter(|_| open_p > 0 && open_s > 0) {
                         plans.push((
                             "exalt-side".into(),
-                            format!("Exaltado mirando {}", side.pt()),
+                            format!(
+                                "{} + Exaltado (só {})",
+                                match side {
+                                    Side::Prefix => "Presságio da Exaltação Sinistra",
+                                    Side::Suffix => "Presságio da Exaltação Destra",
+                                },
+                                side.pt()
+                            ),
                             vec![Step::Exalt { tier: Tier::Normal, side: Some(side), greater_omen: false }],
                         ));
                     }
@@ -991,7 +998,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
     let promising = !blocked
         && (current_score >= excellent
             || data.build_loaded && current_score > 0.0
-            || strategies.iter().any(|s| s.p_excellent >= 0.15));
+            || strategies.iter().any(|s| s.p_excellent >= 0.15 || s.p_upgrade.unwrap_or(0.0) >= 0.25));
     let (verdict, verdict_kind) = verdict(data, &state, grade, current_score, excellent, blocked, &strategies);
     let tips = tips(data, &state, &strategies, &targets, char_level, promising, current_score, excellent);
 
@@ -1118,6 +1125,16 @@ fn verdict(
     if !state.full() && best >= 0.15 {
         return (format!("Promissor: com as vagas abertas tem {} de chance de ficar excelente.", pct(best)), "good".into());
     }
+    if let Some(s) = strategies
+        .iter()
+        .filter(|s| s.p_upgrade.unwrap_or(0.0) >= 0.25)
+        .max_by(|a, b| a.p_upgrade.partial_cmp(&b.p_upgrade).unwrap())
+    {
+        return (
+            format!("Pode virar upgrade: {} de chance com {}.", pct(s.p_upgrade.unwrap_or(0.0)), s.title),
+            "good".into(),
+        );
+    }
     if grade < 25.0 {
         return ("Pouco útil para a sua build.".into(), "bad".into());
     }
@@ -1151,9 +1168,10 @@ fn tips(
             kind: "best".into(),
             title: format!("Melhor custo-benefício: {}", s.title),
             detail: format!(
-                "{}. {} de chance de melhorar e {} de ficar excelente, por cerca de {:.1} ex.",
+                "{}. {} de chance de melhorar{} e {} de ficar excelente, por cerca de {:.1} ex.",
                 s.steps.join(" → "),
                 pct(s.p_improve),
+                s.p_upgrade.map(|p| format!(", {} de superar o que você usa", pct(p))).unwrap_or_default(),
                 pct(s.p_excellent),
                 s.cost_ex
             ),
@@ -1251,7 +1269,7 @@ fn tips(
         tips.push(Tip {
             kind: "skip".into(),
             title: "Não vale investir moedas aqui".into(),
-            detail: "Nenhum caminho chega a 15% de chance de um item excelente para a sua build.".into(),
+            detail: "Nenhum caminho chega a 15% de chance de um item excelente, nem a 25% de superar o que você usa.".into(),
         });
     }
     tips
@@ -1344,9 +1362,14 @@ mod tests {
             ("gloves", include_str!("../../../fixtures/items/gloves-en-translated.txt")),
         ] {
             let raw = engine.call("craft_analyze", json!({ "text": text })).await.unwrap();
-            let data: EngineItem = serde_json::from_value(raw).unwrap();
+            let data: EngineItem = serde_json::from_value(raw.clone()).unwrap();
             assert!(data.affixes.iter().all(|a| a.mod_id.is_some()), "{name}: unresolved mod");
             let r = analyze(&data, &Options::default());
+            // UO_DUMP_DIR=dir writes what the UI receives, for previews.
+            if let Some(dir) = std::env::var_os("UO_DUMP_DIR") {
+                let out = json!({ "lang": "en", "source": text, "text": text, "missing": [], "engine": raw, "report": r });
+                std::fs::write(std::path::Path::new(&dir).join(format!("{name}.json")), out.to_string()).unwrap();
+            }
             eprintln!("== {name}: grade {:.0} verdict {} ({})", r.grade, r.verdict, r.verdict_kind);
             for s in &r.strategies {
                 eprintln!(
