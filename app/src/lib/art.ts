@@ -104,3 +104,8 @@ export function currencyArt(id: string): string | null {
   const p = CURRENCY_ART[id];
   return p ? `${ROOT}Art/2DItems/${p}.png` : null;
 }
+
+/** URL of an art path under RePoE's `Art/2DItems/` ("Currency/Essence/ManaEssence"). */
+export function artUrl(path: string | null | undefined): string | null {
+  return path ? `${ROOT}Art/2DItems/${path}.png` : null;
+}

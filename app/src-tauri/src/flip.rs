@@ -65,6 +65,44 @@ impl Reference {
     }
 }
 
+/// Reference prices from the poe.ninja snapshot. Exchange lines with no traded volume are
+/// guesses from very few trades, so they are left out of the bulk prices.
+pub fn reference_from_prices(p: &crate::prices::PriceSnapshot) -> Reference {
+    let mut bulk = HashMap::new();
+    let mut volume = HashMap::new();
+    for c in &p.currency {
+        if c.exalted > 0.0 && c.volume > 0.0 {
+            bulk.insert(c.id.clone(), c.exalted);
+            volume.insert(c.id.clone(), c.volume);
+        }
+    }
+    let uniques = p
+        .uniques
+        .iter()
+        .filter(|u| u.exalted > 0.0 && u.variant.is_none())
+        .map(|u| UniqueRef { name: u.name.clone(), base_type: u.base_type.clone(), exalted: u.exalted, listings: u.listings })
+        .collect();
+    Reference { source: "poe.ninja".into(), rates: p.rates(), bulk, volume, uniques }
+}
+
+/// Without poe.ninja (first hours of a league, or offline): the official Currency Exchange
+/// digest for divine and chaos, else the app's rough table. No bulk or unique prices, so
+/// only seller/buyer crossings and estimates from the listings themselves are found.
+pub async fn fallback_reference(trade: &TradeClient, league: &str) -> Reference {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let hour = now / 3600 * 3600;
+    // The digest for an hour is published after it ends; try the last two.
+    for back in [1, 2] {
+        if let Ok(d) = trade.cx_digest(hour - back * 3600).await {
+            let rates = rates_from_digest(&d, league);
+            if rates.contains_key("divine") {
+                return Reference { source: "Casa de Câmbio (GGG)".into(), rates, ..Default::default() };
+            }
+        }
+    }
+    Reference { source: "tabela aproximada".into(), rates: crate::analysis::default_rates(), ..Default::default() }
+}
+
 /// Metadata ids the Currency Exchange digest uses for the currencies listings are priced in.
 const CX_IDS: [(&str, &str); 3] = [
     ("exalted", "Metadata/Items/Currency/CurrencyAddModToRare"),
