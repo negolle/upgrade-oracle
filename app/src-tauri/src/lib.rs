@@ -177,6 +177,8 @@ pub fn run() {
     let trade = Arc::new(TradeClient::new(&contact()).expect("cliente HTTP"));
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(AppState {
             engine: Mutex::new(None),
             trade,

@@ -55,3 +55,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .price { text-align: right; font-weight: 600; }
 .warn { grid-column: 2 / -1; color: #e0a458; font-size: 12px; }
 footer { text-align: center; }
+.update-banner {
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 8px;
+  background: #2a2416; border: 1px solid #d9b36c; color: #e8d18e;
+}
+.update-banner span:first-child { flex: 1; }

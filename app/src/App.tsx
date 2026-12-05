@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { AnalysisOptions, BuildSummary, Progress, Upgrade } from "./lib/types";
 import { SEARCHABLE, SLOT_LABELS, describeGains, formatPrice } from "./lib/format";
+import { UpdateBanner } from "./UpdateBanner";
 import "./App.css";
 
 type SlotStatus = { message: string; state: "idle" | "running" | "done" | "error" };
@@ -137,6 +138,7 @@ function App() {
 
   return (
     <main className="app">
+      <UpdateBanner />
       <header>
         <h1>Upgrade Oracle</h1>
         <span className="muted">Path of Exile 2</span>

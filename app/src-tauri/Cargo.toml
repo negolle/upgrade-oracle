@@ -1,6 +1,6 @@
 [package]
 name = "upgrade-oracle"
-version = "0.1.0"
+version = "0.1.1"
 description = "Sugere upgrades de itens do trade do PoE2 a partir de uma build do Path of Building"
 authors = ["negolle"]
 edition = "2024"
@@ -29,6 +29,8 @@ flate2 = "1"
 anyhow = "1"
 urlencoding = "2"
 url = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
