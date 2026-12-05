@@ -1,0 +1,409 @@
+//! Client for the PoE2 trade site (trade2). These endpoints are what the official trade
+//! page uses; GGG does not document them for third parties, so this module stays small,
+//! respects the rate-limit headers to the letter and never retries in a loop.
+
+use anyhow::{Result, anyhow, bail};
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+
+pub const HOST: &str = "https://www.pathofexile.com";
+
+/// Link that opens a search on the trade site.
+pub fn search_url(league: &str, query_id: &str) -> String {
+    format!("{HOST}/trade2/search/poe2/{}/{}", urlencoding::encode(league), query_id)
+}
+
+// ---------------------------------------------------------------------------
+// Rate limiting
+// ---------------------------------------------------------------------------
+
+/// One `max:period:penalty` rule from `X-Rate-Limit-<Rule>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rule {
+    pub max: u32,
+    pub period: Duration,
+}
+
+/// Tracks one policy (search, fetch...) locally and syncs with what the server reports.
+#[derive(Debug, Default)]
+pub struct Limiter {
+    rules: Vec<Rule>,
+    history: VecDeque<Instant>,
+    blocked_until: Option<Instant>,
+}
+
+/// Parses "5:10:60,15:60:300" into rules. Penalties are applied only when the server says so.
+pub fn parse_rules(header: &str) -> Vec<Rule> {
+    header
+        .split(',')
+        .filter_map(|part| {
+            let mut it = part.trim().split(':');
+            let max = it.next()?.parse().ok()?;
+            let period = it.next()?.parse().ok()?;
+            Some(Rule { max, period: Duration::from_secs(period) })
+        })
+        .collect()
+}
+
+/// Parses "1:10:0,3:60:0" into (current hits, period, penalty seconds left).
+pub fn parse_state(header: &str) -> Vec<(u32, Duration, u64)> {
+    header
+        .split(',')
+        .filter_map(|part| {
+            let mut it = part.trim().split(':');
+            Some((
+                it.next()?.parse().ok()?,
+                Duration::from_secs(it.next()?.parse().ok()?),
+                it.next()?.parse().ok()?,
+            ))
+        })
+        .collect()
+}
+
+impl Limiter {
+    /// Conservative limits used until the server tells us the real ones.
+    pub fn with_rules(rules: Vec<Rule>) -> Self {
+        Self { rules, ..Default::default() }
+    }
+
+    /// How long to wait before the next request may be sent. Keeps one request of headroom
+    /// in every window, because other tools (or the browser) may share the same IP.
+    pub fn wait_time(&mut self, now: Instant) -> Duration {
+        let longest = self.rules.iter().map(|r| r.period).max().unwrap_or_default();
+        while self.history.front().is_some_and(|t| now.duration_since(*t) > longest) {
+            self.history.pop_front();
+        }
+        let mut wait = self.blocked_until.map(|t| t.saturating_duration_since(now)).unwrap_or_default();
+        for rule in &self.rules {
+            let allowed = rule.max.saturating_sub(1).max(1) as usize;
+            let in_window: Vec<&Instant> =
+                self.history.iter().filter(|t| now.duration_since(**t) < rule.period).collect();
+            if in_window.len() >= allowed {
+                // Wait until enough old requests leave this window.
+                let oldest_to_expire = in_window[in_window.len() - allowed];
+                let w = (*oldest_to_expire + rule.period).saturating_duration_since(now);
+                wait = wait.max(w + Duration::from_millis(250));
+            }
+        }
+        wait
+    }
+
+    pub fn record(&mut self, now: Instant) {
+        self.history.push_back(now);
+    }
+
+    /// Sync with `X-Rate-Limit-Ip` / `-State` (or Account) headers after a response.
+    pub fn update_from_headers(&mut self, rules: &str, state: &str, now: Instant) {
+        let parsed = parse_rules(rules);
+        if !parsed.is_empty() {
+            self.rules = parsed;
+        }
+        for (hits, period, penalty) in parse_state(state) {
+            if penalty > 0 {
+                let until = now + Duration::from_secs(penalty);
+                self.blocked_until = Some(self.blocked_until.map_or(until, |b| b.max(until)));
+            }
+            // If the server counted more requests than we did (other apps, the browser),
+            // pad our history so the local view is never more optimistic than the server's.
+            let local = self.history.iter().filter(|t| now.duration_since(**t) < period).count() as u32;
+            for _ in local..hits {
+                self.history.push_back(now);
+            }
+        }
+        self.history.make_contiguous().sort();
+    }
+
+    pub fn block_for(&mut self, secs: u64, now: Instant) {
+        let until = now + Duration::from_secs(secs);
+        self.blocked_until = Some(self.blocked_until.map_or(until, |b| b.max(until)));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Query shaping
+// ---------------------------------------------------------------------------
+
+/// The weighted-sum search PoB generates is refused without login ("Query is too complex").
+/// This turns it into a `count` search over the most valuable mods, which anonymous
+/// users can run; PoB then re-ranks the results locally.
+pub fn weighted_to_count(pob_query: &Value, max_mods: usize, min_count: u32) -> Value {
+    let mut query = pob_query.clone();
+    let stats = query["stats"].as_array().cloned().unwrap_or_default();
+    let mut ids: Vec<(String, f64)> = Vec::new();
+    for group in &stats {
+        if group["type"] == "weight" {
+            for f in group["filters"].as_array().into_iter().flatten() {
+                if let Some(id) = f["id"].as_str() {
+                    ids.push((id.to_string(), f["value"]["weight"].as_f64().unwrap_or(0.0)));
+                }
+            }
+        }
+    }
+    // PoB already orders by impact on the build; keep that order and drop duplicates.
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|(id, _)| seen.insert(id.clone()));
+    ids.truncate(max_mods);
+    let min = min_count.min(ids.len() as u32).max(1);
+    let mut new_stats: Vec<Value> = vec![json!({
+        "type": "count",
+        "value": { "min": min },
+        "filters": ids.iter().map(|(id, _)| json!({ "id": id })).collect::<Vec<_>>(),
+    })];
+    // Keep user "and"/"not" groups that actually have filters.
+    for group in stats {
+        if group["type"] != "weight" && group["filters"].as_array().is_some_and(|f| !f.is_empty()) {
+            new_stats.push(group);
+        }
+    }
+    query["stats"] = Value::Array(new_stats);
+    query
+}
+
+// ---------------------------------------------------------------------------
+// HTTP client
+// ---------------------------------------------------------------------------
+
+/// Errors that should stop the whole analysis instead of moving on to the next slot:
+/// no connection, or the trade site's rate limit. Retrying other slots would only make
+/// the penalty worse.
+#[derive(Debug)]
+pub struct StopAll(pub String);
+
+impl std::fmt::Display for StopAll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StopAll {}
+
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct SearchResult {
+    pub id: String,
+    pub total: u64,
+    pub ids: Vec<String>,
+}
+
+pub struct TradeClient {
+    http: reqwest::Client,
+    limiters: Mutex<HashMap<&'static str, Limiter>>,
+    /// Development only: a saved `/api/trade2/fetch` response to answer every fetch with,
+    /// so the app can be exercised without touching the trade site (`UO_OFFLINE_FETCH=path`).
+    offline_fetch: Option<String>,
+}
+
+impl TradeClient {
+    /// `contact` goes into the User-Agent, as GGG asks of every tool.
+    pub fn new(contact: &str) -> Result<Self> {
+        let ua = format!("UpgradeOracle/{} (contact: {})", env!("CARGO_PKG_VERSION"), contact);
+        let http = reqwest::Client::builder().user_agent(ua).timeout(Duration::from_secs(30)).build()?;
+        let mut limiters = HashMap::new();
+        // Values seen without login in Dec 2026; replaced by the server's headers on first use.
+        limiters.insert("search", Limiter::with_rules(parse_rules("5:10:60,15:60:300,30:300:1800")));
+        limiters.insert("fetch", Limiter::with_rules(parse_rules("12:4:10,16:12:300,50:300:300")));
+        limiters.insert("data", Limiter::with_rules(parse_rules("5:10:60")));
+        let offline_fetch = std::env::var_os("UO_OFFLINE_FETCH").and_then(|p| std::fs::read_to_string(p).ok());
+        Ok(Self { http, limiters: Mutex::new(limiters), offline_fetch })
+    }
+
+    /// Waits for the limiter, reporting any wait longer than a second through `on_wait`.
+    async fn acquire(&self, policy: &'static str, on_wait: &(dyn Fn(Duration) + Send + Sync)) {
+        loop {
+            let wait = {
+                let mut limiters = self.limiters.lock().await;
+                let lim = limiters.get_mut(policy).unwrap();
+                let now = Instant::now();
+                let w = lim.wait_time(now);
+                if w.is_zero() {
+                    lim.record(now);
+                }
+                w
+            };
+            if wait.is_zero() {
+                return;
+            }
+            if wait > Duration::from_secs(1) {
+                on_wait(wait);
+            }
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    async fn sync(&self, policy: &'static str, resp: &reqwest::Response) {
+        let h = resp.headers();
+        let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let now = Instant::now();
+        let mut limiters = self.limiters.lock().await;
+        let lim = limiters.get_mut(policy).unwrap();
+        for rule in get("x-rate-limit-rules").split(',').map(str::trim).filter(|r| !r.is_empty()) {
+            let key = format!("x-rate-limit-{}", rule.to_ascii_lowercase());
+            lim.update_from_headers(&get(&key), &get(&format!("{key}-state")), now);
+        }
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let secs = get("retry-after").parse().unwrap_or(60);
+            lim.block_for(secs, now);
+        }
+    }
+
+    async fn send(
+        &self,
+        policy: &'static str,
+        req: reqwest::RequestBuilder,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+    ) -> Result<String> {
+        self.acquire(policy, on_wait).await;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| StopAll(format!("sem conexão com o site de trade ({e})")))?;
+        self.sync(policy, &resp).await;
+        let status = resp.status();
+        let body = resp.text().await?;
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(StopAll("limite do trade atingido; tente de novo em alguns minutos".into()).into());
+        }
+        if !status.is_success() {
+            let msg = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v["error"]["message"].as_str().map(String::from))
+                .unwrap_or_else(|| format!("HTTP {status}"));
+            bail!("o trade recusou a busca: {msg}");
+        }
+        Ok(body)
+    }
+
+    pub async fn leagues(&self) -> Result<Vec<String>> {
+        let body = self
+            .send("data", self.http.get(format!("{HOST}/api/trade2/data/leagues")), &|_| {})
+            .await?;
+        let v: Value = serde_json::from_str(&body)?;
+        Ok(v["result"]
+            .as_array()
+            .ok_or_else(|| anyhow!("resposta inesperada do trade"))?
+            .iter()
+            .filter(|l| l["realm"] == "poe2")
+            .filter_map(|l| l["id"].as_str().map(String::from))
+            .collect())
+    }
+
+    /// `body` is the full search body: `{ "query": ..., "sort": ... }`.
+    pub async fn search(
+        &self,
+        league: &str,
+        body: &Value,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+    ) -> Result<SearchResult> {
+        if let Some(raw) = &self.offline_fetch {
+            let v: Value = serde_json::from_str(raw)?;
+            let ids: Vec<String> = v["result"].as_array().into_iter().flatten()
+                .filter_map(|e| e["id"].as_str().map(String::from)).collect();
+            return Ok(SearchResult { id: "offline".into(), total: ids.len() as u64, ids });
+        }
+        let url = format!("{HOST}/api/trade2/search/poe2/{}", urlencoding::encode(league));
+        let text = self.send("search", self.http.post(url).json(body), on_wait).await?;
+        let v: Value = serde_json::from_str(&text)?;
+        Ok(SearchResult {
+            id: v["id"].as_str().unwrap_or_default().to_string(),
+            total: v["total"].as_u64().unwrap_or(0),
+            ids: v["result"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect(),
+        })
+    }
+
+    /// Fetches up to 10 listings; returns the raw JSON text for PoB's converter.
+    pub async fn fetch(
+        &self,
+        ids: &[String],
+        query_id: &str,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+    ) -> Result<String> {
+        if ids.is_empty() || ids.len() > 10 {
+            bail!("fetch aceita de 1 a 10 itens");
+        }
+        if let Some(raw) = &self.offline_fetch {
+            return Ok(raw.clone());
+        }
+        let url = format!("{HOST}/api/trade2/fetch/{}?query={}", ids.join(","), query_id);
+        self.send("fetch", self.http.get(url), on_wait).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_headers() {
+        let rules = parse_rules("5:10:60,15:60:300");
+        assert_eq!(rules, vec![
+            Rule { max: 5, period: Duration::from_secs(10) },
+            Rule { max: 15, period: Duration::from_secs(60) }
+        ]);
+        assert_eq!(parse_state("1:10:0,3:60:45")[1], (3, Duration::from_secs(60), 45));
+    }
+
+    #[test]
+    fn waits_when_window_is_full() {
+        let mut lim = Limiter::with_rules(parse_rules("5:10:60"));
+        let t0 = Instant::now();
+        // 4 requests allowed (one of headroom).
+        for i in 0..4 {
+            let now = t0 + Duration::from_millis(i * 100);
+            assert!(lim.wait_time(now).is_zero(), "request {i} should go");
+            lim.record(now);
+        }
+        let now = t0 + Duration::from_millis(500);
+        let w = lim.wait_time(now);
+        assert!(w > Duration::from_secs(9) && w < Duration::from_secs(11), "{w:?}");
+        // After the window passes, requests flow again.
+        assert!(lim.wait_time(t0 + Duration::from_secs(11)).is_zero());
+    }
+
+    #[test]
+    fn respects_server_penalty_and_counts() {
+        let mut lim = Limiter::with_rules(parse_rules("5:10:60"));
+        let now = Instant::now();
+        lim.update_from_headers("5:10:60,15:60:300", "1:10:0,1:60:120", now);
+        assert!(lim.wait_time(now) >= Duration::from_secs(119));
+
+        let mut lim = Limiter::with_rules(parse_rules("5:10:60"));
+        // Server saw 4 searches we did not make: next one must wait.
+        lim.update_from_headers("5:10:60", "4:10:0", now);
+        assert!(!lim.wait_time(now).is_zero());
+    }
+
+    #[test]
+    fn converts_weighted_query() {
+        let pob = json!({
+            "status": { "option": "securable" },
+            "filters": { "type_filters": { "filters": { "category": { "option": "armour.boots" } } } },
+            "stats": [
+                { "type": "weight", "value": { "min": 49.9 }, "filters": [
+                    { "id": "explicit.a", "value": { "weight": 3.0 } },
+                    { "id": "explicit.b", "value": { "weight": 2.0 } },
+                    { "id": "explicit.a", "value": { "weight": 1.0 } },
+                    { "id": "explicit.c", "value": { "weight": 1.0 } }
+                ]},
+                { "type": "and", "filters": [] },
+                { "type": "not", "filters": [ { "id": "explicit.z" } ] }
+            ]
+        });
+        let q = weighted_to_count(&pob, 2, 3);
+        let stats = q["stats"].as_array().unwrap();
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0]["type"], "count");
+        assert_eq!(stats[0]["value"]["min"], 2);
+        assert_eq!(stats[0]["filters"], json!([{ "id": "explicit.a" }, { "id": "explicit.b" }]));
+        assert_eq!(stats[1]["type"], "not");
+        assert_eq!(q["filters"]["type_filters"]["filters"]["category"]["option"], "armour.boots");
+    }
+}

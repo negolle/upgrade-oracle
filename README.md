@@ -4,7 +4,38 @@ App desktop para Path of Exile 2: você cola o código da build do Path of Build
 
 > This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 
-## Estado: Fase 0 (prova de conceito)
+## Estado: Fase 1 (app desktop)
+
+O app em `app/` (Tauri 2 + React) já faz o fluxo inteiro: colar o código, ver a build, escolher slots e liga, buscar no trade e ver a lista ordenada por custo-benefício. Clicar num item abre a busca no site do trade.
+
+```sh
+cd app
+npm install
+UO_LUAJIT=/caminho/do/luajit npm run tauri dev
+```
+
+Variáveis do app:
+
+| Variável | Para quê |
+|---|---|
+| `UO_LUAJIT` | executável do LuaJIT (padrão: `luajit` no PATH) |
+| `UO_POB_DIR` | outra cópia do PoB-PoE2 (padrão: `vendor/PathOfBuilding-PoE2`) |
+| `UO_CONTACT` | contato no User-Agent, como a GGG pede (padrão: o link do repositório) |
+| `UO_OFFLINE_FETCH` | só para desenvolvimento: responde toda busca com um JSON salvo do trade, ex. `fixtures/trade2-fetch-boots.json` |
+
+Testes: `cd app/src-tauri && cargo test` (os testes que precisam do LuaJIT rodam com `cargo test -- --include-ignored`).
+
+Como funciona cada slot:
+
+1. O PoB calcula quais mods ajudam a build e monta a busca ponderada (`trade_query`).
+2. Sem login a busca ponderada é recusada, então ela vira uma busca `count`: pelo menos 3 dos 8 mods de maior impacto, ordenada pelo menor preço (`trade::weighted_to_count`).
+3. Os 20 primeiros anúncios são baixados (2 fetches), convertidos em itens do PoB e simulados no slot.
+4. Pontuação = (% DPS × peso DPS + % EHP × peso defesa) ÷ preço em exalt. Avisos quando uma resistência sai do teto ou falta atributo para os requisitos.
+5. A fila respeita os cabeçalhos `X-Rate-Limit-*`, deixa uma requisição de folga em cada janela e para tudo em caso de 429 ou falta de conexão.
+
+Pendências conhecidas: a cotação das moedas é uma tabela fixa e aproximada (`analysis::default_rates`), ainda não há login, e o app empacotado ainda não traz o LuaJIT junto.
+
+## Fase 0 (prova de conceito)
 
 | Peça | Estado |
 |---|---|

@@ -1,0 +1,178 @@
+//! Runs Path of Building headless (engine/bridge.lua under LuaJIT) as a child process
+//! and talks to it with one JSON request per line.
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{Mutex, oneshot};
+
+/// Where to find LuaJIT, the PoB checkout and the bridge script.
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    pub luajit: PathBuf,
+    /// PoB's `src` directory (the bridge must run from there).
+    pub pob_src: PathBuf,
+    pub bridge: PathBuf,
+}
+
+impl EngineConfig {
+    /// Development defaults: the repository layout, overridable with
+    /// `UO_LUAJIT`, `UO_POB_DIR` and `UO_BRIDGE`.
+    pub fn discover() -> Result<Self> {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pob_dir = std::env::var_os("UO_POB_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo.join("vendor/PathOfBuilding-PoE2"));
+        let bridge = std::env::var_os("UO_BRIDGE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| repo.join("engine/bridge.lua"));
+        let luajit = std::env::var_os("UO_LUAJIT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "luajit.exe" } else { "luajit" }));
+        let pob_src = pob_dir.join("src");
+        if !pob_src.join("HeadlessWrapper.lua").exists() {
+            bail!(
+                "Path of Building não encontrado em {}. Rode `git submodule update --init` ou defina UO_POB_DIR.",
+                pob_dir.display()
+            );
+        }
+        Ok(Self {
+            luajit,
+            pob_src: pob_src.canonicalize()?,
+            bridge: bridge.canonicalize().context("engine/bridge.lua não encontrado")?,
+        })
+    }
+}
+
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
+
+/// A running engine. Calls are serialised by the bridge itself (one at a time, in order).
+pub struct Engine {
+    stdin: Mutex<ChildStdin>,
+    pending: Pending,
+    next_id: AtomicU64,
+    _child: Child,
+    pub pob_version: String,
+}
+
+impl Engine {
+    pub async fn start(cfg: &EngineConfig) -> Result<Self> {
+        let runtime_lua = cfg.pob_src.join("../runtime/lua");
+        let lua_path = format!(
+            "{0}/?.lua;{0}/?/init.lua;{1}",
+            runtime_lua.display(),
+            std::env::var("LUA_PATH").unwrap_or_else(|_| ";".into())
+        );
+        let mut child = Command::new(&cfg.luajit)
+            .arg(&cfg.bridge)
+            .current_dir(&cfg.pob_src)
+            .env("LUA_PATH", lua_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("não foi possível iniciar o LuaJIT ({})", cfg.luajit.display()))?;
+
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+        let stderr = child.stderr.take().unwrap();
+
+        // PoB logs go to stderr; keep the tail for error messages.
+        let log_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+        {
+            let log_tail = log_tail.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let mut tail = log_tail.lock().await;
+                    tail.push(line);
+                    if tail.len() > 50 {
+                        tail.remove(0);
+                    }
+                }
+            });
+        }
+
+        // The first line is the ready banner.
+        let first = stdout.next_line().await?;
+        let banner: Value = match first {
+            Some(line) => serde_json::from_str(&line)?,
+            None => {
+                let tail = log_tail.lock().await.join("\n");
+                bail!("o Path of Building fechou ao iniciar:\n{tail}");
+            }
+        };
+        let pob_version = banner["result"]["pobVersion"].as_str().unwrap_or("?").to_string();
+
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        {
+            let pending = pending.clone();
+            tokio::spawn(async move {
+                while let Ok(Some(line)) = stdout.next_line().await {
+                    let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                    let Some(id) = msg["id"].as_u64() else { continue };
+                    if let Some(tx) = pending.lock().await.remove(&id) {
+                        let res = match msg.get("error") {
+                            Some(err) if !err.is_null() => {
+                                Err(anyhow!(err.as_str().unwrap_or("erro no engine").to_string()))
+                            }
+                            _ => Ok(msg["result"].clone()),
+                        };
+                        let _ = tx.send(res);
+                    }
+                }
+                // Process ended: fail everything still waiting.
+                for (_, tx) in pending.lock().await.drain() {
+                    let _ = tx.send(Err(anyhow!("o Path of Building parou de responder")));
+                }
+            });
+        }
+
+        Ok(Self { stdin: Mutex::new(stdin), pending, next_id: AtomicU64::new(1), _child: child, pob_version })
+    }
+
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(id, tx);
+        let mut line = serde_json::to_string(&json!({ "id": id, "method": method, "params": params }))?;
+        line.push('\n');
+        {
+            let mut stdin = self.stdin.lock().await;
+            stdin.write_all(line.as_bytes()).await?;
+            stdin.flush().await?;
+        }
+        rx.await.map_err(|_| anyhow!("o Path of Building parou de responder"))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs LuaJIT (2026+) and lua-utf8 installed; run with `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn loads_fixture_and_compares() {
+        let cfg = EngineConfig::discover().unwrap();
+        let engine = Engine::start(&cfg).await.unwrap();
+        let xml = crate::buildcode::decode(include_str!("../../../fixtures/ranger-lightning-arrow.txt")).unwrap();
+        let build = engine.call("load_build", json!({ "xml": xml })).await.unwrap();
+        assert_eq!(build["mainSkill"], "Lightning Arrow");
+        let cmp = engine
+            .call(
+                "compare",
+                json!({ "slot": "Boots", "items": ["Rarity: RARE\nX\nRough Greaves\nImplicits: 0\n+100 to maximum Life"] }),
+            )
+            .await
+            .unwrap();
+        assert!(cmp["results"][0]["diff"]["Life"].as_f64().unwrap() > 0.0);
+    }
+}

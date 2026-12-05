@@ -1,0 +1,305 @@
+//! The upgrade search: for each slot, ask PoB for the trade query, search the trade site,
+//! convert the listings back into PoB items, simulate each swap and score it.
+
+use crate::engine::Engine;
+use crate::trade::{self, TradeClient};
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisOptions {
+    pub league: String,
+    pub slots: Vec<String>,
+    /// Weight of 1% DPS in the score.
+    pub dps_weight: f64,
+    /// Weight of 1% effective hit pool in the score.
+    pub ehp_weight: f64,
+    /// Listings fetched per slot (multiples of 10 cost one fetch each).
+    pub listings_per_slot: usize,
+    /// Value of each currency in exalted orbs.
+    pub rates: HashMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Upgrade {
+    pub slot: String,
+    pub name: String,
+    pub item_text: String,
+    pub price_amount: f64,
+    pub price_currency: String,
+    /// Price in exalted orbs, when the currency is known.
+    pub price_ex: Option<f64>,
+    pub dps_pct: f64,
+    pub ehp_pct: f64,
+    pub life: f64,
+    pub energy_shield: f64,
+    pub fire_res: f64,
+    pub cold_res: f64,
+    pub lightning_res: f64,
+    pub chaos_res: f64,
+    pub warnings: Vec<String>,
+    /// Weighted gain (in "percent points") per exalt.
+    pub score: f64,
+    pub gain: f64,
+    pub trade_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum Progress {
+    Slot { slot: String, message: String },
+    Waiting { seconds: u64 },
+    Result { upgrade: Box<Upgrade> },
+    SlotDone { slot: String, found: usize, checked: usize },
+    SlotError { slot: String, message: String },
+    Done,
+}
+
+/// Default exchange values in exalted orbs. Rough and meant to be edited in the app until
+/// the price source is wired in (Phase 2).
+pub fn default_rates() -> HashMap<String, f64> {
+    [
+        ("exalted", 1.0),
+        ("chaos", 10.0),
+        ("divine", 300.0),
+        ("regal", 0.3),
+        ("alch", 0.2),
+        ("aug", 0.05),
+        ("transmute", 0.02),
+        ("vaal", 1.0),
+        ("annul", 3.0),
+        ("mirror", 100000.0),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect()
+}
+
+fn num(v: &Value, key: &str) -> f64 {
+    v[key].as_f64().unwrap_or(0.0)
+}
+
+fn pct(diff: f64, base: f64) -> f64 {
+    if base.abs() < f64::EPSILON { 0.0 } else { 100.0 * diff / base }
+}
+
+const RES_CAP: f64 = 75.0;
+
+/// Scores one simulated swap. `base` and `stats` are PoB outputs before/after.
+pub fn score_swap(base: &Value, stats: &Value, opts: &AnalysisOptions, price_ex: Option<f64>) -> (f64, f64, Vec<String>) {
+    let dps_key = if num(base, "FullDPS") > 0.0 { "FullDPS" } else { "CombinedDPS" };
+    let dps_pct = pct(num(stats, dps_key) - num(base, dps_key), num(base, dps_key));
+    let ehp_pct = pct(num(stats, "TotalEHP") - num(base, "TotalEHP"), num(base, "TotalEHP"));
+    let gain = dps_pct * opts.dps_weight + ehp_pct * opts.ehp_weight;
+
+    let mut warnings = Vec::new();
+    for (key, label) in [("FireResist", "fogo"), ("ColdResist", "frio"), ("LightningResist", "raio")] {
+        let (b, n) = (num(base, key), num(stats, key));
+        if n < RES_CAP && n < b - 0.5 {
+            warnings.push(format!("resistência de {label} cai para {n:.0}%"));
+        }
+    }
+    for (have, req, label) in [("Str", "ReqStr", "força"), ("Dex", "ReqDex", "destreza"), ("Int", "ReqInt", "inteligência")] {
+        if num(stats, have) < num(stats, req) && num(base, have) >= num(base, req) {
+            warnings.push(format!("falta {label} para os requisitos"));
+        }
+    }
+    let score = match price_ex {
+        Some(p) => gain / p.max(0.1),
+        None => 0.0,
+    };
+    (gain, score, warnings)
+}
+
+pub struct Analysis {
+    pub engine: Arc<Engine>,
+    pub trade: Arc<TradeClient>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl Analysis {
+    pub async fn run(&self, opts: AnalysisOptions, emit: impl Fn(Progress) + Send + Sync) -> Result<()> {
+        let on_wait = |d: std::time::Duration| emit(Progress::Waiting { seconds: d.as_secs().max(1) });
+        for slot in &opts.slots {
+            if self.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Err(e) = self.run_slot(slot, &opts, &emit, &on_wait).await {
+                let stop = e.downcast_ref::<trade::StopAll>().is_some();
+                emit(Progress::SlotError { slot: slot.clone(), message: format!("{e:#}") });
+                if stop {
+                    break;
+                }
+            }
+        }
+        emit(Progress::Done);
+        Ok(())
+    }
+
+    async fn run_slot(
+        &self,
+        slot: &str,
+        opts: &AnalysisOptions,
+        emit: &(impl Fn(Progress) + Send + Sync),
+        on_wait: &(dyn Fn(std::time::Duration) + Send + Sync),
+    ) -> Result<()> {
+        let say = |m: &str| emit(Progress::Slot { slot: slot.to_string(), message: m.to_string() });
+
+        say("calculando quais mods ajudam a build");
+        let generated = self.engine.call("trade_query", json!({ "slot": slot, "tradeType": "securable" })).await?;
+        if let Some(err) = generated["error"].as_str() {
+            anyhow::bail!("{err}");
+        }
+        let query = trade::weighted_to_count(&generated["query"], 8, 3);
+
+        say("buscando no trade");
+        let body = json!({ "query": query, "sort": { "price": "asc" } });
+        let found = self.trade.search(&opts.league, &body, on_wait).await?;
+        let trade_url = trade::search_url(&opts.league, &found.id);
+        say(&format!("{} anúncios encontrados", found.total));
+        let wanted: Vec<String> = found.ids.iter().take(opts.listings_per_slot).cloned().collect();
+
+        let mut checked = 0;
+        let mut good = 0;
+        for chunk in wanted.chunks(10) {
+            if self.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            say(&format!("baixando anúncios ({} de {})", checked + chunk.len(), wanted.len()));
+            let raw = self.trade.fetch(chunk, &found.id, on_wait).await?;
+            let converted = self.engine.call("convert_listings", json!({ "json": raw })).await?;
+            let listings = converted["items"].as_array().cloned().unwrap_or_default();
+            let texts: Vec<&str> = listings.iter().filter_map(|l| l["item_string"].as_str()).collect();
+
+            say("simulando trocas no Path of Building");
+            let cmp = self.engine.call("compare", json!({ "slot": slot, "items": texts })).await?;
+            let base = &cmp["base"];
+            for (listing, result) in listings.iter().zip(cmp["results"].as_array().into_iter().flatten()) {
+                checked += 1;
+                if result["ok"] != true {
+                    continue;
+                }
+                let stats = &result["stats"];
+                let amount = listing["amount"].as_f64().unwrap_or(0.0);
+                let currency = listing["currency"].as_str().unwrap_or("").to_string();
+                let price_ex = opts.rates.get(&currency).map(|r| r * amount);
+                let (gain, score, warnings) = score_swap(base, stats, opts, price_ex);
+                if gain <= 0.0 {
+                    continue;
+                }
+                good += 1;
+                let d = &result["diff"];
+                let dps_key = if num(base, "FullDPS") > 0.0 { "FullDPS" } else { "CombinedDPS" };
+                emit(Progress::Result {
+                    upgrade: Box::new(Upgrade {
+                        slot: slot.to_string(),
+                        name: result["name"].as_str().unwrap_or("").to_string(),
+                        item_text: listing["item_string"].as_str().unwrap_or("").to_string(),
+                        price_amount: amount,
+                        price_currency: currency,
+                        price_ex,
+                        dps_pct: pct(num(d, dps_key), num(base, dps_key)),
+                        ehp_pct: pct(num(d, "TotalEHP"), num(base, "TotalEHP")),
+                        life: num(d, "Life"),
+                        energy_shield: num(d, "EnergyShield"),
+                        fire_res: num(d, "FireResist"),
+                        cold_res: num(d, "ColdResist"),
+                        lightning_res: num(d, "LightningResist"),
+                        chaos_res: num(d, "ChaosResist"),
+                        warnings,
+                        score,
+                        gain,
+                        trade_url: trade_url.clone(),
+                    }),
+                });
+            }
+        }
+        emit(Progress::SlotDone { slot: slot.to_string(), found: good, checked });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts() -> AnalysisOptions {
+        AnalysisOptions {
+            league: "Standard".into(),
+            slots: vec![],
+            dps_weight: 1.0,
+            ehp_weight: 0.5,
+            listings_per_slot: 20,
+            rates: default_rates(),
+        }
+    }
+
+    #[test]
+    fn scores_gain_per_exalt() {
+        let base = json!({ "CombinedDPS": 100.0, "TotalEHP": 1000.0, "FireResist": 75, "Str": 50, "ReqStr": 40 });
+        let new = json!({ "CombinedDPS": 110.0, "TotalEHP": 1100.0, "FireResist": 75, "Str": 50, "ReqStr": 40 });
+        let (gain, score, warnings) = score_swap(&base, &new, &opts(), Some(5.0));
+        assert!((gain - 15.0).abs() < 1e-9); // 10% DPS + 0.5 * 10% EHP
+        assert!((score - 3.0).abs() < 1e-9);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn warns_on_lost_resistance_and_attributes() {
+        let base = json!({ "CombinedDPS": 100.0, "TotalEHP": 1000.0, "ColdResist": 75, "Dex": 100, "ReqDex": 90 });
+        let new = json!({ "CombinedDPS": 120.0, "TotalEHP": 900.0, "ColdResist": 40, "Dex": 80, "ReqDex": 90 });
+        let (_, _, warnings) = score_swap(&base, &new, &opts(), Some(1.0));
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+}
+
+#[cfg(test)]
+mod pipeline_tests {
+    use super::*;
+    use crate::engine::{Engine, EngineConfig};
+
+    /// The whole slot pipeline minus HTTP: PoB query -> count query -> saved trade2 fetch
+    /// response -> PoB items -> simulated swaps -> scores.
+    /// Needs LuaJIT (2026+) and lua-utf8; run with `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn boots_pipeline_offline() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        let xml = crate::buildcode::decode(include_str!("../../../fixtures/ranger-lightning-arrow.txt")).unwrap();
+        engine.call("load_build", json!({ "xml": xml })).await.unwrap();
+
+        let generated = engine.call("trade_query", json!({ "slot": "Boots" })).await.unwrap();
+        let q = trade::weighted_to_count(&generated["query"], 8, 3);
+        assert_eq!(q["stats"][0]["type"], "count");
+        assert_eq!(q["stats"][0]["filters"].as_array().unwrap().len(), 8);
+
+        let raw = include_str!("../../../fixtures/trade2-fetch-boots.json");
+        let converted = engine.call("convert_listings", json!({ "json": raw })).await.unwrap();
+        let listings = converted["items"].as_array().unwrap();
+        assert_eq!(listings.len(), 3);
+        let texts: Vec<&str> = listings.iter().map(|l| l["item_string"].as_str().unwrap()).collect();
+        let cmp = engine.call("compare", json!({ "slot": "Boots", "items": texts })).await.unwrap();
+        let o = AnalysisOptions {
+            league: "x".into(), slots: vec![], dps_weight: 1.0, ehp_weight: 0.5, listings_per_slot: 20, rates: default_rates(),
+        };
+        let scored: Vec<_> = cmp["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(listings)
+            .map(|(r, l)| {
+                let price = o.rates[l["currency"].as_str().unwrap()] * l["amount"].as_f64().unwrap();
+                score_swap(&cmp["base"], &r["stats"], &o, Some(price))
+            })
+            .collect();
+        // Vortex Spur (+100 life, 1 transmute) must be the best value of the three.
+        let best = scored.iter().enumerate().max_by(|a, b| a.1.1.total_cmp(&b.1.1)).unwrap().0;
+        assert_eq!(listings[best]["item_string"].as_str().unwrap().lines().nth(1), Some("Vortex Spur"));
+    }
+}
