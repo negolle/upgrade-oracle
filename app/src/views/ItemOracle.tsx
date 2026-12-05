@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FrameCorners } from "./PaperDoll";
 import { OracleReport } from "./OracleReport";
 import { Glyph, Sigil } from "../ui/icons";
 import { analyzeText, resetOracle, useOracle } from "../lib/oracle";
@@ -48,7 +47,7 @@ export function ItemOracle({ hasBuild }: { hasBuild: boolean }) {
             Item lido {s.result.lang === "pt-BR" ? "do jogo em português" : "do jogo"}. Aperte {keys.map((k) => <kbd key={k}>{k}</kbd>)} em outro item para trocar.
           </span>
           <span className="spacer" />
-          <button className="btn ghost small" onClick={resetOracle}>Colar outro item</button>
+          <button className="btn quiet small" onClick={resetOracle}>Colar outro item</button>
         </div>
         <OracleReport result={s.result} />
       </div>
@@ -56,8 +55,7 @@ export function ItemOracle({ hasBuild }: { hasBuild: boolean }) {
   }
 
   return (
-    <section className="oracle frame">
-      <FrameCorners />
+    <section className="oracle panel">
       <div className="plaque"><span>Oráculo de itens</span></div>
       <div className="oracle-body">
         <Sigil className={`oracle-sigil ${s.status === "reading" ? "reading" : ""}`} />

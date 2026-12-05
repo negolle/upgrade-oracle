@@ -298,9 +298,9 @@ export function Sigil({ className }: { className?: string }) {
           <stop offset="1" stopColor="#6e5428" />
         </linearGradient>
         <radialGradient id={`i${id}`} cx="0.5" cy="0.5" r="0.5">
-          <stop offset="0" stopColor="#ffe9a8" />
-          <stop offset="0.45" stopColor="#e09a3a" />
-          <stop offset="1" stopColor="#5a2a0a" />
+          <stop offset="0" stopColor="#e8d6a8" />
+          <stop offset="0.5" stopColor="#8a6d3b" />
+          <stop offset="1" stopColor="#2a1e10" />
         </radialGradient>
       </defs>
       <circle cx="32" cy="32" r="29" fill="#0d0a08" stroke={`url(#s${id})`} strokeWidth="2" />

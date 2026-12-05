@@ -5,6 +5,21 @@ import {
 } from "../lib/oracle";
 import { CurrencyOrb, Glyph, Silhouette, weaponKind, type SilhouetteKind } from "../ui/icons";
 import { RARITY_COLOR, rarityOf } from "../lib/item";
+import { currencyArt, useArt } from "../lib/art";
+
+/** Real currency art when known, the drawn orb otherwise. `tier` marks Greater/Perfect. */
+function Currency({ id, tier, title }: { id: string; tier?: "greater" | "perfect"; title?: string }) {
+  const src = currencyArt(id);
+  const [broken, setBroken] = useState(false);
+  return (
+    <span className={`cur-ic ${tier ?? ""}`} title={title}>
+      {src && !broken ? <img src={src} alt="" onError={() => setBroken(true)} /> : <CurrencyOrb currency={id} />}
+      {tier && <i>{tier === "greater" ? "M" : "P"}</i>}
+    </span>
+  );
+}
+const stepTier = (label: string): "greater" | "perfect" | undefined =>
+  /Perfeit/.test(label) ? "perfect" : /Maior/.test(label) && !/Exaltação Maior \+/.test(label) ? "greater" : undefined;
 
 const fmt = (v: number | undefined, d = 1) => (v == null ? "–" : `${v > 0 ? "+" : ""}${v.toFixed(d)}`);
 
@@ -29,7 +44,7 @@ export function OracleReport({ result, compact }: { result: OracleResult; compac
           <h2>{report.verdict}</h2>
           {engine.buildLoaded && engine.current && (
             <div className="vs-equipped">
-              <span className={engine.current.gain >= 0 ? "up" : "down"}>
+              <span className={engine.current.gain >= 0 ? "better" : "worse-than"}>
                 {engine.current.gain >= 0 ? "Melhor" : "Pior"} que {engine.equipped ? <b>{engine.equipped.name}</b> : "o equipado"}
               </span>
               <span><Glyph.Dps className="dps" /> {fmt(engine.current.dpsPct)}% DPS</span>
@@ -95,6 +110,8 @@ function AnnotatedItem({ result, maxValue }: { result: OracleResult; maxValue: n
   const affixes = list<OracleAffix>(engine.affixes);
   const [title, base] = it.name.includes(", ") ? it.name.split(", ") : [it.name, ""];
   const kind = KIND_BY_TYPE[it.type] ?? weaponKind(it.type, it.base);
+  const art = useArt({ name: it.name, base: it.base, rarity });
+  const [artBroken, setArtBroken] = useState(false);
   const rows = (side: "Prefix" | "Suffix", open: number) => (
     <>
       {affixes.filter((a) => a.type === side).map((a, i) => <AffixRow key={`${side}${i}`} a={a} maxValue={maxValue} />)}
@@ -115,7 +132,9 @@ function AnnotatedItem({ result, maxValue }: { result: OracleResult; maxValue: n
       </header>
       <div className="body">
         <div className="item-meta">
-          <Silhouette kind={kind} tone={color} className="item-sil" />
+          <span className={`item-art r-${rarity}`}>
+            {art && !artBroken ? <img src={art} alt="" onError={() => setArtBroken(true)} /> : <Silhouette kind={kind} tone={color} className="item-sil" />}
+          </span>
           <div>
             <div>Nível do item <b>{it.itemLevel}</b></div>
             <div>
@@ -202,9 +221,9 @@ function Targets({ targets, maxValue }: { targets: Target[]; maxValue: number })
       <h3 className="col-title"><Glyph.Dps /> Mods que a sua build quer</h3>
       <div className="target-head muted small">
         <span />
-        <span title="Chance com 1 Orbe Exaltado"><CurrencyOrb currency="exalted" /></span>
-        <span title="Chance com 1 Orbe Exaltado Maior"><CurrencyOrb currency="exalted" className="greater" /></span>
-        <span title="Chance com 1 Orbe Exaltado Perfeito"><CurrencyOrb currency="exalted" className="perfect" /></span>
+        <Currency id="exalted" title="Chance com 1 Orbe Exaltado" />
+        <Currency id="exalted" tier="greater" title="Chance com 1 Orbe Exaltado Maior" />
+        <Currency id="exalted" tier="perfect" title="Chance com 1 Orbe Exaltado Perfeito" />
       </div>
       {targets.map((t) => (
         <div key={t.modId} className="target">
@@ -240,7 +259,7 @@ function Strategies({ strategies, buildLoaded }: { strategies: Strategy[]; build
   const hi = Math.max(...strategies.map((s) => s.p90));
   const pos = (v: number) => (hi > lo ? ((v - lo) / (hi - lo)) * 100 : 50);
   return (
-    <section className="strategies frame">
+    <section className="strategies panel">
       <div className="section-head">
         <h3>Caminhos de craft</h3>
         <span className="spacer" />
@@ -255,7 +274,10 @@ function Strategies({ strategies, buildLoaded }: { strategies: Strategy[]; build
           <div key={s.id} className="strat">
             <div className="strat-title">
               <span className="orbs">
-                {s.steps.flatMap(currencyOfStep).slice(0, 4).map((c, i) => <CurrencyOrb key={i} currency={c} />)}
+                {s.steps
+                  .flatMap((l) => currencyOfStep(l).map((c) => ({ c, t: c === "exalted" || c === "chaos" || c === "regal" ? stepTier(l) : undefined })))
+                  .slice(0, 4)
+                  .map(({ c, t }, i) => <Currency key={i} id={c} tier={t} />)}
               </span>
               <div>
                 <b>{s.title}</b>
@@ -271,7 +293,7 @@ function Strategies({ strategies, buildLoaded }: { strategies: Strategy[]; build
               <span className="mid" style={{ left: `${pos(s.p50)}%` }} />
             </div>
             <div className="strat-cost">
-              <CurrencyOrb currency="exalted" /> <b>{s.costEx < 10 ? s.costEx.toFixed(1) : s.costEx.toFixed(0)}</b>
+              <Currency id="exalted" /> <b>{s.costEx < 10 ? s.costEx.toFixed(1) : s.costEx.toFixed(0)}</b>
               {s.pLevelRisk != null && s.pLevelRisk >= 0.01 && (
                 <span className="lvl-risk" title={`Pode exigir até nível ${s.maxLevelReq}`}>
                   <Glyph.Warning /> nível {s.maxLevelReq} ({pct(s.pLevelRisk)})

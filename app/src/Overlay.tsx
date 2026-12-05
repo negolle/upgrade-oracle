@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { OracleReport } from "./views/OracleReport";
 import { Glyph, Sigil } from "./ui/icons";
 import { useOracle } from "./lib/oracle";
+import { ArtProvider } from "./lib/art";
 import "./theme.css";
 
 /** The small always-on-top window that opens over the game when the hotkey is pressed. */
@@ -15,6 +16,7 @@ export default function Overlay() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   return (
+    <ArtProvider>
     <div className="overlay shell">
       <header className="overlay-bar" data-tauri-drag-region>
         <Sigil className="overlay-sigil" />
@@ -43,5 +45,6 @@ export default function Overlay() {
         )}
       </div>
     </div>
+    </ArtProvider>
   );
 }

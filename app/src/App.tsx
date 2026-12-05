@@ -5,7 +5,7 @@ import type { AnalysisOptions, BuildSummary, Progress, Upgrade } from "./lib/typ
 import { SEARCHABLE, SLOT_LABELS } from "./lib/format";
 import { UpdateBanner } from "./UpdateBanner";
 import { Tutorial } from "./Tutorial";
-import { PaperDoll, FrameCorners, type SlotState } from "./views/PaperDoll";
+import { PaperDoll, type SlotState } from "./views/PaperDoll";
 import { BuildHeader } from "./views/BuildHeader";
 import { UpgradeList } from "./views/Upgrades";
 import { ItemOracle } from "./views/ItemOracle";
@@ -13,6 +13,7 @@ import { useOracle } from "./lib/oracle";
 import { Glyph, Sigil } from "./ui/icons";
 import { TooltipProvider } from "./ui/Tooltip";
 import { RARITY_COLOR } from "./lib/item";
+import { ArtProvider } from "./lib/art";
 import "./theme.css";
 
 type SlotStatus = { message: string; state: SlotState };
@@ -187,9 +188,9 @@ function App() {
   }
 
   return (
+    <ArtProvider>
     <TooltipProvider>
       <div className="shell">
-        <Embers />
         <header className="topbar">
           <div className="brand">
             <Sigil className="brand-sigil" />
@@ -213,11 +214,11 @@ function App() {
               <span>{loggedIn ? "busca ponderada" : "busca simples"}</span>
             </span>
             {loggedIn ? (
-              <button className="btn ghost small" onClick={() => invoke<{ loggedIn: boolean }>("logout").then((a) => setLoggedIn(a.loggedIn))}>
+              <button className="btn quiet small" onClick={() => invoke<{ loggedIn: boolean }>("logout").then((a) => setLoggedIn(a.loggedIn))}>
                 Sair
               </button>
             ) : (
-              <button className="btn ghost small" onClick={() => invoke("open_login").catch((e) => setError(String(e)))}>
+              <button className="btn quiet small" onClick={() => invoke("open_login").catch((e) => setError(String(e)))}>
                 <Glyph.Key /> Entrar
               </button>
             )}
@@ -259,8 +260,7 @@ function App() {
 
             <div className="right">
               {(!build || importOpen) && (
-                <section className={`import frame ${build ? "compact" : ""}`}>
-                  <FrameCorners />
+                <section className={`import panel ${build ? "compact" : ""}`}>
                   {!build && (
                     <div className="import-hero">
                       <h2>Descubra o próximo upgrade da sua build</h2>
@@ -286,7 +286,7 @@ function App() {
                       <Glyph.Rune /> {importing ? "Lendo build…" : "Importar build"}
                     </button>
                     {build && (
-                      <button className="btn ghost" onClick={() => setImportOpen(false)}>Cancelar</button>
+                      <button className="btn quiet" onClick={() => setImportOpen(false)}>Cancelar</button>
                     )}
                     {error && <span className="error">{error}</span>}
                   </div>
@@ -297,7 +297,7 @@ function App() {
               {build && <BuildHeader build={build} onChangeBuild={() => setImportOpen((o) => !o)} />}
 
               {build && (
-                <section className="ritual frame">
+                <section className="ritual panel">
                   <div className="ritual-row">
                     <label className="field">
                       <span className="field-label">Liga</span>
@@ -333,11 +333,11 @@ function App() {
                       </span>
                     )}
                     {running ? (
-                      <button className="btn danger big" onClick={() => invoke("cancel_analysis")}>
+                      <button className="btn danger" onClick={() => invoke("cancel_analysis")}>
                         Parar busca
                       </button>
                     ) : (
-                      <button className="btn primary big" onClick={startAnalysis} disabled={!selected.length || !league}>
+                      <button className="btn primary" onClick={startAnalysis} disabled={!selected.length || !league}>
                         <Glyph.Eye /> Buscar upgrades
                       </button>
                     )}
@@ -357,7 +357,7 @@ function App() {
               )}
 
               {build && upgrades.length === 0 && running && (
-                <section className="scrying frame">
+                <section className="scrying panel">
                   <div className="scry-orb" />
                   <span className="muted">O Oráculo está consultando o trade. Os resultados aparecem aqui conforme chegam.</span>
                 </section>
@@ -371,6 +371,7 @@ function App() {
         )}
       </div>
     </TooltipProvider>
+    </ArtProvider>
   );
 }
 
@@ -395,51 +396,17 @@ function Weight({
 
 function Legend() {
   return (
-    <section className="legend frame">
-      <h4>Como ler</h4>
+    <section className="legend panel">
       <div className="legend-rarity">
         {(["normal", "magic", "rare", "unique"] as const).map((r) => (
-          <span key={r}><i style={{ "--c": RARITY_COLOR[r] } as React.CSSProperties} />{RARITY_NAME[r]}</span>
+          <span key={r} style={{ color: RARITY_COLOR[r] }}>{RARITY_NAME[r]}</span>
         ))}
       </div>
-      <div className="legend-row"><span className="seal lit" /> Espaço incluído na busca. Clique no item para tirar ou incluir.</div>
-      <div className="legend-row"><span className="found-badge">3</span> Upgrades encontrados. Clique no número para filtrar a lista.</div>
+      <p>Clique num item para tirá-lo ou incluí-lo na busca; itens apagados ficam de fora. O número no canto mostra quantos upgrades vieram e filtra a lista.</p>
     </section>
   );
 }
 
 const RARITY_NAME = { normal: "Normal", magic: "Mágico", rare: "Raro", unique: "Único" };
-
-/** Slow embers drifting up behind everything. Purely decorative. */
-function Embers() {
-  const embers = useMemo(
-    () =>
-      Array.from({ length: 22 }, (_, i) => ({
-        left: (i * 37 + 11) % 100,
-        delay: -((i * 1.7) % 14),
-        dur: 11 + ((i * 5) % 9),
-        size: 2 + (i % 3),
-        drift: ((i % 5) - 2) * 18,
-      })),
-    [],
-  );
-  return (
-    <div className="embers" aria-hidden="true">
-      {embers.map((e, i) => (
-        <i
-          key={i}
-          style={{
-            left: `${e.left}%`,
-            animationDelay: `${e.delay}s`,
-            animationDuration: `${e.dur}s`,
-            width: e.size,
-            height: e.size,
-            "--drift": `${e.drift}px`,
-          } as React.CSSProperties}
-        />
-      ))}
-    </div>
-  );
-}
 
 export default App;
