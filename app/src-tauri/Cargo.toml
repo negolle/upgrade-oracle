@@ -1,6 +1,6 @@
 [package]
 name = "upgrade-oracle"
-version = "0.1.4"
+version = "0.1.5"
 description = "Sugere upgrades de itens do trade do PoE2 a partir de uma build do Path of Building"
 authors = ["negolle"]
 edition = "2024"
