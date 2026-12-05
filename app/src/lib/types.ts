@@ -16,6 +16,26 @@ export interface BuildSummary {
   mainSkill?: string;
   stats: Record<string, number>;
   items: EquippedItem[];
+  /** Set when the build came from a character on the player's account. */
+  source?: { character: string; league?: string };
+}
+
+/** The player's Path of Exile account (GGG's official login). */
+export interface AccountState {
+  /** GGG approved the app; until then the account import can't be used. */
+  available: boolean;
+  loggedIn: boolean;
+  account?: string | null;
+}
+
+export interface CharacterInfo {
+  name: string;
+  /** Ascendancy when there is one, else the class. */
+  class: string;
+  league: string;
+  level: number;
+  current: boolean;
+  expired: boolean;
 }
 
 export interface Upgrade {

@@ -1,0 +1,104 @@
+{
+  "character":{
+    "class":"Ranger1",
+    "equipment":[{
+        "baseType":"Rough Greaves",
+        "explicitMods":["+70 to maximum Life","+25% to Fire Resistance","+20% to Cold Resistance","20% increased Movement Speed"],
+        "frameType":2,
+        "h":2,
+        "id":"0000000000000000000000000000000000000000000000000000000000000003",
+        "identified":true,
+        "ilvl":80,
+        "implicitMods":[],
+        "inventoryId":"Boots",
+        "name":"Gale Stride",
+        "properties":[],
+        "typeLine":"Rough Greaves",
+        "w":2,
+        "x":0,
+        "y":0
+      },{
+        "baseType":"Stocky Mitts",
+        "explicitMods":["+60 to maximum Life","+28% to Fire Resistance","Adds 3 to 7 Physical Damage to Attacks"],
+        "frameType":2,
+        "h":2,
+        "id":"0000000000000000000000000000000000000000000000000000000000000002",
+        "identified":true,
+        "ilvl":80,
+        "implicitMods":[],
+        "inventoryId":"Gloves",
+        "name":"Grim Grip",
+        "properties":[],
+        "typeLine":"Stocky Mitts",
+        "w":2,
+        "x":0,
+        "y":0
+      },{
+        "baseType":"Soldier Greathelm",
+        "explicitMods":["+80 to maximum Life","+30% to Lightning Resistance","+20% to Chaos Resistance"],
+        "frameType":2,
+        "h":2,
+        "id":"0000000000000000000000000000000000000000000000000000000000000001",
+        "identified":true,
+        "ilvl":80,
+        "implicitMods":[],
+        "inventoryId":"Helm",
+        "name":"Doom Visor",
+        "properties":[],
+        "typeLine":"Soldier Greathelm",
+        "w":2,
+        "x":0,
+        "y":0
+      },{
+        "baseType":"Crude Bow",
+        "explicitMods":["120% increased Physical Damage","Adds 20 to 38 Physical Damage","Adds 5 to 90 Lightning Damage","+3 to Level of all Projectile Skills","14% increased Attack Speed"],
+        "frameType":2,
+        "h":2,
+        "id":"0000000000000000000000000000000000000000000000000000000000000004",
+        "identified":true,
+        "ilvl":80,
+        "implicitMods":[],
+        "inventoryId":"Weapon",
+        "name":"Storm Thirst",
+        "properties":[{
+            "displayMode":0,
+            "name":"[Quality]",
+            "values":[["+20%",1]]
+          }],
+        "typeLine":"Crude Bow",
+        "w":2,
+        "x":0,
+        "y":0
+      }],
+    "experience":0,
+    "id":"abababababababababababababababababababababababababababababababab",
+    "jewels":[],
+    "league":"Standard",
+    "level":80,
+    "name":"FixtureRanger",
+    "passives":{
+      "hashes":[4313,6789,13783,13828,18548,19104,19470,22795,28992,29582,29843,30695,31409,35234,35660,35987,43923,49691,50328,50437,55397,56651,59653,61106],
+      "jewel_data":[],
+      "quest_stats":[],
+      "skill_overrides":[],
+      "specialisations":[]
+    },
+    "realm":"poe2",
+    "skills":[{
+        "baseType":"Lightning Arrow",
+        "frameType":4,
+        "properties":[{
+            "displayMode":0,
+            "name":"Level",
+            "values":[["20",0]]
+          },{
+            "displayMode":0,
+            "name":"[Quality]",
+            "values":[["+0%",1]]
+          }],
+        "socketedItems":[],
+        "support":false,
+        "typeLine":"Lightning Arrow"
+      }]
+  }
+}

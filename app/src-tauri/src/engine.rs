@@ -226,4 +226,31 @@ mod tests {
             .unwrap();
         assert!(cmp["results"][0]["diff"]["Life"].as_f64().unwrap() > 0.0);
     }
+
+    /// A character as GGG's API returns it (made by poc/make-character-fixture.lua).
+    #[tokio::test]
+    #[ignore]
+    async fn loads_character_from_account_api() {
+        let cfg = EngineConfig::discover().unwrap();
+        let engine = Engine::start(&cfg).await.unwrap();
+        let v: Value = serde_json::from_str(include_str!("../../../fixtures/character-ranger.json")).unwrap();
+        let build = engine.call("load_character", json!({ "character": v["character"] })).await.unwrap();
+        assert_eq!(build["className"], "Ranger");
+        assert_eq!(build["ascendancy"], "Deadeye");
+        assert_eq!(build["level"], 80);
+        assert_eq!(build["mainSkill"], "Lightning Arrow");
+        let slots: Vec<&str> = build["items"].as_array().unwrap().iter().filter_map(|i| i["slot"].as_str()).collect();
+        for s in ["Weapon 1", "Helmet", "Gloves", "Boots"] {
+            assert!(slots.contains(&s), "{s} missing in {slots:?}");
+        }
+        // The trade simulation works on the imported build too.
+        let cmp = engine
+            .call(
+                "compare",
+                json!({ "slot": "Boots", "items": ["Rarity: RARE\nX\nRough Greaves\nImplicits: 0\n+100 to maximum Life"] }),
+            )
+            .await
+            .unwrap();
+        assert!(cmp["results"][0]["diff"]["Life"].as_f64().unwrap() > 0.0);
+    }
 }
