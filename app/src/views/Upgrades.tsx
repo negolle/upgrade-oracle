@@ -39,8 +39,9 @@ function gains(u: Upgrade): Gain[] {
 }
 
 export function UpgradeList({
-  upgrades, best, filter, setFilter, slots,
+  upgrades, best, filter, setFilter, slots, liveRates,
 }: {
+  liveRates?: boolean;
   upgrades: Upgrade[];
   best: number;
   filter: string;
@@ -69,7 +70,8 @@ export function UpgradeList({
         ))}
       </ol>
       <p className="muted small hint">
-        Passe o mouse para ver o item inteiro e clique para abrir a busca no trade. Preços convertidos para exalt com cotação aproximada.
+        Passe o mouse para ver o item inteiro e clique para abrir a busca no trade. Preços convertidos para exalt{" "}
+        {liveRates ? "pela cotação do poe.ninja" : "com cotação aproximada"}.
       </p>
     </section>
   );

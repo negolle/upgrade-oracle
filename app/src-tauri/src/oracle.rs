@@ -214,3 +214,42 @@ fn localize(t: &Translator, engine: &mut Value, report: &mut CraftReport) {
         target.text = local;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::EngineConfig;
+
+    /// The item panel's analysis with the example build: a rare gets crafting odds, a unique
+    /// only the "is it worth equipping?" part. Needs LuaJIT; run with `cargo test -- --ignored`.
+    /// With UO_DUMP=<dir> the results are saved there (used for screenshots of the panel).
+    #[tokio::test]
+    #[ignore]
+    async fn rare_and_unique_with_build() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        let xml = crate::buildcode::decode(include_str!("../../../fixtures/ranger-lightning-arrow.txt")).unwrap();
+        engine.call("load_build", json!({ "xml": xml })).await.unwrap();
+        let oracle = Oracle::new(None);
+        let trade = TradeClient::new("test").unwrap();
+        let opts = OracleOptions::default();
+        let rates = HashMap::from([("omen_whittling".to_string(), 8000.0)]);
+
+        let rare = include_str!("../../../fixtures/items/boots-advanced.txt");
+        let r = oracle.analyze(&engine, &trade, rare, &opts, true, Some(rates.clone())).await.unwrap();
+        let report = r.report.as_ref().expect("rare items get crafting odds");
+        assert!(r.engine["current"]["gain"].as_f64().is_some());
+        assert!(!report.strategies.is_empty());
+
+        let unique = include_str!("../../../fixtures/items/boots-unique.txt");
+        let u = oracle.analyze(&engine, &trade, unique, &opts, true, Some(rates)).await.unwrap();
+        assert!(u.report.is_none());
+        assert_eq!(u.engine["item"]["rarity"], "UNIQUE");
+        assert_eq!(u.engine["slot"], "Boots");
+        assert!(u.engine["current"]["diff"]["MovementSpeedMod"].as_f64().unwrap() > 0.0);
+
+        if let Ok(dir) = std::env::var("UO_DUMP") {
+            std::fs::write(format!("{dir}/rare.json"), serde_json::to_string(&r).unwrap()).unwrap();
+            std::fs::write(format!("{dir}/unique.json"), serde_json::to_string(&u).unwrap()).unwrap();
+        }
+    }
+}

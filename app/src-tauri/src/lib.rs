@@ -327,7 +327,9 @@ async fn run_price(
     let reading = state.reading.clone();
     let cancelled = move || reading.load(Ordering::SeqCst) != id;
     let hooks = pricecheck::Hooks { on_wait, cancelled: &cancelled };
-    pricecheck::check(&state.oracle, &state.trade, prices.as_deref(), text, &league, &hooks)
+    // The engine only helps widen a search with too few results; don't wait for it to start.
+    let engine = state.engine.lock().await.clone();
+    pricecheck::check(&state.oracle, &state.trade, engine.as_deref(), prices.as_deref(), text, &league, &hooks)
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -467,11 +469,15 @@ fn on_hotkey(app: AppHandle) {
         let text = match copied {
             Ok(t) if hotkey::looks_like_item(&t) => t,
             Ok(_) => {
-                let _ = app.emit("oracle", OracleEvent::Error { id, message: "o texto copiado não é um item".into() });
+                let message = "o texto copiado não é um item".to_string();
+                let _ = app.emit("price", PriceEvent::Error { id, message: message.clone() });
+                let _ = app.emit("oracle", OracleEvent::Error { id, message });
                 return;
             }
             Err(e) => {
-                let _ = app.emit("oracle", OracleEvent::Error { id, message: format!("{e:#}") });
+                let message = format!("{e:#}");
+                let _ = app.emit("price", PriceEvent::Error { id, message: message.clone() });
+                let _ = app.emit("oracle", OracleEvent::Error { id, message });
                 return;
             }
         };

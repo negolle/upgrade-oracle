@@ -130,19 +130,64 @@ export interface OracleResult {
   text: string;
   missing: string[];
   engine: OracleEngine;
-  report: CraftReport;
+  /** Absent for items currency can't improve (uniques, corrupted). */
+  report: CraftReport | null;
 }
 
-export type OracleState =
-  | { status: "idle" }
-  | { status: "reading" }
-  | { status: "done"; result: OracleResult }
+export interface ListingPrice {
+  amount: number;
+  currency: string;
+  exalted: number | null;
+}
+
+/** What the item is worth (backend `pricecheck::PriceCheck`). Prices are in exalts. */
+export interface PriceCheck {
+  kind: "currency" | "unique" | "item" | string;
+  league: string;
+  estimate: number | null;
+  low: number | null;
+  high: number | null;
+  unit: number | null;
+  stack: number | null;
+  source: string;
+  confidence: "alta" | "média" | "baixa" | string;
+  divineInExalted: number | null;
+  pricesUpdated: number | null;
+  total: number | null;
+  listings: ListingPrice[];
+  mods: string[];
+  relaxed: boolean;
+  tradeUrl: string | null;
+  search: unknown;
+  notes: string[];
+}
+
+export type PriceState =
+  | { status: "loading" }
+  | { status: "waiting"; seconds: number }
+  | { status: "done"; price: PriceCheck }
   | { status: "error"; message: string };
 
+/** One reading of an item: the analysis and the price arrive separately. */
+export type OracleState =
+  | { status: "idle" }
+  | {
+      status: "reading" | "done" | "error";
+      id: number;
+      result?: OracleResult;
+      message?: string;
+      price: PriceState;
+    };
+
 type OracleEvent =
-  | { kind: "reading" }
-  | { kind: "result"; result: OracleResult }
-  | { kind: "error"; message: string };
+  | { kind: "reading"; id: number }
+  | { kind: "result"; id: number; result: OracleResult }
+  | { kind: "error"; id: number; message: string };
+
+type PriceEvent =
+  | { kind: "waiting"; id: number; seconds: number }
+  | { kind: "result"; id: number; price: PriceCheck }
+  | { kind: "error"; id: number; message: string };
 
 let state: OracleState = { status: "idle" };
 const subs = new Set<(s: OracleState) => void>();
@@ -150,18 +195,29 @@ function set(s: OracleState) {
   state = s;
   subs.forEach((f) => f(s));
 }
+const currentId = () => (state.status === "idle" ? 0 : state.id);
 
 let listening = false;
 function ensureListening() {
   if (listening) return;
   listening = true;
-  listen<OracleEvent>("oracle", ({ payload }) => {
-    if (payload.kind === "reading") set({ status: "reading" });
-    else if (payload.kind === "result") set({ status: "done", result: payload.result });
-    else set({ status: "error", message: payload.message });
+  listen<OracleEvent>("oracle", ({ payload: p }) => {
+    if (p.kind === "reading") {
+      if (p.id >= currentId()) set({ status: "reading", id: p.id, price: { status: "loading" } });
+      return;
+    }
+    if (state.status === "idle" || p.id !== state.id) return;
+    if (p.kind === "result") set({ ...state, status: "done", result: p.result, message: undefined });
+    else set({ ...state, status: "error", message: p.message });
   }).catch(() => {
     listening = false;
   });
+  listen<PriceEvent>("price", ({ payload: p }) => {
+    if (state.status === "idle" || p.id !== state.id) return;
+    if (p.kind === "waiting") set({ ...state, price: { status: "waiting", seconds: p.seconds } });
+    else if (p.kind === "result") set({ ...state, price: { status: "done", price: p.price } });
+    else set({ ...state, price: { status: "error", message: p.message } });
+  }).catch(() => {});
 }
 
 export function useOracle(): OracleState {
@@ -177,14 +233,14 @@ export function useOracle(): OracleState {
   return s;
 }
 
-/** Analyses pasted item text (the same as the hotkey does with the game's copy). */
+/** Reads pasted item text the same way the hotkey does; results arrive as events. */
 export async function analyzeText(text: string) {
-  set({ status: "reading" });
+  ensureListening();
   try {
-    const result = await invoke<OracleResult>("analyze_item", { text });
-    set({ status: "done", result });
+    const id = await invoke<number>("read_item", { text });
+    if (id > currentId()) set({ status: "reading", id, price: { status: "loading" } });
   } catch (e) {
-    set({ status: "error", message: String(e) });
+    set({ status: "error", id: currentId() + 1, message: String(e), price: { status: "error", message: String(e) } });
   }
 }
 

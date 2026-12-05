@@ -4,10 +4,11 @@
 //! - Uniques: poe.ninja price; a trade search by name when poe.ninja doesn't list it yet
 //!   (common in the first days of a league).
 //! - Normal, magic and rare items: a trade search for the same base with the same mods at
-//!   90% or more of this item's values, cheapest first. If too few are listed, one looser
-//!   search (one mod fewer, 80% of the values). The same search is what "Buscar parecidos"
-//!   opens on the trade site.
+//!   90% or more of this item's values, cheapest first. If too few are listed, a looser
+//!   search (one mod fewer, 80% of the values), then the same over every base of the item's
+//!   kind (all boots, all bows...). The search used is what "Buscar parecidos" opens.
 
+use crate::engine::Engine;
 use crate::i18n::{self, Lang};
 use crate::oracle::Oracle;
 use crate::prices::PriceSnapshot;
@@ -257,9 +258,16 @@ fn min_value(v: f64, factor: f64) -> Value {
     if v.fract() == 0.0 { json!(m.floor()) } else { json!((m * 100.0).floor() / 100.0) }
 }
 
+/// Which items a search looks at: the same base type, or every base of a trade category.
+#[derive(Debug, Clone, Copy)]
+pub enum Scope<'a> {
+    Base(&'a str),
+    Category(&'a str),
+}
+
 /// Search body for items like this one. `min_count` below the number of mods makes it a
 /// "count" search (any `min_count` of them).
-pub fn similar_query(base: &str, filters: &[StatFilter], factor: f64, min_count: usize, corrupted: bool) -> Value {
+pub fn similar_query(scope: Scope, filters: &[StatFilter], factor: f64, min_count: usize, corrupted: bool) -> Value {
     let list: Vec<Value> = filters
         .iter()
         .map(|f| match f.value {
@@ -276,18 +284,21 @@ pub fn similar_query(base: &str, filters: &[StatFilter], factor: f64, min_count:
     if !corrupted {
         misc["corrupted"] = json!({ "option": "false" });
     }
-    json!({
-        "query": {
-            "status": { "option": "online" },
-            "type": base,
-            "stats": stats,
-            "filters": {
-                "type_filters": { "filters": { "rarity": { "option": "nonunique" } } },
-                "misc_filters": { "filters": misc },
-            },
-        },
-        "sort": { "price": "asc" },
-    })
+    let mut type_filters = json!({ "rarity": { "option": "nonunique" } });
+    let mut q = json!({
+        "status": { "option": "online" },
+        "stats": stats,
+        "filters": {},
+    });
+    match scope {
+        Scope::Base(b) => q["type"] = json!(b),
+        Scope::Category(c) => type_filters["category"] = json!({ "option": c }),
+    }
+    q["filters"] = json!({
+        "type_filters": { "filters": type_filters },
+        "misc_filters": { "filters": misc },
+    });
+    json!({ "query": q, "sort": { "price": "asc" } })
 }
 
 pub fn unique_query(name: &str, base: &str, corrupted: bool) -> Value {
@@ -399,6 +410,7 @@ fn static_id(static_data: &Value, name: &str) -> Option<String> {
 pub async fn check(
     oracle: &Oracle,
     trade: &TradeClient,
+    engine: Option<&Engine>,
     prices: Option<&PriceSnapshot>,
     source: &str,
     league: &str,
@@ -494,15 +506,34 @@ pub async fn check(
         out.notes.push("Nenhum mod deste item serve de filtro: a busca olha só a base.".into());
     }
 
-    let strict = similar_query(&base, &filters, STRICT, filters.len(), item.corrupted);
-    let total = search_and_price(trade, league, &strict, &rates, hooks, &mut out).await?;
+    let strict = similar_query(Scope::Base(&base), &filters, STRICT, filters.len(), item.corrupted);
+    let mut total = search_and_price(trade, league, &strict, &rates, hooks, &mut out).await?;
+    let loose_count = if filters.len() >= 2 { filters.len() - 1 } else { filters.len() };
     if total < MIN_LISTINGS && filters.len() >= 2 && !(hooks.cancelled)() {
-        let loose = similar_query(&base, &filters, LOOSE, filters.len() - 1, item.corrupted);
+        let loose = similar_query(Scope::Base(&base), &filters, LOOSE, loose_count, item.corrupted);
         let mut alt = out.clone();
         let t2 = search_and_price(trade, league, &loose, &rates, hooks, &mut alt).await?;
         if t2 > total {
             out = alt;
             out.relaxed = true;
+            total = t2;
+        }
+    }
+    // Still too few: the same mods on any base of this kind (PoB knows the trade category).
+    if total < MIN_LISTINGS && !filters.is_empty() && !(hooks.cancelled)() {
+        let category = match engine {
+            Some(e) => e.call("trade_category", json!({ "text": text })).await.ok(),
+            None => None,
+        };
+        if let Some(c) = category.as_ref().and_then(|c| c["category"].as_str()) {
+            let wide = similar_query(Scope::Category(c), &filters, LOOSE, loose_count, item.corrupted);
+            let mut alt = out.clone();
+            let t3 = search_and_price(trade, league, &wide, &rates, hooks, &mut alt).await?;
+            if t3 > total {
+                out = alt;
+                out.relaxed = true;
+                out.notes.push("Poucos desta base à venda: o preço considera outras bases do mesmo tipo.".into());
+            }
         }
     }
     out.confidence = confidence(out.total.unwrap_or(0), out.relaxed).into();
@@ -610,12 +641,14 @@ mod tests {
             "explicit.stat_4220027924"
         ]);
         assert_eq!(f[0].value, Some(65.0));
-        let q = similar_query("Lizardscale Boots", &f, STRICT, f.len(), false);
+        let q = similar_query(Scope::Base("Lizardscale Boots"), &f, STRICT, f.len(), false);
         assert_eq!(q["query"]["type"], "Lizardscale Boots");
         assert_eq!(q["query"]["stats"][0]["type"], "and");
         assert_eq!(q["query"]["stats"][0]["filters"][0]["value"]["min"], 58.0);
         assert_eq!(q["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"], "false");
-        let loose = similar_query("Lizardscale Boots", &f, LOOSE, 2, false);
+        let loose = similar_query(Scope::Category("armour.boots"), &f, LOOSE, 2, false);
+        assert!(loose["query"].get("type").is_none());
+        assert_eq!(loose["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "armour.boots");
         assert_eq!(loose["query"]["stats"][0]["type"], "count");
         assert_eq!(loose["query"]["stats"][0]["value"]["min"], 2);
         assert_eq!(loose["query"]["stats"][0]["filters"][2]["value"]["min"], 9.0);
