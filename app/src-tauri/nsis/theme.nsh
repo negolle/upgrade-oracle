@@ -10,7 +10,6 @@
 !define UO_BG "100e0c"
 !define UO_FIELD "0b0908"
 !define UO_TEXT "c9c0af"
-!define UO_MUTED "9b9181"
 !define UO_GOLD "d4bd8a"
 ; COLORREF (0x00BBGGRR) for the progress bar messages.
 !define UO_GOLD_REF 0x008abdd4
@@ -32,19 +31,11 @@
 !macroend
 
 !macro UO_THEME_FUNCTIONS UN
-  ; Window around the pages: background and the branding line at the bottom.
+  ; Window around the pages. The branding line at the bottom stays empty (see
+  ; BrandingText in installer.nsi): Windows draws it engraved, whatever the colors.
   Function ${UN}UoGuiInit
     Push $0
     SetCtlColors $HWNDPARENT ${UO_TEXT} ${UO_BG}
-    ; The branding text at the bottom is a disabled static, which Windows draws
-    ; engraved (white shadow) whatever the colors: blank the one behind (1028) and
-    ; enable MUI's copy (1256) so it takes the theme color.
-    GetDlgItem $0 $HWNDPARENT 1028
-    SetCtlColors $0 ${UO_BG} ${UO_BG}
-    SendMessage $0 ${WM_SETTEXT} 0 "STR:"
-    GetDlgItem $0 $HWNDPARENT 1256
-    EnableWindow $0 1
-    SetCtlColors $0 ${UO_MUTED} ${UO_BG}
     Pop $0
   FunctionEnd
 
