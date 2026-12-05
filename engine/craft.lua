@@ -615,8 +615,61 @@ function M.analyze(p)
 	return result
 end
 
+--- "Is it worth equipping?" for any equipable item, uniques and corrupted items included.
+--- params: { text, statWeights = { dps, ehp, move }, slot? }
+function M.compare(p)
+	assert(type(p.text) == "string" and p.text ~= "", "text is required")
+	local text = p.text:gsub("\r", "")
+	local item = new("Item"):Item(text)
+	if not item.base then
+		error("não reconheci este item (base desconhecida)")
+	end
+	local result = {
+		item = {
+			name = item.title and (item.title .. ", " .. item.baseName) or item.name, base = item.baseName,
+			type = item.type, rarity = item.rarity, itemLevel = item.itemLevel or 1,
+			levelReq = item.requirements and item.requirements.level or 0,
+			corrupted = item.corrupted or false, mirrored = item.mirrored or false,
+		},
+		charLevel = build and build.characterLevel,
+		buildLoaded = false,
+	}
+	local buildLoaded = build and build.itemsTab and #(build.itemsTab.orderedSlots or {}) > 0 and p.useBuild ~= false
+	if not buildLoaded then return result end
+	local wDps = (p.statWeights and p.statWeights.dps) or 1
+	local wEhp = (p.statWeights and p.statWeights.ehp) or 0.5
+	local wMove = (p.statWeights and p.statWeights.move) or 0.5
+	local calcFunc, baseOut = build.calcsTab:GetMiscCalculator()
+	local base = pick(baseOut)
+	local dpsKey = (base.FullDPS or 0) > 0 and "FullDPS" or "CombinedDPS"
+	local best
+	for _, s in ipairs(p.slot and { p.slot } or slotsFor(item)) do
+		if build.itemsTab.slots[s] then
+			local st = pick(calcFunc({ repSlotName = s, repItem = item }))
+			local dps = pct(st[dpsKey], base[dpsKey])
+			local ehp = pct(st.TotalEHP, base.TotalEHP)
+			local move = 100 * ((st.MovementSpeedMod or 1) - (base.MovementSpeedMod or 1))
+			local g = dps * wDps + ehp * wEhp + move * wMove
+			if not best or g > best.gain then best = { slot = s, stats = st, gain = g, dps = dps, ehp = ehp } end
+		end
+	end
+	if not best then return result end
+	local diff = {}
+	for _, k in ipairs(STAT_KEYS) do
+		local a, b = best.stats[k], base[k]
+		if a and b and a ~= b then diff[k] = a - b end
+	end
+	result.buildLoaded = true
+	result.slot = best.slot
+	result.current = { gain = best.gain, dpsPct = best.dps, ehpPct = best.ehp, diff = diff }
+	local equipped = build.itemsTab.slots[best.slot] and build.itemsTab.items[build.itemsTab.slots[best.slot].selItemId]
+	result.equipped = equipped and { name = equipped.name, base = equipped.baseName } or nil
+	return result
+end
+
 function M.register(handlers)
 	handlers.craft_analyze = M.analyze
+	handlers.equip_compare = M.compare
 end
 
 return M
