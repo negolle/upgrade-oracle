@@ -27,12 +27,13 @@ struct AppState {
 }
 
 impl AppState {
-    async fn engine(&self) -> Result<Arc<Engine>, String> {
+    async fn engine(&self, app: &AppHandle) -> Result<Arc<Engine>, String> {
         let mut guard = self.engine.lock().await;
         if let Some(e) = guard.as_ref() {
             return Ok(e.clone());
         }
-        let cfg = EngineConfig::discover().map_err(|e| format!("{e:#}"))?;
+        let resources = app.path().resource_dir().ok();
+        let cfg = EngineConfig::locate(resources.as_deref()).map_err(|e| format!("{e:#}"))?;
         let engine = Arc::new(Engine::start(&cfg).await.map_err(|e| format!("{e:#}"))?);
         *guard = Some(engine.clone());
         Ok(engine)
@@ -41,9 +42,9 @@ impl AppState {
 
 /// Decodes a build code and loads it into PoB. Returns class, main skill, stats and items.
 #[tauri::command]
-async fn import_build(state: State<'_, AppState>, code: String) -> Result<Value, String> {
+async fn import_build(app: AppHandle, state: State<'_, AppState>, code: String) -> Result<Value, String> {
     let xml = buildcode::decode(&code).map_err(|e| format!("{e:#}"))?;
-    let engine = state.engine().await?;
+    let engine = state.engine(&app).await?;
     let mut build = engine.call("load_build", json!({ "xml": xml })).await.map_err(|e| format!("{e:#}"))?;
     build["pobVersion"] = json!(engine.pob_version);
     Ok(build)
@@ -66,7 +67,7 @@ async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: Ana
         return Err("uma análise já está rodando".into());
     }
     state.cancel.store(false, Ordering::SeqCst);
-    let engine = match state.engine().await {
+    let engine = match state.engine(&app).await {
         Ok(e) => e,
         Err(e) => {
             state.running.store(false, Ordering::SeqCst);

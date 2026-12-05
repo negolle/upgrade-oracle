@@ -33,7 +33,9 @@ Como funciona cada slot:
 4. Pontuação = (% DPS × peso DPS + % EHP × peso defesa) ÷ preço em exalt. Avisos quando uma resistência sai do teto ou falta atributo para os requisitos.
 5. A fila respeita os cabeçalhos `X-Rate-Limit-*`, deixa uma requisição de folga em cada janela e para tudo em caso de 429 ou falta de conexão.
 
-Pendências conhecidas: a cotação das moedas é uma tabela fixa e aproximada (`analysis::default_rates`), ainda não há login, e o app empacotado ainda não traz o LuaJIT junto.
+Instalador Windows: o workflow `.github/workflows/windows.yml` compila o LuaJIT (no mesmo commit que o PoB usa) e o `lua-utf8`, roda os testes com o PoB no Windows e gera o instalador NSIS como artefato `upgrade-oracle-windows`. O `scripts/stage-engine.mjs` copia para o app só o que o PoB precisa para calcular (sem imagens: ~50 MB em vez de ~400 MB).
+
+Pendências conhecidas: a cotação das moedas é uma tabela fixa e aproximada (`analysis::default_rates`).
 
 ## Fase 0 (prova de conceito)
 

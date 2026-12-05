@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "node ../scripts/stage-engine.mjs && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -23,13 +23,19 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "resources": {
+      "resources/engine/": "engine/"
+    },
+    "shortDescription": "Upgrades de itens do trade do PoE2 para a sua build do Path of Building"
   }
 }

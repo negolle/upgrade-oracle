@@ -1,0 +1,78 @@
+name: Windows
+
+# Builds the Windows installer with LuaJIT, lua-utf8 and a slim copy of Path of Building
+# inside, and runs the engine tests on Windows. The installer is attached to the run as
+# an artifact named "upgrade-oracle-windows".
+on:
+  push:
+    branches: [main, "fase-*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # LuaJIT commit pinned by PathOfBuilding-SimpleGraphic (vcpkg port 2026-07-20).
+  LUAJIT_REF: 2460b3ff93a1c955de3d62cfc825de7d68dc272e
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Compilar LuaJIT e lua-utf8
+        shell: pwsh
+        run: |
+          git clone https://github.com/LuaJIT/LuaJIT.git $env:RUNNER_TEMP\LuaJIT
+          git -C $env:RUNNER_TEMP\LuaJIT checkout $env:LUAJIT_REF
+          Push-Location $env:RUNNER_TEMP\LuaJIT\src
+          cmd /c msvcbuild.bat
+          if ($LASTEXITCODE -ne 0) { throw "msvcbuild falhou" }
+          Pop-Location
+          git clone --depth 1 https://github.com/starwing/luautf8.git $env:RUNNER_TEMP\luautf8
+          $bin = "$env:RUNNER_TEMP\engine-bin"
+          New-Item -ItemType Directory -Force $bin | Out-Null
+          Copy-Item $env:RUNNER_TEMP\LuaJIT\src\luajit.exe, $env:RUNNER_TEMP\LuaJIT\src\lua51.dll $bin
+          Push-Location $env:RUNNER_TEMP\luautf8
+          cl /nologo /O2 /LD /I"$env:RUNNER_TEMP\LuaJIT\src" lutf8lib.c "$env:RUNNER_TEMP\LuaJIT\src\lua51.lib" /Fe:"$bin\lua-utf8.dll"
+          if ($LASTEXITCODE -ne 0) { throw "lua-utf8 falhou" }
+          Pop-Location
+          & "$bin\luajit.exe" -e "local x = 1; x += 1; print('luajit ok', x)"
+          "UO_ENGINE_BIN=$bin" | Out-File -Append $env:GITHUB_ENV
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Instalar dependências do front
+        working-directory: app
+        run: npm ci
+
+      - name: Preparar engine
+        run: node scripts/stage-engine.mjs
+
+      - name: Testes (inclui PoB rodando no Windows)
+        working-directory: app/src-tauri
+        shell: pwsh
+        env:
+          UO_LUAJIT: ${{ env.UO_ENGINE_BIN }}\luajit.exe
+        run: cargo test -- --include-ignored
+
+      - name: Gerar instalador
+        working-directory: app
+        run: npx tauri build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-oracle-windows
+          path: app/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error

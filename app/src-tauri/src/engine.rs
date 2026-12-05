@@ -22,6 +22,24 @@ pub struct EngineConfig {
 }
 
 impl EngineConfig {
+    /// Packaged app: files staged by scripts/stage-engine.mjs under `<resources>/engine`.
+    /// Falls back to the repository layout for development.
+    pub fn locate(resource_dir: Option<&Path>) -> Result<Self> {
+        if let Some(dir) = resource_dir {
+            let engine = dir.join("engine");
+            let pob_src = engine.join("pob").join("src");
+            if pob_src.join("HeadlessWrapper.lua").exists() {
+                let exe = if cfg!(windows) { "luajit.exe" } else { "luajit" };
+                let bundled = engine.join("bin").join(exe);
+                let luajit = std::env::var_os("UO_LUAJIT")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| if bundled.exists() { bundled } else { PathBuf::from(exe) });
+                return Ok(Self { luajit, pob_src, bridge: engine.join("bridge.lua") });
+            }
+        }
+        Self::discover()
+    }
+
     /// Development defaults: the repository layout, overridable with
     /// `UO_LUAJIT`, `UO_POB_DIR` and `UO_BRIDGE`.
     pub fn discover() -> Result<Self> {
@@ -69,10 +87,21 @@ impl Engine {
             runtime_lua.display(),
             std::env::var("LUA_PATH").unwrap_or_else(|_| ";".into())
         );
-        let mut child = Command::new(&cfg.luajit)
-            .arg(&cfg.bridge)
-            .current_dir(&cfg.pob_src)
-            .env("LUA_PATH", lua_path)
+        let mut cmd = Command::new(&cfg.luajit);
+        cmd.arg(&cfg.bridge).current_dir(&cfg.pob_src).env("LUA_PATH", lua_path);
+        // Bundled C modules (lua-utf8) live next to the LuaJIT binary. On Windows LuaJIT
+        // already searches the executable's folder; elsewhere point LUA_CPATH at it.
+        if !cfg!(windows) && std::env::var_os("LUA_CPATH").is_none() {
+            if let Some(bin) = cfg.luajit.parent().filter(|p| !p.as_os_str().is_empty()) {
+                cmd.env("LUA_CPATH", format!("{}/?.so;;", bin.display()));
+            }
+        }
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
