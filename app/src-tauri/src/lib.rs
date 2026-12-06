@@ -70,8 +70,7 @@ struct AppState {
     /// Enemy chosen by a preset (campaign/maps: "None", bossing: "Pinnacle"); None keeps the
     /// build's own setting. Applied again to every build loaded and after a restart.
     enemy: std::sync::Mutex<Option<String>>,
-    /// Held while a build or an enemy is being loaded into PoB. A search starting meanwhile
-    /// waits for it, so it never runs half on the old build and half on the new one.
+    /// Protege a troca de build ou inimigo e a simulação de compras do início de uma busca.
     build_change: Mutex<()>,
 }
 
@@ -257,6 +256,10 @@ async fn simulate_purchase(app: AppHandle, state: State<'_, AppState>, swaps: Ve
     if swaps.is_empty() {
         return Err("nada para simular".into());
     }
+    let _change = state.build_change.lock().await;
+    if state.running.load(Ordering::SeqCst) {
+        return Err("aguarde o fim da busca para simular a compra".into());
+    }
     let engine = state.engine(&app).await?;
     let list: Vec<Value> = swaps.iter().map(|s| json!({ "slot": s.slot, "item": s.item })).collect();
     let sim = engine.call("compare_set", json!({ "swaps": list })).await.map_err(|e| format!("{e:#}"))?;
@@ -355,7 +358,7 @@ async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: Ana
         return Err("uma análise já está rodando".into());
     }
     state.cancel.store(false, Ordering::SeqCst);
-    // A build or an enemy still loading finishes first; any later change is refused (running).
+    // Uma troca de build, de inimigo ou simulação de compra em curso termina primeiro.
     drop(state.build_change.lock().await);
     let engine = match state.engine(&app).await {
         Ok(e) => e,
@@ -377,6 +380,7 @@ async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: Ana
         };
         let _ = analysis.run(options, emit).await;
         running.store(false, Ordering::SeqCst);
+        let _ = app.emit("analysis", Progress::Done);
     });
     Ok(())
 }

@@ -64,24 +64,20 @@ export interface TargetStats {
   chaosRes: number;
 }
 
-const TARGET_LABEL: Record<keyof Targets, string> = { life: "vida", energyShield: "escudo de energia", chaosRes: "resistência a caos" };
+export const TARGET_LABEL: Record<keyof Targets, string> = { life: "vida", energyShield: "escudo de energia", chaosRes: "resistência a caos" };
+const TARGET_KEYS = Object.keys(TARGET_LABEL) as (keyof Targets)[];
+
+export function brokenTargets(diff: TargetStats, goals: Targets, base: TargetStats): (keyof Targets)[] {
+  return TARGET_KEYS.filter((k) => goals[k] > 0 && diff[k] < 0 && base[k] + diff[k] < goals[k]);
+}
 
 /**
  * Targets an item breaks (the build meets it now and would fall below, or misses it already and
  * would fall further) and unmet targets it moves towards.
  */
 export function targetEffects(u: TargetStats, goals: Targets, base: TargetStats): { breaks: string[]; helps: string[] } {
-  const diff: TargetStats = { life: u.life, energyShield: u.energyShield, chaosRes: u.chaosRes };
-  const breaks: string[] = [];
-  const helps: string[] = [];
-  for (const k of Object.keys(TARGET_LABEL) as (keyof Targets)[]) {
-    const goal = goals[k];
-    if (!(goal > 0)) continue;
-    const before = base[k];
-    const after = before + diff[k];
-    if (after < goal && diff[k] < 0) breaks.push(TARGET_LABEL[k]);
-    else if (before < goal && diff[k] > 0) helps.push(TARGET_LABEL[k]);
-  }
+  const breaks = brokenTargets(u, goals, base).map((k) => TARGET_LABEL[k]);
+  const helps = TARGET_KEYS.filter((k) => goals[k] > 0 && base[k] < goals[k] && u[k] > 0).map((k) => TARGET_LABEL[k]);
   return { breaks, helps };
 }
 
@@ -186,6 +182,17 @@ export interface Plan {
   ehpPct: number;
 }
 
+export function summarizePlan(picks: Ranked[]): Plan {
+  const sum = (f: (u: Ranked) => number) => picks.reduce((s, u) => s + f(u), 0);
+  return {
+    picks,
+    costDiv: sum((u) => u.priceDiv ?? 0),
+    gain: sum((u) => u.gain),
+    dpsPct: sum((u) => u.dpsPct),
+    ehpPct: sum((u) => u.ehpPct),
+  };
+}
+
 /**
  * The best purchase for a total budget: at most one item per slot, the largest total gain
  * whose prices add up to the budget (a small knapsack over 1/20 div steps). Gains are added,
@@ -198,8 +205,8 @@ export const PLAN_MIN_PER_DIV = 1;
 const RINGS = ["Ring 1", "Ring 2"];
 
 /**
- * With `targets`, the items together must keep the build on its defence targets: two pieces
- * that each take 150 life from a build 200 over its target pass alone, not together.
+ * Com metas, a soma dos deltas individuais ajuda a escolher o candidato inicial.
+ * O conjunto final passa pela simulação no PoB.
  */
 export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: Targets; base: TargetStats }): Plan | null {
   if (!(totalDiv > 0)) return null;
@@ -285,9 +292,7 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
       energyShield: items.reduce((s, u) => s + u.energyShield, 0),
       chaosRes: items.reduce((s, u) => s + u.chaosRes, 0),
     };
-    return (Object.keys(TARGET_LABEL) as (keyof Targets)[]).filter(
-      (k) => targets.goals[k] > 0 && together[k] < 0 && targets.base[k] + together[k] < targets.goals[k],
-    );
+    return brokenTargets(together, targets.goals, targets.base);
   };
   // Busca limitada: parte do melhor sem restrição e, se quebra uma meta, tenta de novo sem cada
   // peça que tira daquele atributo; fica com o melhor conjunto válido entre todos os testados.
@@ -350,13 +355,5 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
     }
     if (set.length && !brokenBy(set)?.length) picks = set;
   }
-  if (!picks.length) return null;
-  const sum = (f: (u: Ranked) => number) => picks.reduce((s, u) => s + f(u), 0);
-  return {
-    picks,
-    costDiv: sum((u) => u.priceDiv ?? 0),
-    gain: sum((u) => u.gain),
-    dpsPct: sum((u) => u.dpsPct),
-    ehpPct: sum((u) => u.ehpPct),
-  };
+  return picks.length ? summarizePlan(picks) : null;
 }

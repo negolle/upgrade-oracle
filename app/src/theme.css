@@ -974,8 +974,9 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
 .plan-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; font-family: var(--display); font-size: 14px; color: var(--ink-2); letter-spacing: .04em; }
 .plan-title b { font-size: 16px; color: var(--gold-hi); font-weight: 600; }
 .plan-items { display: flex; flex-wrap: wrap; gap: 6px 10px; }
-.plan-item { padding: 4px 9px; border: 1px solid var(--line-2); background: #0b0a09; font-size: 13px; color: var(--ink); cursor: pointer; }
-.plan-item:hover { border-color: var(--gold-dim); }
+.plan-item { padding: 4px 9px; border: 1px solid var(--line-2); background: #0b0a09; font-size: 13px; color: var(--ink); }
+.plan-item[title] { cursor: pointer; }
+.plan-item[title]:hover { border-color: var(--gold-dim); }
 .plan-item em { font-style: normal; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin-right: 4px; }
 .plan-item b { color: var(--good); font-weight: 600; }
 .plan-item i { font-style: normal; color: var(--ink-3); }
@@ -992,3 +993,13 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
 .results.dim .up:hover { opacity: 1; }
 .empty-list { margin: 14px 4px; }
 .sheet-note { margin: 10px 0 0; }
+
+.resale-history summary {
+  cursor: pointer; color: var(--gold-hi); font-family: var(--display); font-size: 15px; font-weight: 600;
+}
+.resale-history summary .muted { font-family: var(--text); font-weight: 400; }
+.resale-history h4 { margin: 14px 0 6px; color: var(--gold-hi); }
+.resale-list { display: grid; gap: 6px; list-style: none; padding: 0; margin: 0; }
+.resale-entry { display: grid; gap: 5px; padding: 8px 12px; border: 1px solid var(--line); }
+.flip-list > .resale-entry { margin-bottom: 10px; }
+.resale-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }

@@ -72,6 +72,8 @@ export interface Upgrade {
   coldRes: number;
   lightningRes: number;
   chaosRes: number;
+  /** Variação da sobra de caos acima do teto, em pontos percentuais. */
+  chaosResOverCap?: number;
   warnings: string[];
   /** Breaks an attribute requirement: in the game that item or gem stops working. */
   unusable: boolean;

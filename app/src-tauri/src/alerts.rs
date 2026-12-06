@@ -194,6 +194,7 @@ mod tests {
             cold_res: 0.0,
             lightning_res: 0.0,
             chaos_res: 0.0,
+            chaos_res_over_cap: 0.0,
             warnings: vec![],
             unusable: false,
             unsupported: vec![],

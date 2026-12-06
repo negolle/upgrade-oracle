@@ -638,6 +638,8 @@ function App() {
                   minGain={minGain}
                   divineEx={divineEx}
                   weights={{ dps: dpsWeight, ehp: ehpWeight }}
+                  goals={targets?.goals}
+                  simulationPaused={running || !!importing || presetBusy}
                   trends={priceTrends}
                 />
               )}

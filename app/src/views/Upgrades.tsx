@@ -2,9 +2,10 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { shortfalls, type Wallet } from "../lib/wallet";
 import type { Trend } from "../lib/history";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Upgrade } from "../lib/types";
-import type { Plan, Ranked, SortMode } from "../lib/rank";
+import type { Plan, Ranked, SortMode, Targets } from "../lib/rank";
+import { validatePurchase, type PurchaseSim, type PurchaseValidation } from "../lib/purchasePlan";
 import { CURRENCY_LABELS, SLOT_LABELS, fmtNum } from "../lib/format";
 import { RARITY_COLOR, parseItemText } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
@@ -23,6 +24,7 @@ const SLOT_KIND: Record<string, SilhouetteKind> = {
 };
 
 const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"];
+const NO_GOALS: Targets = { life: 0, energyShield: 0, chaosRes: 0 };
 
 type Gain = { key: string; value: string; label: string; good: boolean; cls: string };
 
@@ -57,13 +59,15 @@ export function fmtDiv(div: number, divineEx: number) {
 }
 
 export function UpgradeList({
-  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, planBudget, wallet, minGain, divineEx, weights, trends,
+  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, planBudget, wallet, minGain, divineEx, weights, goals, simulationPaused, trends,
 }: {
   trends: Trend[];
   planBudget: number;
   wallet: Wallet | null;
   liveRates?: boolean;
   weights: { dps: number; ehp: number };
+  goals?: Targets;
+  simulationPaused: boolean;
   upgrades: Ranked[];
   filter: string;
   setFilter: (s: string) => void;
@@ -103,7 +107,9 @@ export function UpgradeList({
           ))}
         </nav>
       </header>
-      {plan && plan.picks.length > 0 && <PlanCard plan={plan} budgetDiv={planBudget} divineEx={divineEx} weights={weights} wallet={wallet} />}
+      {plan && plan.picks.length > 0 && (
+        <PlanCard plan={plan} budgetDiv={planBudget} divineEx={divineEx} weights={weights} wallet={wallet} goals={goals ?? NO_GOALS} paused={simulationPaused} />
+      )}
       <nav className="subtabs" role="tablist">
         <button role="tab" aria-selected={filter === "all"} className={filter === "all" ? "on" : ""} onClick={() => setFilter("all")}>
           Todos
@@ -205,47 +211,53 @@ function whyHidden(u: Ranked, minGain: number, divineEx: number): string {
   }
 }
 
-type PurchaseSim = {
-  dpsPct: number;
-  ehpPct: number;
-  gain: number;
-  life: number;
-  fireRes: number;
-  coldRes: number;
-  lightningRes: number;
-  chaosRes: number;
-  warnings: string[];
-  unusable: boolean;
-};
+function PlanCard({ plan, budgetDiv, divineEx, weights: { dps, ehp }, wallet, goals, paused }: {
+  plan: Plan;
+  budgetDiv: number;
+  divineEx: number;
+  weights: { dps: number; ehp: number };
+  wallet: Wallet | null;
+  goals: Targets;
+  paused: boolean;
+}) {
+  const [retry, setRetry] = useState(0);
+  const request = useMemo(() => paused ? null : { plan, goals, dps, ehp, retry }, [plan, goals, dps, ehp, paused, retry]);
+  const [sim, setSim] = useState<{ request: typeof request; outcome: PurchaseValidation } | null>(null);
+  const pending = useRef(Promise.resolve());
+  useEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      // Deixa a chamada anterior devolver o motor antes de iniciar outra.
+      pending.current = pending.current.then(async () => {
+        const outcome = await validatePurchase(request.plan, request.goals, (picks) => invoke<PurchaseSim>("simulate_purchase", {
+          swaps: picks.map((u) => ({ slot: u.slot, item: u.itemText })),
+          dpsWeight: request.dps,
+          ehpWeight: request.ehp,
+        }), controller.signal);
+        if (outcome && !controller.signal.aborted) setSim({ request, outcome });
+      });
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [request]);
 
-function PlanCard({ plan, budgetDiv, divineEx, weights, wallet }: { plan: Plan; budgetDiv: number; divineEx: number; weights: { dps: number; ehp: number }; wallet: Wallet | null }) {
-  const short = wallet ? shortfalls(plan.picks, wallet) : [];
-  // The real total of the purchase, from PoB with every item in place (null until asked).
-  const key = plan.picks.map((u) => `${u.slot}:${u.listingId}`).join("|") + `|${weights.dps}|${weights.ehp}`;
-  const [sim, setSim] = useState<{ key: string; result?: PurchaseSim; error?: string; busy?: boolean } | null>(null);
-  const current = sim?.key === key ? sim : null;
-  const simulate = () => {
-    setSim({ key, busy: true });
-    invoke<PurchaseSim>("simulate_purchase", {
-      swaps: plan.picks.map((u) => ({ slot: u.slot, item: u.itemText })),
-      dpsWeight: weights.dps,
-      ehpWeight: weights.ehp,
-    })
-      .then((result) => setSim({ key, result }))
-      .catch((e) => setSim({ key, error: String(e) }));
-  };
-  const r = current?.result;
+  const current = sim?.request === request ? sim.outcome : null;
+  const validated = current?.validated;
+  const shown = current ? validated?.plan : plan;
+  const short = wallet && validated ? shortfalls(validated.plan.picks, wallet) : [];
+  const r = validated?.result;
   return (
     <div className="plan">
       <span className="plan-title">
-        Melhor compra com até {fmtDiv(budgetDiv, divineEx)}
-        <b>
-          {r ? `+${fmtNum(r.gain, 1)}%` : `≈ +${fmtNum(plan.gain, 1)}%`} por {fmtDiv(plan.costDiv, divineEx)}
-        </b>
+        {validated && current?.issues.length ? "Compra alternativa validada" : "Plano de compra"} com até {fmtDiv(budgetDiv, divineEx)}
+        {shown && <b>{r ? signed(r.gain) : `≈ ${signed(shown.gain)}`}% por {fmtDiv(shown.costDiv, divineEx)}</b>}
       </span>
       <span className="plan-items">
-        {plan.picks.map((u) => (
-          <span key={`${u.slot}-${u.listingId}`} className="plan-item" onClick={() => openUrl(u.tradeUrl)} title="Abrir a busca no trade">
+        {shown?.picks.map((u) => (
+          <span key={`${u.slot}-${u.listingId}`} className="plan-item" onClick={validated ? () => openUrl(u.tradeUrl) : undefined} title={validated ? "Abrir a busca no trade" : undefined}>
             <em>{SLOT_LABELS[u.slot] ?? u.slot}</em> {parseItemText(u.itemText, u.name).title || u.name}{" "}
             <b>+{fmtNum(u.gain, 1)}%</b> <i>{u.priceDiv != null ? fmtDiv(u.priceDiv, divineEx) : "?"}</i>
           </span>
@@ -258,27 +270,29 @@ function PlanCard({ plan, budgetDiv, divineEx, weights, wallet }: { plan: Plan; 
           {" "}(os vendedores pedem nessa moeda).
         </span>
       )}
-      {r ? (
-        <span className="muted small">
-          No Path of Building, com tudo equipado junto: DPS {signed(r.dpsPct)}% · vida efetiva {signed(r.ehpPct)}%
-          {Math.abs(r.life) >= 1 ? ` · vida ${signed(r.life, 0)}` : ""}
-          {r.warnings.length > 0 && <span className="warn"> · {r.warnings.join("; ")}</span>}
-        </span>
-      ) : (
-        <span className="muted small">
-          DPS +{fmtNum(plan.dpsPct, 1)}% · vida efetiva +{fmtNum(plan.ehpPct, 1)}%
-          {plan.picks.length > 1 ? ", somando os itens um a um." : "."}
-          {plan.picks.length > 1 && (
-            <>
-              {" "}
-              <button className="btn small" disabled={current?.busy} onClick={simulate} title="Equipa todos os itens do plano juntos no Path of Building">
-                {current?.busy ? "Simulando…" : "Simular juntos"}
-              </button>
-            </>
-          )}
-          {current?.error && <span className="warn"> {current.error}</span>}
-        </span>
-      )}
+      <div className="muted small" role="status">
+        {!!current?.issues.length && <div className="warn">A simulação detectou problemas com {current.issues.join(", ")}.</div>}
+        {r && (
+          <div>
+            Simulado em conjunto no PoB · DPS {signed(r.dpsPct)}% · vida efetiva {signed(r.ehpPct)}%
+            {` · vida ${signed(r.life, 0)} · escudo de energia ${signed(r.energyShield, 0)} · res. caos ${signed(r.chaosRes, 0)} p.p.`}
+            {r.warnings.length > 0 && <span className="warn"> · {r.warnings.join(" · ")}</span>}
+          </div>
+        )}
+        {!current && (
+          <div>
+            Estimativa das trocas isoladas · DPS {signed(plan.dpsPct)}% · vida efetiva {signed(plan.ehpPct)}%
+            {paused ? " · Aguardando o motor ficar livre." : " · Validando no PoB…"}
+          </div>
+        )}
+        {current?.error && (
+          <div className="warn">
+            Falha ao validar no PoB. {current.error}{" "}
+            <button className="btn small" onClick={() => setRetry((n) => n + 1)}>Tentar de novo</button>
+          </div>
+        )}
+        {current && !validated && !current.error && <div className="warn">Nenhum dos conjuntos testados foi validado.</div>}
+      </div>
     </div>
   );
 }

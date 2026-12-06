@@ -54,6 +54,7 @@ pub struct Upgrade {
     pub cold_res: f64,
     pub lightning_res: f64,
     pub chaos_res: f64,
+    pub chaos_res_over_cap: f64,
     pub warnings: Vec<String>,
     /// The build would stop meeting an attribute requirement: in the game that item or gem
     /// stops working, so the gain PoB shows is not real.
@@ -183,7 +184,15 @@ pub fn worth_keeping(base: &Value, stats: &Value, gain: f64) -> bool {
     gain > 0.0 || dps > 0.05 || ehp > 0.05
 }
 
-/// A whole purchase simulated at once in PoB (every item in its slot together).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurchaseDefence {
+    pub life: f64,
+    pub energy_shield: f64,
+    pub chaos_res: f64,
+}
+
+/// Compra simulada no PoB com todas as peças equipadas ao mesmo tempo.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PurchaseSim {
@@ -192,10 +201,12 @@ pub struct PurchaseSim {
     /// Weighted like the list.
     pub gain: f64,
     pub life: f64,
+    pub energy_shield: f64,
     pub fire_res: f64,
     pub cold_res: f64,
     pub lightning_res: f64,
     pub chaos_res: f64,
+    pub base: PurchaseDefence,
     pub warnings: Vec<String>,
     /// Together the items break an attribute requirement.
     pub unusable: bool,
@@ -221,10 +232,16 @@ pub fn purchase_sim(sim: &Value, dps_weight: f64, ehp_weight: f64) -> PurchaseSi
         ehp_pct: pct(num(d, "TotalEHP"), num(base, "TotalEHP")),
         gain,
         life: num(d, "Life"),
+        energy_shield: num(d, "EnergyShield"),
         fire_res: num(d, "FireResist"),
         cold_res: num(d, "ColdResist"),
         lightning_res: num(d, "LightningResist"),
         chaos_res: num(d, "ChaosResist"),
+        base: PurchaseDefence {
+            life: num(base, "Life"),
+            energy_shield: num(base, "EnergyShield"),
+            chaos_res: num(base, "ChaosResist"),
+        },
         unusable: breaks_requirements(&warnings),
         warnings,
     }
@@ -307,7 +324,6 @@ impl Analysis {
                 }
             }
         }
-        emit(Progress::Done);
         Ok(())
     }
 
@@ -590,6 +606,7 @@ fn upgrade_of(slot: &str, listing: &Value, base: &Value, result: &Value, opts: &
         cold_res: num(d, "ColdResist"),
         lightning_res: num(d, "LightningResist"),
         chaos_res: num(d, "ChaosResist"),
+        chaos_res_over_cap: num(d, "ChaosResistOverCap"),
         warnings,
         unusable,
         unsupported: result["unsupported"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(String::from)).collect(),
@@ -634,14 +651,31 @@ mod tests {
         // Two items that each give +10% DPS: together +21% (more multipliers), and the
         // pair also costs 20 dexterity the build needs.
         let sim = json!({
-            "base": { "CombinedDPS": 100.0, "TotalEHP": 1000.0, "Dex": 100, "ReqDex": 90, "FireResist": 75 },
-            "stats": { "CombinedDPS": 121.0, "TotalEHP": 1000.0, "Dex": 80, "ReqDex": 90, "FireResist": 75 },
-            "diff": { "CombinedDPS": 21.0, "TotalEHP": 0.0, "Dex": -20 },
+            "base": { "CombinedDPS": 100.0, "TotalEHP": 1000.0, "Dex": 100, "ReqDex": 90, "Life": 4000, "EnergyShield": 500, "ChaosResist": 75 },
+            "stats": { "CombinedDPS": 121.0, "TotalEHP": 1000.0, "Dex": 80, "ReqDex": 90, "Life": 4050, "EnergyShield": 380, "ChaosResist": 65 },
+            "diff": { "CombinedDPS": 21.0, "TotalEHP": 0.0, "Dex": -20, "Life": 50, "EnergyShield": -120, "ChaosResist": -10 },
         });
         let s = purchase_sim(&sim, 1.0, 0.5);
         assert!((s.dps_pct - 21.0).abs() < 1e-9);
         assert!((s.gain - 21.0).abs() < 1e-9);
         assert!(s.unusable, "{:?}", s.warnings);
+        let payload = serde_json::to_value(s).unwrap();
+        assert_eq!(payload["base"], json!({ "life": 4000.0, "energyShield": 500.0, "chaosRes": 75.0 }));
+        assert_eq!(payload["life"], json!(50.0));
+        assert_eq!(payload["energyShield"], json!(-120.0));
+        assert_eq!(payload["chaosRes"], json!(-10.0));
+    }
+
+    #[test]
+    fn upgrade_reports_chaos_over_cap_loss() {
+        let base = json!({ "CombinedDPS": 100.0, "ChaosResist": 75, "ChaosResistOverCap": 20 });
+        let result = json!({
+            "stats": { "CombinedDPS": 110.0, "ChaosResist": 75, "ChaosResistOverCap": 5 },
+            "diff": { "CombinedDPS": 10.0, "ChaosResist": 0, "ChaosResistOverCap": -15 },
+        });
+        let upgrade = upgrade_of("Boots", &json!({}), &base, &result, &opts(), trade::Tier::Cheap, "").unwrap();
+        assert_eq!(upgrade.chaos_res, 0.0);
+        assert_eq!(upgrade.chaos_res_over_cap, -15.0);
     }
 
     #[test]
