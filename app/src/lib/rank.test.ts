@@ -1,7 +1,7 @@
 // Run with: npm test (Node 22.6+ strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bestPlan, rankUpgrades, upgradeListState } from "./rank.ts";
+import { bestPlan, overheadDiv, rankUpgrades, upgradeListState, valueLeaders, weightedGains } from "./rank.ts";
 import type { Upgrade } from "./types.ts";
 
 test("a troca de foco mantém o painel sem aviso de filtro até chegarem candidatos", () => {
@@ -18,6 +18,35 @@ function up(slot: string, id: string, gain: number, priceEx: number): Upgrade {
     tradeUrl: "", listingId: id, whisper: null,
   };
 }
+
+test("explica a nota com os pesos atuais, preço em div e desempate por ganho", () => {
+  const leader = { ...up("Helmet", "líder", 15, 400), ehpPct: -3 };
+  const next = up("Boots", "segundo", 10, 300);
+  const items = [next, leader];
+  const opts = { divineEx: 200, budgetDiv: 10, minGain: 1, sort: "price", weights: { dps: 1, ehp: 1 } } as const;
+  const ranked = rankUpgrades(items, opts);
+  assert.equal(ranked[0].listingId, next.listingId);
+  const [a, b] = valueLeaders(ranked);
+  assert.deepEqual([a.listingId, b.listingId], [leader.listingId, next.listingId]);
+  const weighted = weightedGains(a, opts.weights);
+  assert.deepEqual(weighted, { dps: 15, ehp: -3 });
+  assert.equal(a.priceDiv, 2);
+  assert.equal(a.value, (weighted.dps + weighted.ehp) / (2 + overheadDiv(opts.budgetDiv)));
+  assert.equal(a.value, b.value);
+  const defensive = rankUpgrades(items, { ...opts, weights: { dps: 1, ehp: 2 } });
+  assert.equal(valueLeaders(defensive)[0].listingId, next.listingId);
+});
+
+test("a liderança ignora anúncios ocultos, inutilizáveis e sem cotação", () => {
+  const ranked = rankUpgrades([
+    { ...up("Helmet", "sem cotação", 25, 1), priceEx: null },
+    { ...up("Boots", "inutilizável", 99, 1), unusable: true },
+    up("Amulet", "fora do orçamento", 99, 200),
+    up("Gloves", "dentro do orçamento", 5, 5),
+  ], { divineEx: 200, budgetDiv: 0.05, minGain: 1, sort: "value" });
+  assert.deepEqual(valueLeaders(ranked).map((u) => u.listingId), ["dentro do orçamento"]);
+  assert.deepEqual(valueLeaders(ranked.filter((u) => u.slot !== "Gloves")), []);
+});
 
 test("a budget above 200 div is used whole", () => {
   const divineEx = 400;

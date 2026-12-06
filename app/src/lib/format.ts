@@ -61,8 +61,11 @@ export function describeGains(u: Upgrade): string[] {
   return parts;
 }
 
+export function formatPriceAmount(amount: number): string {
+  return String(amount).replace(".", ",");
+}
+
 export function formatPrice(u: Upgrade): string {
   const cur = CURRENCY_LABELS[u.priceCurrency] ?? u.priceCurrency;
-  const amount = Number.isInteger(u.priceAmount) ? u.priceAmount : u.priceAmount.toFixed(1);
-  return `${amount} ${cur}`;
+  return `${formatPriceAmount(u.priceAmount)} ${cur}`;
 }

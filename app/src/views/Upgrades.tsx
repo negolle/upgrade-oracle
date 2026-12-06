@@ -5,9 +5,9 @@ import type { Trend } from "../lib/history";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BuildSummary, Upgrade } from "../lib/types";
 import type { Plan, Ranked, SortMode, Targets } from "../lib/rank";
-import { upgradeListState } from "../lib/rank";
-import { validatePurchase, type PurchaseSim, type PurchaseValidation } from "../lib/purchasePlan";
-import { CURRENCY_LABELS, SLOT_LABELS, fmtNum } from "../lib/format";
+import { overheadDiv, upgradeListState, valueLeaders, weightedGains } from "../lib/rank";
+import { formatPurchasePlan, validatePurchase, type PurchaseSim, type PurchaseValidation } from "../lib/purchasePlan";
+import { CURRENCY_LABELS, SLOT_LABELS, fmtNum, formatPriceAmount } from "../lib/format";
 import { betterValue, listingKey } from "../lib/compare";
 import { milestoneDefence, milestoneKey, milestoneSwaps, milestoneUpgrade, type MilestoneSimulation } from "../lib/milestone";
 import { RARITY_COLOR, parseItemText } from "../lib/item";
@@ -64,7 +64,7 @@ export function fmtDiv(div: number, divineEx: number) {
 }
 
 export function UpgradeList({
-  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, planBudget, wallet, minGain, divineEx, weights, goals, simulationPaused, trends,
+  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, planBudget, wallet, minGain, divineEx, league, weights, goals, simulationPaused, trends,
   candidates, build, comparison, scenario, buildLevel, onCompare, onClearComparison,
 }: {
   trends: Trend[];
@@ -86,6 +86,7 @@ export function UpgradeList({
   budgetDiv: number;
   minGain: number;
   divineEx: number;
+  league: string;
   comparison: ComparedListing[];
   scenario: string;
   buildLevel?: number;
@@ -160,10 +161,10 @@ export function UpgradeList({
     pinned: comparison.some((pin) => pin.key === listingKey(u)),
     onCompare: () => onCompare(u),
   });
-  const bestValue = Math.max(0, ...visible.map((u) => u.value));
+  const [topValue, nextValue] = valueLeaders(visible);
+  const bestValue = topValue?.value ?? 0;
   // Badges only go to items that work as they are: one that breaks an attribute requirement needs another change first.
   const usable = visible.filter((u) => !u.unusable);
-  const topValue = usable.reduce<Ranked | null>((a, u) => (!a || u.value > a.value ? u : a), null);
   const topGain = usable.reduce<Ranked | null>((a, u) => (!a || u.gain > a.gain ? u : a), null);
   const count = (h: string) => hidden.filter((u) => u.hidden === h).length;
   const reasons = [
@@ -188,7 +189,7 @@ export function UpgradeList({
       {milestoneControl}
       {comparisonPanel}
       {plan && plan.picks.length > 0 && (
-        <PlanCard plan={plan} budgetDiv={planBudget} divineEx={divineEx} weights={weights} wallet={wallet} goals={goals ?? NO_GOALS} paused={simulationPaused} />
+        <PlanCard plan={plan} budgetDiv={planBudget} divineEx={divineEx} league={league} weights={weights} wallet={wallet} goals={goals ?? NO_GOALS} paused={simulationPaused} />
       )}
       <nav className="subtabs" role="tablist">
         <button role="tab" aria-selected={filter === "all"} className={filter === "all" ? "on" : ""} onClick={() => setFilter("all")}>
@@ -201,6 +202,10 @@ export function UpgradeList({
         ))}
       </nav>
       <PriceTrends trends={trends.filter((t) => filter === "all" || t.slot === filter)} divineEx={divineEx} />
+      {sort === "value" && topValue && (
+        <ValueExplanation key={JSON.stringify([filter, topValue.slot, listingKey(topValue)])}
+          leader={topValue} next={nextValue} weights={weights} fixedDiv={overheadDiv(budgetDiv)} />
+      )}
       {listState === "filtered" && (
         <p className="muted small empty-list">
           Nenhum anúncio ganha pelo menos {fmtNum(minGain)}% dentro do orçamento. Baixe o ganho mínimo ou aumente o orçamento.
@@ -237,11 +242,38 @@ export function UpgradeList({
         </div>
       )}
       <p className="muted small hint">
-        Ganhos simulados na sua build pelo próprio Path of Building. Custo-benefício = ganho ÷ (preço + {fmtNum(budgetDiv > 0 ? Math.max(0.1, budgetDiv * 0.1) : 1)} div
+        Ganhos simulados na sua build pelo próprio Path of Building. Custo-benefício = ganho ÷ (preço + {fmtNum(overheadDiv(budgetDiv))} div
         por compra), assim um ganho minúsculo quase de graça não passa na frente de um upgrade de verdade. Passe o mouse para ver o item e clique
         para abrir a busca no trade. Preços convertidos {liveRates ? "pela cotação do poe.ninja" : "com cotação aproximada"} (1 div = {Math.round(divineEx)} ex).
       </p>
     </section>
+  );
+}
+
+const valueNumber = new Intl.NumberFormat("pt-BR", { maximumSignificantDigits: 6, useGrouping: false });
+
+function ValueExplanation({ leader, next, weights, fixedDiv }: {
+  leader: Ranked; next?: Ranked; weights: { dps: number; ehp: number }; fixedDiv: number;
+}) {
+  const { dps, ehp } = weightedGains(leader, weights);
+  const points = (v: number) => `${v > 0 ? "+" : ""}${valueNumber.format(v)} p.p.`;
+  const score = (u: Ranked) => valueNumber.format(u.value);
+  const price = (u: Ranked) => u.priceDiv == null ? "preço sem cotação" : `${valueNumber.format(u.priceDiv)} div`;
+  const title = (u: Ranked) => parseItemText(u.itemText, u.name).title || u.name;
+  const tie = next && leader.value === next.value;
+  return (
+    <details className="value-explanation small">
+      <summary>Por que {title(leader)} lidera?</summary>
+      <div className="muted">
+        DPS {points(dps)} · Vida efetiva {points(ehp)} com seus pesos = {points(leader.gain)} de ganho.
+        <br />
+        Ganho ÷ ({price(leader)} de preço + {valueNumber.format(fixedDiv)} div fixos por compra) ≈ <b>{score(leader)}</b>.
+        {next && (
+          <><br />Em segundo, {title(next)} ({SLOT_LABELS[next.slot] ?? next.slot}) ganha {points(next.gain)} por {price(next)} · nota ≈ {score(next)}.
+            {tie && (leader.gain > next.gain ? " O maior ganho desempata." : " Empate em nota e ganho.")}</>
+        )}
+      </div>
+    </details>
   );
 }
 
@@ -427,10 +459,11 @@ function whyHidden(u: Ranked, minGain: number, divineEx: number): string {
   }
 }
 
-function PlanCard({ plan, budgetDiv, divineEx, weights: { dps, ehp }, wallet, goals, paused }: {
+function PlanCard({ plan, budgetDiv, divineEx, league, weights: { dps, ehp }, wallet, goals, paused }: {
   plan: Plan;
   budgetDiv: number;
   divineEx: number;
+  league: string;
   weights: { dps: number; ehp: number };
   wallet: Wallet | null;
   goals: Targets;
@@ -465,6 +498,7 @@ function PlanCard({ plan, budgetDiv, divineEx, weights: { dps, ehp }, wallet, go
   const shown = current ? validated?.plan : plan;
   const short = wallet && validated ? shortfalls(validated.plan.picks, wallet) : [];
   const r = validated?.result;
+  const copy = validated && formatPurchasePlan(validated, league, divineEx);
   return (
     <div className="plan">
       <span className="plan-title">
@@ -479,6 +513,7 @@ function PlanCard({ plan, budgetDiv, divineEx, weights: { dps, ehp }, wallet, go
           </span>
         ))}
       </span>
+      {copy && <CopyPlan key={copy} text={copy} />}
       {short.length > 0 && (
         <span className="small warn">
           Troque antes na Casa de Câmbio:{" "}
@@ -513,6 +548,29 @@ function PlanCard({ plan, budgetDiv, divineEx, weights: { dps, ehp }, wallet, go
   );
 }
 
+function CopyPlan({ text }: { text: string }) {
+  const [status, setStatus] = useState("");
+  const [copying, setCopying] = useState(false);
+  async function copy() {
+    setCopying(true);
+    setStatus("");
+    try {
+      await invoke("copy_text", { text });
+      setStatus("Plano copiado.");
+    } catch {
+      setStatus("Falha ao copiar.");
+    } finally {
+      setCopying(false);
+    }
+  }
+  return (
+    <div>
+      <button type="button" className="btn small" disabled={copying} onClick={copy}>Copiar plano</button>
+      <span className="muted small" role="status"> {status}</span>
+    </div>
+  );
+}
+
 function signed(v: number, d = 1) {
   return `${v >= 0 ? "+" : "−"}${fmtNum(Math.abs(v), d)}`;
 }
@@ -526,7 +584,7 @@ function UpgradeRow({
   const kind = SLOT_KIND[u.slot] ?? weaponKind("", parsed.base || u.name);
   const cur = CURRENCY_LABELS[u.priceCurrency] ?? u.priceCurrency;
   const curArt = currencyArt(u.priceCurrency);
-  const amount = Number.isInteger(u.priceAmount) ? u.priceAmount : u.priceAmount.toFixed(1).replace(".", ",");
+  const amount = formatPriceAmount(u.priceAmount);
   const tip = useTooltip(() => <ItemCard raw={u.itemText} name={u.name} footer={<span className="tip-hint">Clique para abrir a busca no trade</span>} />);
   const top = rank === 0;
   const tier = TIER_LABEL[u.tier];
@@ -588,7 +646,7 @@ function UpgradeRow({
           <span className="pdiv">≈ {fmtNum(u.priceDiv)} div</span>
         )}
         {u.perDiv != null && !u.unusable && <span className="perdiv">+{fmtNum(u.perDiv, 1)}% por div</span>}
-        {rank >= 0 && !u.unusable && (
+        {rank >= 0 && !u.unusable && share > 0 && (
           <span className="value" title="Custo-benefício em relação ao melhor da lista">
             <i style={{ width: `${Math.max(0.03, Math.min(1, share)) * 100}%` }} />
           </span>

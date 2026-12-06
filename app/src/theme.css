@@ -973,6 +973,9 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
 }
 .plan-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; font-family: var(--display); font-size: 14px; color: var(--ink-2); letter-spacing: .04em; }
 .plan-title b { font-size: 16px; color: var(--gold-hi); font-weight: 600; }
+.value-explanation { margin: 8px 0; color: var(--ink-2); }
+.value-explanation summary { cursor: pointer; }
+.value-explanation > div { padding: 4px 0 0 16px; }
 .plan-items { display: flex; flex-wrap: wrap; gap: 6px 10px; }
 .plan-item { padding: 4px 9px; border: 1px solid var(--line-2); background: #0b0a09; font-size: 13px; color: var(--ink); }
 .plan-item[title] { cursor: pointer; }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { validatePurchase, type PurchaseSim } from "./purchasePlan.ts";
+import { formatPurchasePlan, validatePurchase, type PurchaseSim } from "./purchasePlan.ts";
 import { bestPlan, rankUpgrades, summarizePlan, type Ranked } from "./rank.ts";
 import type { Upgrade } from "./types.ts";
 
@@ -26,6 +26,40 @@ function sim(diff: Partial<PurchaseSim> = {}): PurchaseSim {
     attributeDeficits: [0, 0, 0], levelBlockedSlots: [], unusable: false, ...diff,
   };
 }
+
+test("exporta a alternativa validada com preço exato, link e mensagem do anúncio", async () => {
+  const url = "https://www.pathofexile.com/trade2/search/poe2/Liga%20Teste/query";
+  const whisper = "@Vendedor Hi, I'd like to buy your item for 0.05 divine.";
+  const plan = summarizePlan(ranked([
+    { ...item("Helmet", 5), priceAmount: 0.05, priceCurrency: "divine", priceEx: 5, tradeUrl: url, whisper },
+    { ...item("Boots", 20), name: "Peça rejeitada" },
+  ]));
+  const outcome = await validatePurchase(plan, goals, async (picks) => picks.some((u) => u.slot === "Boots")
+    ? sim({ unusable: true, levelBlockedSlots: ["Boots"] })
+    : sim({ dpsPct: 3.5, ehpPct: -1.2, warnings: ["Confira os mods especiais."] }), new AbortController().signal);
+  assert.ok(outcome?.validated);
+  assert.equal(formatPurchasePlan(outcome.validated, "Liga Teste", 100), [
+    "Plano validado no PoB · Liga Teste",
+    "Total ≈ 5 ex · DPS +3,5% · Vida efetiva -1,2%",
+    "Confira os mods especiais.",
+    "",
+    "Elmo · Helmet · 0,05 div",
+    `Busca no trade ${url}`,
+    whisper,
+  ].join("\r\n"));
+});
+
+test("exporta o total convertido e preserva as moedas pedidas sem inventar mensagens", () => {
+  const plan = summarizePlan(ranked([
+    { ...item("Ring 1", 5), priceAmount: 1, priceCurrency: "divine" },
+    { ...item("Ring 2", 7), priceAmount: 25, priceEx: 25, whisper: " " },
+  ]));
+  const text = formatPurchasePlan({ plan, result: sim() }, "Standard", 100);
+  assert.match(text, /Total ≈ 1,25 div/);
+  assert.match(text, /Anel 1 · Ring 1 · 1 div/);
+  assert.match(text, /Anel 2 · Ring 2 · 25 ex/);
+  assert.equal(text.split("\r\n").length, 6);
+});
 
 test("descarta ganho combinado nulo ou negativo e tenta uma alternativa", async () => {
   const plan = summarizePlan(ranked([item("Helmet", 10), item("Boots", 8)]));

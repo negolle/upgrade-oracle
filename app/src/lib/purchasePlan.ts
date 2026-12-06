@@ -1,4 +1,6 @@
 import { brokenTargets, summarizePlan, TARGET_LABEL, type Plan, type Ranked, type Targets, type TargetStats } from "./rank.ts";
+import { fmtNum, formatPrice, SLOT_LABELS } from "./format.ts";
+import { parseItemText } from "./item.ts";
 
 export interface PurchaseSim extends TargetStats {
   base: TargetStats;
@@ -15,6 +17,25 @@ export interface PurchaseValidation {
   validated: { plan: Plan; result: PurchaseSim } | null;
   issues: string[];
   error?: string;
+}
+
+export function formatPurchasePlan({ plan, result }: NonNullable<PurchaseValidation["validated"]>, league: string, divineEx: number) {
+  const total = plan.costDiv >= 1 ? `${fmtNum(plan.costDiv)} div` : `${fmtNum(plan.costDiv * divineEx)} ex`;
+  const signedPercent = (v: number) => `${v > 0 ? "+" : ""}${fmtNum(v, 1)}%`;
+  const heading = [
+    `Plano validado no PoB · ${league}`,
+    `Total ≈ ${total} · DPS ${signedPercent(result.dpsPct)} · Vida efetiva ${signedPercent(result.ehpPct)}`,
+    ...result.warnings,
+  ];
+  const items = plan.picks.map((u) => {
+    const title = parseItemText(u.itemText, u.name).title || u.name;
+    return [
+      `${SLOT_LABELS[u.slot] ?? u.slot} · ${title} · ${formatPrice(u)}`,
+      u.tradeUrl && `Busca no trade ${u.tradeUrl}`,
+      u.whisper?.trim() ? u.whisper : null,
+    ].filter(Boolean).join("\r\n");
+  });
+  return [heading.join("\r\n"), ...items].join("\r\n\r\n");
 }
 
 const MAX_SIMULATIONS = 4;

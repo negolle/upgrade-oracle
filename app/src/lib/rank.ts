@@ -81,13 +81,25 @@ export function targetEffects(u: TargetStats, goals: Targets, base: TargetStats)
   return { breaks, helps };
 }
 
+export function weightedGains(u: Upgrade, w: { dps: number; ehp: number }) {
+  return { dps: u.dpsPct * w.dps, ehp: u.ehpPct * w.ehp };
+}
+
 /** The weighted gain of an item under other weights. */
 export function reweigh(u: Upgrade, w: { dps: number; ehp: number }) {
-  return u.dpsPct * w.dps + u.ehpPct * w.ehp;
+  const { dps, ehp } = weightedGains(u, w);
+  return dps + ehp;
 }
 
 export function overheadDiv(budgetDiv: number) {
   return budgetDiv > 0 ? Math.max(0.1, budgetDiv * 0.1) : 1;
+}
+
+const compareValue = (a: Ranked, b: Ranked) => b.value - a.value || b.gain - a.gain;
+
+export function valueLeaders(items: Ranked[]) {
+  return items.filter((u) => !u.hidden && !u.unusable && Number.isFinite(u.value) && u.value > 0)
+    .sort(compareValue).slice(0, 2);
 }
 
 export function rankUpgrades(ups: Upgrade[], o: RankOptions): Ranked[] {
@@ -166,7 +178,7 @@ export function rankUpgrades(ups: Upgrade[], o: RankOptions): Ranked[] {
     }
   }
   const cmp: Record<SortMode, (a: Ranked, b: Ranked) => number> = {
-    value: (a, b) => b.value - a.value || b.gain - a.gain,
+    value: compareValue,
     gain: (a, b) => b.gain - a.gain || (a.priceDiv ?? Infinity) - (b.priceDiv ?? Infinity),
     price: (a, b) => (a.priceDiv ?? Infinity) - (b.priceDiv ?? Infinity) || b.gain - a.gain,
   };

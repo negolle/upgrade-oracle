@@ -113,10 +113,6 @@ function App() {
   useEffect(() => {
     if (!league) return;
     invoke("set_league", { league }).catch(() => {});
-    // Listings of another league were priced with its rates: they say nothing here.
-    setUpgrades([]);
-    setPins([]);
-    setSlotStatus({});
     setRatesInfo(null);
     let live = true;
     invoke<RatesInfo>("currency_rates", { league })
@@ -433,7 +429,12 @@ function App() {
   const current = Object.entries(slotStatus).find(([, v]) => v.state === "running");
 
   function changeLeague(next: string) {
-    if (!running) setLeague(next);
+    if (running || next === league) return;
+    setUpgrades([]);
+    setPins([]);
+    setSlotStatus({});
+    setSlotFilter("all");
+    setLeague(next);
   }
 
   function toggleSlot(slot: string) {
@@ -716,6 +717,7 @@ function App() {
                   wallet={walletTotal > 0 ? wallet : null}
                   minGain={minGain}
                   divineEx={divineEx}
+                  league={league}
                   weights={{ dps: dpsWeight, ehp: ehpWeight }}
                   goals={targets?.goals}
                   simulationPaused={running || !!importing || presetBusy}
