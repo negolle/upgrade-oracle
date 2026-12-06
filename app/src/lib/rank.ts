@@ -207,8 +207,13 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
   // down to 200, and a fixed 1/20 div step left a wallet of a few exalts with no room at all.
   const step = totalDiv / 4000;
   const cap = Math.floor(totalDiv / step + 1e-9);
+  const realCost = (items: Ranked[]) => items.reduce((s, u) => s + (u.priceDiv ?? 0), 0);
+  const fits = (items: Ranked[]) => realCost(items) <= totalDiv * (1 + 1e-9);
+  const worthOf = (items: Ranked[]) => items.reduce((s, u) => s + u.gain - PLAN_MIN_PER_DIV * (u.priceDiv ?? 0), 0);
+  // Um passo da busca: o melhor conjunto de `pool` que cabe no orçamento.
+  const solve = (pool: Ranked[]): Ranked[] => {
   const bySlot = new Map<string, Ranked[]>();
-  for (const u of ranked) {
+  for (const u of pool) {
     // Items that break an attribute requirement need another change first: not in the plan.
     // The other ring's copy of a listing is still a real option for that ring.
     if ((u.hidden && u.hidden !== "otherRing") || u.priceDiv == null || u.unusable) continue;
@@ -239,7 +244,9 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
     const next = [...best];
     const nextChoice = [...choice];
     for (const items of group) {
-      const cost = items.reduce((s, u) => s + Math.ceil((u.priceDiv as number) / step - 1e-9), 0);
+      // Células arredondadas para baixo: nenhuma combinação que cabe de verdade é rejeitada
+      // pelo arredondamento. O custo real é conferido depois (a soma pode passar por poucas células).
+      const cost = items.reduce((s, u) => s + Math.floor((u.priceDiv as number) / step + 1e-9), 0);
       // Each div spent has to buy at least PLAN_MIN_PER_DIV % of gain, so the plan does not pay
       // 2 div for an item that is only 0.6% better than one costing 0.1 div.
       const worth = items.reduce((s, u) => s + u.gain - PLAN_MIN_PER_DIV * (u.priceDiv as number), 0);
@@ -254,21 +261,61 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
     best = next;
     choice = nextChoice;
   }
-  const picks = choice[cap] ?? [];
-  if (!picks.length) return null;
-  const sum = (f: (u: Ranked) => number) => picks.reduce((s, u) => s + f(u), 0);
-  const together = { life: sum((u) => u.life), energyShield: sum((u) => u.energyShield), chaosRes: sum((u) => u.chaosRes) };
-  if (targets) {
-    // Together the items break a target none breaks alone: leave out the piece that takes
-    // the most from it and plan again.
-    const broken = (Object.keys(TARGET_LABEL) as (keyof Targets)[]).find(
+    // Com células para baixo, o ótimo pode passar do orçamento real por poucas células:
+    // desce até o primeiro conjunto que cabe (com `cap - n` sempre cabe).
+    for (let w = cap; w >= 0; w--) {
+      if (fits(choice[w])) return choice[w];
+    }
+    return [];
+  };
+  // Metas: as peças juntas precisam manter a build nas metas de defesa (duas que tiram 150 de vida
+  // de uma build 200 acima da meta passam sozinhas, não juntas).
+  const brokenBy = (items: Ranked[]) => {
+    if (!targets) return null;
+    const together = {
+      life: items.reduce((s, u) => s + u.life, 0),
+      energyShield: items.reduce((s, u) => s + u.energyShield, 0),
+      chaosRes: items.reduce((s, u) => s + u.chaosRes, 0),
+    };
+    return (Object.keys(TARGET_LABEL) as (keyof Targets)[]).filter(
       (k) => targets.goals[k] > 0 && together[k] < 0 && targets.base[k] + together[k] < targets.goals[k],
     );
-    if (broken) {
-      const worst = picks.reduce((a, u) => (u[broken] < a[broken] || (u[broken] === a[broken] && u.gain < a.gain) ? u : a));
-      return bestPlan(ranked.filter((u) => u !== worst), totalDiv, targets);
+  };
+  // Busca limitada: parte do melhor sem restrição e, se quebra uma meta, tenta de novo sem cada
+  // peça que tira daquele atributo; fica com o melhor conjunto válido entre todos os testados.
+  let picks: Ranked[] = [];
+  let bestWorth = -Infinity;
+  const seen = new Set<string>();
+  const queue: { pool: Ranked[]; removed: number[] }[] = [{ pool: ranked, removed: [] }];
+  let solves = 0;
+  while (queue.length && solves < 24) {
+    const { pool, removed } = queue.shift() as { pool: Ranked[]; removed: number[] };
+    solves++;
+    const cand = solve(pool);
+    if (!cand.length) continue;
+    const broken = brokenBy(cand);
+    if (!broken || !broken.length) {
+      const w = worthOf(cand);
+      if (w > bestWorth) {
+        bestWorth = w;
+        picks = cand;
+      }
+      continue;
+    }
+    // Um conjunto que quebra meta vale no máximo o que vale; se já há válido melhor, não ramifica.
+    if (worthOf(cand) <= bestWorth) continue;
+    for (const u of cand) {
+      if (!broken.some((k) => u[k] < 0)) continue;
+      const idx = ranked.indexOf(u);
+      const rem = [...removed, idx].sort((a, b) => a - b);
+      const key = rem.join(",");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      queue.push({ pool: pool.filter((v) => v !== u), removed: rem });
     }
   }
+  if (!picks.length) return null;
+  const sum = (f: (u: Ranked) => number) => picks.reduce((s, u) => s + f(u), 0);
   return {
     picks,
     costDiv: sum((u) => u.priceDiv ?? 0),

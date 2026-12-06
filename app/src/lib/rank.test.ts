@@ -105,6 +105,27 @@ test("the plan keeps the defence targets with every item in place", () => {
   assert.deepEqual(ids, ["g", "h"]);
 });
 
+test("the plan keeps the best valid item instead of dropping it for a worse one", () => {
+  // 5200 life, target 5000: helmet +30% (-180 life) and boots +3% (-50 life), 1 div each.
+  // Together they break the target; the helmet alone does not and is far better.
+  const targets = { goals: { life: 5000, energyShield: 0, chaosRes: 0 }, base: { life: 5200, energyShield: 0, chaosRes: 0 } };
+  const helm = { ...up("Helmet", "h", 30, 400), life: -180 };
+  const boots = { ...up("Boots", "b", 3, 400), life: -50 };
+  const ranked = rankUpgrades([helm, boots], { divineEx: 400, budgetDiv: 10, minGain: 1, sort: "value", targets });
+  const plan = bestPlan(ranked, 10, targets);
+  assert.deepEqual(plan?.picks.map((p) => p.listingId), ["h"]);
+});
+
+test("a purchase that costs exactly the budget is not lost to rounding", () => {
+  // 3 div of budget; upgrades in two slots cost 1 and 2 div.
+  const ranked = rankUpgrades([up("Boots", "a", 20, 400), up("Helmet", "b", 40, 800)], {
+    divineEx: 400, budgetDiv: 0, minGain: 0, sort: "value",
+  });
+  const plan = bestPlan(ranked, 3);
+  assert.deepEqual(plan?.picks.map((p) => p.listingId).sort(), ["a", "b"]);
+  assert.equal(plan?.costDiv, 3);
+});
+
 test("an item that helps an unmet target is not hidden by one that doesn't", () => {
   // 4900 life, target 5000: boots with +100 life gain 5%; cheaper boots gain 6% and no life.
   const targets = { goals: { life: 5000, energyShield: 0, chaosRes: 0 }, base: { life: 4900, energyShield: 0, chaosRes: 0 } };
