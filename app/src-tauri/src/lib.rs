@@ -189,18 +189,26 @@ async fn load_build_locked(app: &AppHandle, state: &AppState, xml: String) -> Re
     }
     let engine = state.engine(app).await?;
     *state.search_cache.lock().unwrap() = analysis::SearchCache::default();
-    let mut build = engine.call("load_build", json!({ "xml": &xml })).await.map_err(|e| format!("{e:#}"))?;
+    let enemy = state.enemy.lock().unwrap().clone();
+    let loaded = async {
+        let mut build = engine.call("load_build", json!({ "xml": &xml })).await?;
+        if let Some(enemy) = enemy {
+            let set = engine.call("set_enemy", json!({ "enemy": enemy })).await?;
+            build["stats"] = set["stats"].clone();
+            build["assumptions"]["enemy"] = set["enemy"].clone();
+            build["assumptions"]["enemyLevel"] = set["enemyLevel"].clone();
+        }
+        Ok::<_, anyhow::Error>(build)
+    }.await;
+    let mut build = loaded.map_err(|e| {
+        // O PoB pode ter começado a alterar a build antes de devolver o erro.
+        engine.give_up();
+        format!("{e:#}")
+    })?;
     let mut build_id = DefaultHasher::new();
     (&xml, &engine.pob_version).hash(&mut build_id);
     build["buildId"] = json!(format!("{:016x}", build_id.finish()));
     *state.last_build.lock().unwrap() = Some(xml);
-    let enemy = state.enemy.lock().unwrap().clone();
-    if let Some(enemy) = enemy {
-        let set = engine.call("set_enemy", json!({ "enemy": enemy })).await.map_err(|e| format!("{e:#}"))?;
-        build["stats"] = set["stats"].clone();
-        build["assumptions"]["enemy"] = set["enemy"].clone();
-        build["assumptions"]["enemyLevel"] = set["enemyLevel"].clone();
-    }
     build["pobVersion"] = json!(engine.pob_version);
     state.build_imported.store(true, Ordering::SeqCst);
     let profile = engine.call("build_profile", json!({})).await.ok().map(|v| BuildProfile::from_value(&v));
@@ -376,6 +384,9 @@ async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: Ana
     state.cancel.store(false, Ordering::SeqCst);
     // Uma troca de build, de inimigo ou simulação de compra em curso termina primeiro.
     drop(state.build_change.lock().await);
+    if refresh == Some(true) {
+        state.search_cache.lock().unwrap().invalidate_slots(&options);
+    }
     let engine = match state.engine(&app).await {
         Ok(e) => e,
         Err(e) => {
@@ -395,7 +406,7 @@ async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: Ana
         let emit = |p: Progress| {
             let _ = app.emit("analysis", p);
         };
-        let _ = analysis.run(options, &cache, refresh.unwrap_or(false), emit).await;
+        let _ = analysis.run(options, &cache, emit).await;
         running.store(false, Ordering::SeqCst);
         let _ = app.emit("analysis", Progress::Done);
     });

@@ -14,7 +14,7 @@ export interface PricePoint {
   bestDiv: number | null;
   /** What shaped the search (focus, budget, weights): only points of the same setup compare. */
   setup?: string;
-  /** The value ranking for this build and its filters, or zero when no upgrade qualified. */
+  /** Custo-benefício para esta build e seus filtros, ou zero se nenhum upgrade passou. */
   priority?: { setup: string; value: number };
 }
 
@@ -69,10 +69,12 @@ const PRIORITY_MS = 7 * 24 * 3600 * 1000;
 
 export function recommendedSlot(history: PricePoint[], slots: string[], setup: string, now: number): string | null {
   const latest = new Map<string, PricePoint>();
+  const candidates = new Set(slots);
   for (const p of history) {
-    if (p.priority?.setup !== setup || p.at > now || now - p.at >= PRIORITY_MS) continue;
+    if (!candidates.has(p.slot) || p.priority?.setup !== setup || p.at > now || now - p.at >= PRIORITY_MS) continue;
     if (p.at >= (latest.get(p.slot)?.at ?? -Infinity)) latest.set(p.slot, p);
   }
+  if (latest.size < 2) return null;
   let slot: string | null = null;
   let best = 0;
   for (const s of slots) {

@@ -19,7 +19,7 @@ import { ago, SOURCE_LABEL } from "./lib/price";
 import { bestPlan, rankUpgrades, type Ranked, type RankOptions, type SortMode } from "./lib/rank";
 import { listingKey, togglePin } from "./lib/compare";
 import { NumField } from "./views/Opportunities";
-import { searchPriceLimit, walletDiv, walletEx, type Wallet } from "./lib/wallet";
+import { searchPriceLimit, walletEx, type Wallet } from "./lib/wallet";
 import { addPoints, historyKey, loadHistory, recommendedSlot, saveHistory, snapshot, trends, withSearchPriority, type PricePoint } from "./lib/history";
 import "./theme.css";
 
@@ -30,6 +30,7 @@ type View = "upgrades" | "oracle" | "flip";
 
 // Keep the doll's slot order when listing slots elsewhere.
 const SLOT_ORDER = SEARCHABLE;
+const NO_RATES: Record<string, number> = {};
 
 function App() {
   const [view, setView] = useState<View>("upgrades");
@@ -60,9 +61,9 @@ function App() {
   const [walletExalts, setWalletExalts] = useStored("uo.wallet.exalted", 0);
   const [walletChaos, setWalletChaos] = useStored("uo.wallet.chaos", 0);
   const [sortMode, setSortMode] = useState<SortMode>("value");
-  const [rates, setRates] = useState<Record<string, number>>({});
   const [ratesInfo, setRatesInfo] = useState<RatesInfo | null>(null);
-  const divineEx = ratesInfo?.divineInExalted || rates.divine || 383;
+  const rates = ratesInfo?.league === league ? ratesInfo.rates : NO_RATES;
+  const divineEx = rates.divine || 383;
   const [hotkey, setHotkey] = useState("Alt+D");
 
   const [running, setRunning] = useState(false);
@@ -73,6 +74,7 @@ function App() {
   const [pins, setPins] = useState<{ key: string; upgrade: Ranked; preset: PresetId }[]>([]);
   const [slotFilter, setSlotFilter] = useState<string>("all");
   const [loggedIn, setLoggedIn] = useState(false);
+  const authRevision = useRef(0);
   // Open until the first build is imported; the user can toggle it any time.
   const [tutorialOpen, setTutorialOpen] = useState(true);
   // A new item analysis (hotkey in the game) brings the oracle tab forward.
@@ -82,15 +84,18 @@ function App() {
   }, [oracle.status]);
 
   useEffect(() => {
-    invoke<{ loggedIn: boolean }>("auth_status").then((a) => setLoggedIn(a.loggedIn)).catch(() => {});
-    const un = listen<{ loggedIn: boolean }>("auth", ({ payload }) => setLoggedIn(payload.loggedIn));
+    const updateAuth = ({ loggedIn }: { loggedIn: boolean }) => {
+      authRevision.current += 1;
+      setLoggedIn(loggedIn);
+    };
+    invoke<{ loggedIn: boolean }>("auth_status").then(updateAuth).catch(() => {});
+    const un = listen<{ loggedIn: boolean }>("auth", ({ payload }) => updateAuth(payload));
     return () => {
       un.then((f) => f());
     };
   }, []);
 
   useEffect(() => {
-    invoke<Record<string, number>>("default_rates").then(setRates);
     const saved = invoke<{ league: string; hotkey: string }>("oracle_options").catch(() => null);
     saved.then((o) => o?.hotkey && setHotkey(o.hotkey));
     Promise.all([invoke<string[]>("list_leagues"), saved])
@@ -112,29 +117,30 @@ function App() {
     setUpgrades([]);
     setPins([]);
     setSlotStatus({});
+    setRatesInfo(null);
     let live = true;
     invoke<RatesInfo>("currency_rates", { league })
       .then((r) => {
         if (!live) return;
         setRatesInfo(r);
-        setRates(r.rates);
       })
       .catch((e) => {
         if (!live) return;
         // Sem cotação desta liga: a tabela padrão, nunca as cotações da liga anterior.
         invoke<Record<string, number>>("default_rates")
-          .catch(() => ({}) as Record<string, number>)
           .then((def) => {
             if (!live) return;
-            setRates(def);
             setRatesInfo({
               league,
               rates: def,
               source: "tabela",
               updatedAt: null,
-              divineInExalted: 0,
+              divineInExalted: def.divine,
               error: String(e),
             });
+          })
+          .catch(() => {
+            if (live) setError("Não foi possível carregar as cotações para a busca.");
           });
       });
     return () => {
@@ -173,13 +179,17 @@ function App() {
           }));
           break;
         case "slotError":
+          setWaiting(null);
           setSlotStatus((s) => ({ ...s, [p.slot]: { message: p.message, state: "error" } }));
           break;
         case "done":
-          // Slots still queued when the run stopped early (cancel, network, rate limit).
+          // A busca pode terminar antes de concluir todos os espaços.
           setSlotStatus((s) =>
             Object.fromEntries(
-              Object.entries(s).map(([k, v]) => [k, v.state === "queued" ? { message: "não buscado", state: "idle" } : v]),
+              Object.entries(s).map(([k, v]) => [k,
+                v.state === "queued" ? { message: "não buscado", state: "idle" }
+                  : v.state === "running" ? { message: "busca interrompida", state: "error" } : v,
+              ]),
             ),
           );
           setRunning(false);
@@ -266,11 +276,14 @@ function App() {
   const [preset, setPreset] = useState<PresetId>("pob");
   const [presetBusy, setPresetBusy] = useState(false);
   // O que valia quando a busca começou: rótulo do ponto do histórico e pesos usados para classificar o snapshot.
-  const searchSetup = useRef<{ label: string; priority: string; rank: RankOptions } | null>(null);
+  const searchSetup = useRef<{ label: string; priority: string; rank: RankOptions; histKey: string; authRevision: number } | null>(null);
   async function applyPreset(p: Preset) {
-    setDpsWeight(p.dps);
-    setEhpWeight(p.ehp);
-    if (p.id === preset) return;
+    if (running || importing || presetBusy) return;
+    if (p.id === preset) {
+      setDpsWeight(p.dps);
+      setEhpWeight(p.ehp);
+      return;
+    }
     setPresetBusy(true);
     try {
       const b = await invoke<BuildSummary>("set_enemy", { enemy: p.enemy });
@@ -280,6 +293,8 @@ function App() {
       setSlotStatus({});
       setSlotFilter("all");
       setPreset(p.id);
+      setDpsWeight(p.dps);
+      setEhpWeight(p.ehp);
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -289,12 +304,14 @@ function App() {
   }
 
   async function startAnalysis(slots = selected, refresh = false) {
+    if (running || !searchReady || !histKey || !slots.length) return;
     if (!(dpsWeight > 0) && !(ehpWeight > 0)) {
       setError("Dê algum peso ao dano ou à defesa: com os dois em 0 nenhum item ganha nada.");
       return;
     }
     // O setup vale o da hora em que a busca começou: mexer nos pesos durante ela não muda a consulta.
-    searchSetup.current = { label: searchLabel, priority: prioritySetup, rank: rankOptions };
+    searchSetup.current = { label: searchLabel, priority: prioritySetup, rank: rankOptions, histKey, authRevision: authRevision.current };
+    setSelected(slots);
     setUpgrades([]);
     setSlotFilter("all");
     setSlotStatus(Object.fromEntries(slots.map((s) => [s, { message: "na fila", state: "queued" as const }])));
@@ -315,6 +332,8 @@ function App() {
       setRunning(true);
       await invoke("start_analysis", { options, refresh });
     } catch (e) {
+      searchSetup.current = null;
+      setSlotStatus({});
       setRunning(false);
       setError(String(e));
     }
@@ -332,9 +351,10 @@ function App() {
   );
   const wallet: Wallet = { divine: walletDivines, exalted: walletExalts, chaos: walletChaos };
   const walletTotalEx = walletEx(wallet, rates, divineEx);
-  const walletTotal = walletDiv(wallet, rates, divineEx);
-  const maxPriceEx = searchPriceLimit(budgetDiv * divineEx, walletTotalEx);
-  const itemBudget = searchPriceLimit(budgetDiv, walletTotal);
+  const walletTotal = walletTotalEx / divineEx;
+  const budgetEx = budgetDiv * divineEx;
+  const maxPriceEx = searchPriceLimit(budgetEx, walletTotalEx);
+  const itemBudget = maxPriceEx === budgetEx ? budgetDiv : walletTotal;
   const searchLabel = `${preset}|${itemBudget}|${dpsWeight}|${ehpWeight}|${minGain}`;
   const prioritySetup = JSON.stringify([build?.buildId, league, searchLabel, loggedIn, lifeGoal, esGoal, chaosGoal]);
   const rankOptions = useMemo<RankOptions>(
@@ -363,7 +383,8 @@ function App() {
   useEffect(() => setHistory(histKey ? loadHistory(histKey) : []), [histKey]);
   useEffect(() => {
     const setup = searchSetup.current;
-    if (completedSearches && histKey && setup) {
+    searchSetup.current = null;
+    if (completedSearches && setup && setup.authRevision === authRevision.current) {
       // Only slots searched to the end: a stopped search saw part of the market, and its
       // cheapest find would read as a price change next time. The point ignores the player's
       // list filters (minimum gain, dominated items), so two searches compare like for like;
@@ -375,9 +396,9 @@ function App() {
         const now = Date.now();
         const points = snapshot(all, now, setup.label);
         const priority = rankUpgrades(fresh, { ...setup.rank, sort: "value" });
-        const h = addPoints(loadHistory(histKey), withSearchPriority(points, [...complete], priority, now, setup.label, setup.priority), now);
-        saveHistory(histKey, h);
-        setHistory(h);
+        const h = addPoints(loadHistory(setup.histKey), withSearchPriority(points, [...complete], priority, now, setup.label, setup.priority), now);
+        saveHistory(setup.histKey, h);
+        if (setup.histKey === histKey) setHistory(h);
       }
     }
     // Only the end of a search records; the list re-sorting afterwards does not.
@@ -404,11 +425,16 @@ function App() {
       : `${found} upgrade${found === 1 ? "" : "s"} em ${checked} anúncios`;
 
   const searchable = build?.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)) ?? [];
-  const suggested = recommendedSlot(history, searchable, prioritySetup, Date.now());
+  const suggested = build?.buildId ? recommendedSlot(history, searchable, prioritySetup, Date.now()) : null;
   const searchReady = !!league && !importing && !presetBusy && ratesInfo?.league === league;
   const tracked = Object.values(slotStatus);
-  const finished = tracked.filter((t) => t.state === "done" || t.state === "error").length;
+  const completed = tracked.filter((t) => t.state === "done").length;
+  const finished = completed + tracked.filter((t) => t.state === "error").length;
   const current = Object.entries(slotStatus).find(([, v]) => v.state === "running");
+
+  function changeLeague(next: string) {
+    if (!running) setLeague(next);
+  }
 
   function toggleSlot(slot: string) {
     if (!build || running || !SEARCHABLE.includes(slot)) return;
@@ -445,11 +471,14 @@ function App() {
               <span>{loggedIn ? "busca ponderada" : "busca simples"}</span>
             </span>
             {loggedIn ? (
-              <button className="btn quiet small" onClick={() => invoke<{ loggedIn: boolean }>("logout").then((a) => setLoggedIn(a.loggedIn))}>
+              <button className="btn quiet small" disabled={running} onClick={() => {
+                authRevision.current += 1;
+                invoke<{ loggedIn: boolean }>("logout").then((a) => setLoggedIn(a.loggedIn)).catch((e) => setError(String(e)));
+              }}>
                 Sair
               </button>
             ) : (
-              <button className="btn quiet small" onClick={() => invoke("open_login").catch((e) => setError(String(e)))}>
+              <button className="btn quiet small" disabled={running} onClick={() => invoke("open_login").catch((e) => setError(String(e)))}>
                 <Glyph.Key /> Entrar
               </button>
             )}
@@ -460,7 +489,7 @@ function App() {
 
         {flipVisited && (
           <main className="single" style={{ display: view === "flip" ? undefined : "none" }}>
-            <Opportunities leagues={leagues} league={league} setLeague={setLeague} />
+            <Opportunities leagues={leagues} league={league} setLeague={changeLeague} leagueLocked={running} />
           </main>
         )}
         {view === "oracle" ? (
@@ -537,7 +566,7 @@ function App() {
                         aria-checked={preset === p.id}
                         className={`btn small ${preset === p.id ? "on" : "ghost"}`}
                         title={p.title}
-                        disabled={running || presetBusy}
+                        disabled={running || !!importing || presetBusy}
                         onClick={() => applyPreset(p)}
                       >
                         {p.label}
@@ -547,7 +576,7 @@ function App() {
                   <div className="ritual-row">
                     <label className="field">
                       <span className="field-label">Liga</span>
-                      <select value={league} onChange={(e) => setLeague(e.target.value)} disabled={running}>
+                      <select value={league} onChange={(e) => changeLeague(e.target.value)} disabled={running}>
                         {leagues.map((l) => (
                           <option key={l}>{l}</option>
                         ))}
@@ -610,7 +639,10 @@ function App() {
                           ) : running ? (
                             <><span className="pulse-dot" /> Preparando a busca…</>
                           ) : (
-                            <>Busca concluída: {visibleCount} upgrade{visibleCount === 1 ? "" : "s"} que valem a pena em {finished} espaço{finished === 1 ? "" : "s"}</>
+                            <>
+                              Busca encerrada: {visibleCount} upgrade{visibleCount === 1 ? "" : "s"} com os filtros atuais
+                              {completed < tracked.length && <> · {completed} de {tracked.length} espaços concluídos</>}
+                            </>
                           )}
                         </span>
                         <span className="pcount">{finished}/{tracked.length}</span>
@@ -639,10 +671,7 @@ function App() {
                   {!running && (suggested || (finished > 0 && selected.length > 0)) && (
                     <div className="ritual-row">
                       {suggested && (
-                        <button className="btn small" disabled={!searchReady} onClick={() => {
-                          setSelected([suggested]);
-                          void startAnalysis([suggested]);
-                        }}>
+                        <button className="btn small" disabled={!searchReady} onClick={() => startAnalysis([suggested])}>
                           Priorizar {SLOT_LABELS[suggested] ?? suggested} · pelo histórico
                         </button>
                       )}

@@ -242,7 +242,7 @@ impl Engine {
 
     /// Marks this PoB dead and ends its process: calls still holding the engine fail at once
     /// (the reader sees the pipe close) instead of keeping a hung PoB alive.
-    fn give_up(&self) {
+    pub(crate) fn give_up(&self) {
         self.alive.store(false, Ordering::SeqCst);
         if let Ok(mut c) = self.child.lock() {
             let _ = c.start_kill();

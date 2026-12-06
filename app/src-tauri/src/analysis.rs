@@ -111,6 +111,14 @@ struct CachedGroup {
 pub(crate) struct SearchCache(VecDeque<CachedGroup>);
 
 impl SearchCache {
+    pub(crate) fn invalidate_slots(&mut self, options: &AnalysisOptions) {
+        // Atualizar um anel sozinho também invalida a busca conjunta dos dois anéis.
+        self.0.retain(|entry| {
+            entry.options.league != options.league
+                || !entry.options.slots.iter().any(|slot| options.slots.contains(slot))
+        });
+    }
+
     fn get(&self, options: &AnalysisOptions, session: u64, now: Instant) -> Option<Vec<Progress>> {
         self.0.iter().find(|entry| {
             entry.options == *options && entry.session == session && now.duration_since(entry.started) < CACHE_TTL
@@ -372,7 +380,7 @@ impl Analysis {
     }
 
     pub(crate) async fn run(
-        &self, opts: AnalysisOptions, cache: &Mutex<SearchCache>, refresh: bool, emit: impl Fn(Progress) + Send + Sync,
+        &self, opts: AnalysisOptions, cache: &Mutex<SearchCache>, emit: impl Fn(Progress) + Send + Sync,
     ) -> Result<()> {
         let on_wait = |d: std::time::Duration| emit(Progress::Waiting { seconds: d.as_secs().max(1) });
         // Fila de grupos: um grupo cujos slots precisam de atributos diferentes é expandido em
@@ -389,7 +397,7 @@ impl Analysis {
                 }
                 continue;
             }
-            let mut result = self.run_cached_group(&group, &opts, cache, refresh, &emit, &on_wait).await;
+            let mut result = self.run_cached_group(&group, &opts, cache, &emit, &on_wait).await;
             // PoB crashed or hung on this slot: start it again (with the build) and redo the slot
             // once, instead of failing this and every slot after it.
             if result.is_err() && !self.pob().is_alive() && !self.cancel.load(Ordering::Relaxed) {
@@ -400,7 +408,7 @@ impl Analysis {
                     match restart().await {
                         Ok(engine) => {
                             *self.engine.lock().unwrap() = engine;
-                            result = self.run_cached_group(&group, &opts, cache, refresh, &emit, &on_wait).await;
+                            result = self.run_cached_group(&group, &opts, cache, &emit, &on_wait).await;
                         }
                         Err(e) => result = Err(anyhow::anyhow!("o Path of Building caiu e não reabriu: {e}")),
                     }
@@ -432,7 +440,6 @@ impl Analysis {
         slots: &[String],
         opts: &AnalysisOptions,
         cache: &Mutex<SearchCache>,
-        refresh: bool,
         emit: &(impl Fn(Progress) + Send + Sync),
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<()> {
@@ -440,7 +447,7 @@ impl Analysis {
         let session = self.trade.session_revision();
         let mut options = opts.clone();
         options.slots = slots.to_vec();
-        let cached = if refresh { None } else { cache.lock().unwrap().get(&options, session, started) };
+        let cached = cache.lock().unwrap().get(&options, session, started);
         if let Some(events) = cached {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(trade::Cancelled.into());
@@ -661,7 +668,8 @@ fn listing_price_ex(listing: &Value, rates: &HashMap<String, f64>) -> Option<f64
 
 fn listing_within_budget(listing: &Value, opts: &AnalysisOptions) -> bool {
     opts.max_price_ex.filter(|m| *m > 0.0).is_none_or(|max| {
-        listing_price_ex(listing, &opts.rates).is_some_and(|price| price > 0.0 && price <= max)
+        // A conversão do teto e a do anúncio podem arredondar em sentidos opostos.
+        listing_price_ex(listing, &opts.rates).is_some_and(|price| price > 0.0 && price <= max * (1.0 + 4.0 * f64::EPSILON))
     })
 }
 
@@ -670,8 +678,8 @@ fn slot_outcome(found: usize, checked: usize, relaxed: bool, opts: &AnalysisOpti
         return String::new();
     }
     let budget = match (opts.max_price_ex.filter(|m| *m > 0.0), opts.rates.get("divine").filter(|r| **r > 0.0)) {
-        (Some(max), Some(rate)) => format!("teto de {} div", format!("{:.2}", max / rate).trim_end_matches('0').trim_end_matches('.').replace('.', ",")),
-        (Some(max), None) => format!("teto de {max} ex"),
+        (Some(max), Some(rate)) if max >= *rate => format!("teto de {} div", format!("{:.2}", max / rate).trim_end_matches('0').trim_end_matches('.').replace('.', ",")),
+        (Some(max), _) => format!("teto de {} ex", max.to_string().replace('.', ",")),
         _ => "sem teto de preço".into(),
     };
     let min_gain = opts.min_gain.to_string().replace('.', ",");
@@ -801,6 +809,29 @@ mod tests {
         changed = options;
         changed.slots = vec!["Ring 1".into(), "Ring 2".into()];
         assert!(cache.get(&changed, 1, now).is_none());
+    }
+
+    #[test]
+    fn atualizacao_invalida_buscas_sobrepostas_da_mesma_liga() {
+        let now = Instant::now();
+        let mut cache = SearchCache::default();
+        let mut ring = opts();
+        ring.slots = vec!["Ring 1".into()];
+        let mut pair = ring.clone();
+        pair.slots.push("Ring 2".into());
+        pair.max_price_ex = Some(25.0);
+        let mut boots = ring.clone();
+        boots.slots = vec!["Boots".into()];
+        let mut other_league = ring.clone();
+        other_league.league.push_str(" HC");
+        for options in [&ring, &pair, &boots, &other_league] {
+            cache.insert(CachedGroup { options: options.clone(), session: 1, started: now, events: vec![] }, now);
+        }
+        cache.invalidate_slots(&ring);
+        assert!(cache.get(&ring, 1, now).is_none());
+        assert!(cache.get(&pair, 1, now).is_none());
+        assert!(cache.get(&boots, 1, now).is_some());
+        assert!(cache.get(&other_league, 1, now).is_some());
     }
 
     #[test]
@@ -1000,6 +1031,8 @@ mod tests {
         opts.min_gain = 3.5;
         assert_eq!(slot_outcome(0, 20, true, &opts),
             "busca com teto de 2 div e ganho mínimo de 3,5% encontrou zero upgrades em 20 anúncios simulados, mesmo com filtros mais leves");
+        opts.max_price_ex = Some(1.5);
+        assert!(slot_outcome(0, 0, false, &opts).starts_with("busca com teto de 1,5 ex"));
     }
 
     #[test]
@@ -1009,6 +1042,10 @@ mod tests {
         assert!(listing_within_budget(&json!({ "currency": "divine", "amount": 10 }), &opts));
         assert!(!listing_within_budget(&json!({ "currency": "divine", "amount": 11 }), &opts));
         assert!(!listing_within_budget(&json!({ "currency": "unknown", "amount": 1 }), &opts));
+        opts.rates.insert("chaos".into(), 3.0);
+        opts.max_price_ex = Some(0.3 * opts.rates["chaos"]);
+        assert!(listing_within_budget(&json!({ "currency": "exalted", "amount": 0.9 }), &opts));
+        assert!(!listing_within_budget(&json!({ "currency": "exalted", "amount": 0.91 }), &opts));
     }
 
     #[test]

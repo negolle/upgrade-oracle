@@ -52,3 +52,13 @@ test("the next slot uses the best comparable recent value from completed searche
   assert.equal(recommendedSlot([...first, ...empty], slots, "buildA", at + day), "Boots");
   assert.deepEqual(trends(empty), []);
 });
+
+test("a sugestão exige dois espaços recentes da mesma build e dos mesmos filtros", () => {
+  const at = Date.now();
+  const slots = ["Helmet", "Boots"];
+  const helmet = withSearchPriority([], ["Helmet"], [{ ...item("Helmet", 5, 1), value: 4 }], at, "", "build A");
+  const boots = (setup: string) => withSearchPriority([], ["Boots"], [], at, "", setup);
+  assert.equal(recommendedSlot([...helmet, ...helmet, ...boots("build B")], slots, "build A", at), null);
+  assert.equal(recommendedSlot([...helmet, ...boots("build A")], ["Helmet"], "build A", at), null);
+  assert.equal(recommendedSlot([...helmet, ...boots("build A")], slots, "build A", at), "Helmet");
+});

@@ -19,7 +19,9 @@ type Scan = {
   found: Record<string, FoundOpportunity>;
 };
 
-export function Opportunities({ leagues, league, setLeague }: { leagues: string[]; league: string; setLeague: (l: string) => void }) {
+export function Opportunities({ leagues, league, setLeague, leagueLocked }: {
+  leagues: string[]; league: string; setLeague: (l: string) => void; leagueLocked: boolean;
+}) {
   const [opts, setOpts] = useState(loadOptions);
   const [catalog, setCatalog] = useState<BulkItem[]>([]);
   const [running, setRunning] = useState(false);
@@ -193,7 +195,7 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
         <div className="flip-fields">
           <label className="field">
             <span className="field-label">Liga</span>
-            <select value={league} onChange={(e) => setLeague(e.target.value)} disabled={running}>
+            <select value={league} onChange={(e) => setLeague(e.target.value)} disabled={running || leagueLocked}>
               {leagues.map((l) => (
                 <option key={l}>{l}</option>
               ))}

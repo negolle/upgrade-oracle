@@ -27,3 +27,11 @@ test("trade uses the smaller configured item limit, even for an exalt-only walle
   assert.equal(searchPriceLimit(10, 0), 10);
   assert.equal(searchPriceLimit(0, 0), 0);
 });
+
+test("carteiras em chaos e em moedas mistas limitam cada anúncio em exalts", () => {
+  const rates = { chaos: 31.5, divine: 383 };
+  const chaos = { divine: 0, exalted: 0, chaos: 3 };
+  assert.equal(searchPriceLimit(rates.divine, walletEx(chaos, rates, rates.divine)), 94.5);
+  const misturada = { divine: 1, exalted: 2, chaos: 3 };
+  assert.equal(searchPriceLimit(2 * rates.divine, walletEx(misturada, rates, rates.divine)), 479.5);
+});
