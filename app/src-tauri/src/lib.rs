@@ -212,6 +212,9 @@ async fn load_build_locked(app: &AppHandle, state: &AppState, xml: String) -> Re
         let _options = state.oracle_options.lock().unwrap();
         state.reset_watch(app);
     }
+    // Item readings compared against the old build no longer apply: stop them and clear the panel.
+    let id = state.reading.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = app.emit("oracle", OracleEvent::Reset { id });
     Ok(build)
 }
 
@@ -738,6 +741,8 @@ fn pins_oversized_panel_to_monitor_origin() {
 #[serde(rename_all = "camelCase", tag = "kind")]
 enum OracleEvent {
     Reading { id: u64 },
+    /// A new build: earlier readings are void.
+    Reset { id: u64 },
     Result { id: u64, result: Box<OracleResult> },
     Error {
         id: u64,

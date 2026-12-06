@@ -238,6 +238,7 @@ export type OracleState =
 
 type OracleEvent =
   | { kind: "reading"; id: number }
+  | { kind: "reset"; id: number }
   | { kind: "result"; id: number; result: OracleResult }
   | { kind: "error"; id: number; message: string; source?: string }
   | { kind: "waystone"; id: number; check: WaystoneCheck };
@@ -253,15 +254,24 @@ function set(s: OracleState) {
   state = s;
   subs.forEach((f) => f(s));
 }
-const currentId = () => (state.status === "idle" ? 0 : state.id);
+// Readings at or below this id belong to a build that was replaced.
+let voidUpTo = 0;
+const currentId = () => Math.max(voidUpTo, state.status === "idle" ? 0 : state.id);
 
 let listening = false;
 function ensureListening() {
   if (listening) return;
   listening = true;
   listen<OracleEvent>("oracle", ({ payload: p }) => {
+    if (p.kind === "reset") {
+      if (p.id > currentId()) {
+        voidUpTo = p.id;
+        set({ status: "idle" });
+      }
+      return;
+    }
     if (p.kind === "reading") {
-      if (p.id >= currentId()) set({ status: "reading", id: p.id, price: { status: "loading" } });
+      if (p.id > voidUpTo && p.id >= currentId()) set({ status: "reading", id: p.id, price: { status: "loading" } });
       return;
     }
     if (state.status === "idle" || p.id !== state.id) return;
