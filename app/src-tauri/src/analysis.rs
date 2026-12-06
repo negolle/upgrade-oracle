@@ -64,6 +64,7 @@ pub struct Upgrade {
     pub lightning_res: f64,
     pub chaos_res: f64,
     pub chaos_res_over_cap: f64,
+    pub attribute_margin_delta: [f64; 3],
     pub movement_speed: Option<f64>,
     pub requirements: Option<ItemRequirements>,
     pub warnings: Vec<String>,
@@ -152,13 +153,8 @@ pub fn score_swap(base: &Value, stats: &Value, opts: &AnalysisOptions, price_ex:
             warnings.push(format!("resistência de {label} cai para {n:.0}%"));
         }
     }
-    for (have, req, label) in [("Str", "ReqStr", "força"), ("Dex", "ReqDex", "destreza"), ("Int", "ReqInt", "inteligência")] {
-        let missing = num(stats, req) - num(stats, have);
-        // Short now and shorter than before. A build that was already short (some item or gem
-        // already off) still loses something more when the gap grows: the requirement of
-        // another item or gem may now fail too.
-        let missing_before = (num(base, req) - num(base, have)).max(0.0);
-        if missing > 0.0 && missing > missing_before + 0.5 {
+    for (missing, label) in attribute_deficits(base, stats).into_iter().zip(["força", "destreza", "inteligência"]) {
+        if missing > 0.0 {
             warnings.push(format!(
                 "falta {missing:.0} de {label} para os requisitos: pegue em outro item ou na árvore, senão um item ou gema para de funcionar"
             ));
@@ -169,6 +165,22 @@ pub fn score_swap(base: &Value, stats: &Value, opts: &AnalysisOptions, price_ex:
         None => 0.0,
     };
     (gain, score, warnings)
+}
+
+// Ordem compartilhada com o plano de compra: força, destreza, inteligência.
+fn attribute_margins(stats: &Value) -> [f64; 3] {
+    [("Str", "ReqStr"), ("Dex", "ReqDex"), ("Int", "ReqInt")]
+        .map(|(have, req)| num(stats, have) - num(stats, req))
+}
+
+fn attribute_deficits(base: &Value, stats: &Value) -> [f64; 3] {
+    let before = attribute_margins(base);
+    let after = attribute_margins(stats);
+    // Uma build que já tinha um déficit só falha se ele aumentar.
+    std::array::from_fn(|i| {
+        let missing = -after[i];
+        if missing > (-before[i]).max(0.0) + 0.5 { missing } else { 0.0 }
+    })
 }
 
 /// Começa pelo maior conjunto de candidatos. Se estiver vazio, a segunda busca já
@@ -218,7 +230,9 @@ pub struct PurchaseSim {
     pub chaos_res: f64,
     pub base: PurchaseDefence,
     pub warnings: Vec<String>,
-    /// Together the items break an attribute requirement.
+    pub attribute_deficits: [f64; 3],
+    pub level_blocked_slots: Vec<String>,
+    /// O conjunto viola um requisito de nível ou agrava um déficit de atributo.
     pub unusable: bool,
 }
 
@@ -237,6 +251,8 @@ pub fn purchase_sim(sim: &Value, dps_weight: f64, ehp_weight: f64) -> PurchaseSi
         tiers: 1,
     };
     let (gain, _, warnings) = score_swap(base, stats, &o, None);
+    let level_blocked_slots: Vec<String> = sim["levelBlockedSlots"].as_array().into_iter().flatten()
+        .filter_map(|slot| slot.as_str().map(String::from)).collect();
     let key = dps_key(base);
     PurchaseSim {
         dps_pct: pct(num(d, key), num(base, key)),
@@ -253,7 +269,9 @@ pub fn purchase_sim(sim: &Value, dps_weight: f64, ehp_weight: f64) -> PurchaseSi
             energy_shield: num(base, "EnergyShield"),
             chaos_res: num(base, "ChaosResist"),
         },
-        unusable: breaks_requirements(&warnings),
+        unusable: !level_blocked_slots.is_empty() || breaks_requirements(&warnings),
+        attribute_deficits: attribute_deficits(base, stats),
+        level_blocked_slots,
         warnings,
     }
 }
@@ -617,6 +635,8 @@ fn upgrade_of(slot: &str, listing: &Value, base: &Value, result: &Value, opts: &
     let unusable = breaks_requirements(&warnings);
     let d = &result["diff"];
     let dps_key = dps_key(base);
+    let before = attribute_margins(base);
+    let after = attribute_margins(stats);
     Some(Upgrade {
         slot: slot.to_string(),
         name: result["name"].as_str().unwrap_or("").to_string(),
@@ -633,7 +653,8 @@ fn upgrade_of(slot: &str, listing: &Value, base: &Value, result: &Value, opts: &
         lightning_res: num(d, "LightningResist"),
         chaos_res: num(d, "ChaosResist"),
         chaos_res_over_cap: num(d, "ChaosResistOverCap"),
-        movement_speed: stats["MovementSpeedMod"].as_f64().zip(base["MovementSpeedMod"].as_f64())
+        attribute_margin_delta: std::array::from_fn(|i| after[i] - before[i]),
+        movement_speed: stats["EffectiveMovementSpeedMod"].as_f64().zip(base["EffectiveMovementSpeedMod"].as_f64())
             .map(|(after, before)| (after - before) * 100.0),
         requirements: serde_json::from_value(result["requirements"].clone()).ok(),
         warnings,
@@ -694,6 +715,36 @@ mod tests {
         assert_eq!(payload["life"], json!(50.0));
         assert_eq!(payload["energyShield"], json!(-120.0));
         assert_eq!(payload["chaosRes"], json!(-10.0));
+        assert_eq!(payload["attributeDeficits"], json!([0.0, 10.0, 0.0]));
+    }
+
+    #[test]
+    fn a_purchase_with_a_level_blocked_slot_is_unusable() {
+        let sim = json!({
+            "base": { "CombinedDPS": 100.0 },
+            "stats": { "CombinedDPS": 110.0 },
+            "diff": { "CombinedDPS": 10.0 },
+            "levelBlockedSlots": ["Boots"],
+        });
+        let purchase = purchase_sim(&sim, 1.0, 1.0);
+        assert!(purchase.unusable);
+        assert_eq!(purchase.attribute_deficits, [0.0; 3]);
+        assert_eq!(serde_json::to_value(purchase).unwrap()["levelBlockedSlots"], json!(["Boots"]));
+    }
+
+    #[test]
+    fn upgrade_reports_attribute_margin_delta_and_effective_movement_speed() {
+        let base = json!({ "CombinedDPS": 100.0, "Dex": 100, "ReqDex": 80,
+            "MovementSpeedMod": 1.30, "EffectiveMovementSpeedMod": 1.30 });
+        let result = json!({
+            "stats": { "CombinedDPS": 110.0, "Dex": 90, "ReqDex": 85,
+                "MovementSpeedMod": 1.30, "EffectiveMovementSpeedMod": 1.43 },
+            "diff": { "CombinedDPS": 10.0 },
+        });
+        let upgrade = upgrade_of("Boots", &json!({}), &base, &result, &opts(), trade::Tier::Cheap, "").unwrap();
+        assert!(!upgrade.unusable);
+        assert_eq!(upgrade.attribute_margin_delta, [0.0, -15.0, 0.0]);
+        assert!((upgrade.movement_speed.unwrap() - 13.0).abs() < 1e-9);
     }
 
     #[test]

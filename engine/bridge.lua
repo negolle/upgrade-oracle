@@ -38,7 +38,7 @@ local STAT_KEYS = {
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist",
 	"FireResistOverCap", "ColdResistOverCap", "LightningResistOverCap", "ChaosResistOverCap",
 	"MissingFireResist", "MissingColdResist", "MissingLightningResist", "MissingChaosResist",
-	"Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt", "MovementSpeedMod",
+	"Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt", "MovementSpeedMod", "EffectiveMovementSpeedMod",
 }
 
 local function pickStats(output)
@@ -116,12 +116,6 @@ end
 -- character's level. Anything the player picked in PoB is kept.
 local DEFAULT_PENALTY, DEFAULT_ENEMY = -60, "Pinnacle"
 
-local function nextResistancePenalty(current)
-	if current > DEFAULT_PENALTY then
-		return math.max(DEFAULT_PENALTY, current - 10)
-	end
-end
-
 -- The act of a character of this level, the way PoB estimates it from its quest table
 -- (build.acts: the area level where each act starts). Returns act, lastAct.
 local function campaignAct(level)
@@ -131,6 +125,13 @@ local function campaignAct(level)
 	local act = 1
 	while act < last and level > acts[act + 1].level do act = act + 1 end
 	return act, last
+end
+
+local function nextResistancePenalty(current)
+	local act, last = campaignAct(tonumber(build.characterLevel))
+	if act and act < last and current > DEFAULT_PENALTY then
+		return math.max(DEFAULT_PENALTY, current - 10)
+	end
 end
 
 -- The resistance penalty of an act, as in PoB's list: act 1 0%, act 2 -10% ... endgame -60%.
@@ -352,13 +353,14 @@ end
 -- so stacking multipliers and shared caps (two items both giving resistance over the cap) come
 -- out as in the game instead of adding single-swap gains. The build is put back afterwards.
 -- params: { swaps = { { slot = "Boots", item = "Rarity: RARE\n..." }, ... } }
--- returns: { base = stats, stats = stats, diff = diff, names = { ... } }
 function handlers.compare_set(p)
 	assert(type(p.swaps) == "table" and #p.swaps > 0, "swaps is required")
+	local level = characterLevel() or tonumber(build.characterLevel)
 	local _, baseOutput = build.calcsTab:GetMiscCalculator()
 	local base = pickStats(baseOutput)
 	local itemsTab = build.itemsTab
 	local added, previous, names = {}, {}, {}
+	local levelBlockedSlots = {}
 	-- A skill granted by an item (an amulet's Lightning Bolt) loses its group while that item is
 	-- out, and PoB makes a new group, at the end of the list, when it comes back: the main
 	-- skill would then point at another group. Remember it to find it again.
@@ -395,6 +397,9 @@ function handlers.compare_set(p)
 			assert(slot, "unknown slot " .. tostring(s.slot))
 			local item = new("Item"):Item(s.item)
 			if not item.base then error("PoB could not read item " .. i) end
+			if level and (item.requirements.level or 0) > level then
+				table.insert(levelBlockedSlots, s.slot)
+			end
 			itemsTab:AddItem(item, true)
 			added[#added + 1] = item
 			previous[#previous + 1] = { slot = slot, id = slot.selItemId }
@@ -438,7 +443,7 @@ function handlers.compare_set(p)
 		runCallback("OnFrame")
 	end
 	assert(ok, err)
-	return { base = base, stats = stats, diff = diffStats(base, stats), names = names }
+	return { base = base, stats = stats, diff = diffStats(base, stats), names = names, levelBlockedSlots = levelBlockedSlots }
 end
 
 local function calculateItem(calcFunc, slot, text, useFullDPS)
@@ -475,7 +480,7 @@ function handlers.compare_next_milestone(p)
 	local input = build.configTab.input
 	local previous = input.resistancePenalty
 	local penalty = nextResistancePenalty(previous or DEFAULT_PENALTY)
-	assert(penalty, "a build já está na penalidade final")
+	assert(penalty, "a build não tem próximo marco de resistência")
 	local function rebuild()
 		-- OnFrame clears PoB's caches and regenerates the misc calculator.
 		build.buildFlag = true

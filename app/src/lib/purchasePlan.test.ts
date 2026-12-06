@@ -21,8 +21,46 @@ function ranked(items: Upgrade[]): Ranked[] {
 }
 
 function sim(diff: Partial<PurchaseSim> = {}): PurchaseSim {
-  return { base, dpsPct: 21, ehpPct: 12, gain: 27, life: 50, energyShield: 10, chaosRes: 0, warnings: [], unusable: false, ...diff };
+  return {
+    base, dpsPct: 21, ehpPct: 12, gain: 27, life: 50, energyShield: 10, chaosRes: 0, warnings: [],
+    attributeDeficits: [0, 0, 0], levelBlockedSlots: [], unusable: false, ...diff,
+  };
 }
+
+test("descarta ganho combinado nulo ou negativo e tenta uma alternativa", async () => {
+  const plan = summarizePlan(ranked([item("Helmet", 10), item("Boots", 8)]));
+  for (const gain of [0, -14]) {
+    const outcome = await validatePurchase(plan, goals, async (picks) => picks.length === 2 ? sim({ gain }) : sim(),
+      new AbortController().signal);
+    assert.deepEqual(outcome?.issues, ["ganho combinado nulo ou negativo"]);
+    assert.deepEqual(outcome?.validated?.plan.picks.map((pick) => pick.slot), ["Helmet"]);
+  }
+  const outcome = await validatePurchase(plan, goals, async () => sim({ gain: 0 }), new AbortController().signal);
+  assert.equal(outcome?.validated, null);
+});
+
+test("prioriza retirar quem causa o déficit de destreza entre seis peças", async () => {
+  const plan = summarizePlan(ranked([
+    { ...item("Helmet", 20), attributeMarginDelta: [0, -15, 0] },
+    { ...item("Boots", 15), attributeMarginDelta: [0, -15, 0] },
+    ...["Gloves", "Belt", "Ring 1", "Amulet"].map((slot) => item(slot, 5)),
+  ]));
+  const outcome = await validatePurchase(plan, goals, async (picks) =>
+    picks.length === 6 ? sim({ unusable: true, attributeDeficits: [0, 10, 0] }) : sim(),
+  new AbortController().signal);
+  assert.deepEqual(outcome?.issues, ["requisitos de atributos"]);
+  assert.equal(outcome?.validated?.plan.picks.length, 5);
+  assert.ok(outcome?.validated?.plan.picks.every((pick) => pick.slot !== "Boots"));
+});
+
+test("retira a peça acima do nível antes de aprovar o plano", async () => {
+  const plan = summarizePlan(ranked([item("Helmet", 5), item("Boots", 20)]));
+  const outcome = await validatePurchase(plan, goals, async (picks) =>
+    picks.some((pick) => pick.slot === "Boots") ? sim({ unusable: true, levelBlockedSlots: ["Boots"] }) : sim(),
+  new AbortController().signal);
+  assert.deepEqual(outcome?.issues, ["requisitos de nível"]);
+  assert.deepEqual(outcome?.validated?.plan.picks.map((pick) => pick.slot), ["Helmet"]);
+});
 
 test("valida os ganhos combinados e aceita uma build que melhora rumo a uma meta ainda não atingida", async () => {
   const plan = summarizePlan(ranked([item("Helmet", 10), item("Boots", 10)]));

@@ -357,3 +357,7 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
   }
   return picks.length ? summarizePlan(picks) : null;
 }
+export function upgradeListState(candidateCount: number, visibleCount: number) {
+  if (candidateCount === 0) return "idle";
+  return visibleCount === 0 ? "filtered" : "results";
+}

@@ -1,8 +1,14 @@
 // Run with: npm test (Node 22.6+ strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bestPlan, rankUpgrades } from "./rank.ts";
+import { bestPlan, rankUpgrades, upgradeListState } from "./rank.ts";
 import type { Upgrade } from "./types.ts";
+
+test("a troca de foco mantém o painel sem aviso de filtro até chegarem candidatos", () => {
+  assert.equal(upgradeListState(0, 0), "idle");
+  assert.equal(upgradeListState(2, 0), "filtered");
+  assert.equal(upgradeListState(2, 1), "results");
+});
 
 function up(slot: string, id: string, gain: number, priceEx: number): Upgrade {
   return {

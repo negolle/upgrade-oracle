@@ -367,6 +367,28 @@ rl.on("line", (l) => {
         xml
     }
 
+    #[tokio::test]
+    #[ignore]
+    async fn level_one_cannot_equip_a_higher_level_purchase() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        engine.call("load_build", json!({ "xml": fixture_at(1, "") })).await.unwrap();
+        let boots = "Rarity: RARE\nX\nRough Greaves\nRequires Level 5\nImplicits: 0\n+100 to maximum Life";
+        let set = engine.call("compare_set", json!({ "swaps": [{ "slot": "Boots", "item": boots }] })).await.unwrap();
+        assert_eq!(set["levelBlockedSlots"], json!(["Boots"]));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn endgame_has_no_next_milestone_with_a_manual_penalty() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        let chosen = r#"<Input name="resistancePenalty" number="-50"/>"#;
+        let build = engine.call("load_build", json!({ "xml": fixture_at(90, chosen) })).await.unwrap();
+        assert_eq!(build["assumptions"]["act"], "endgame");
+        assert_eq!(build["assumptions"]["resistancePenalty"], -50);
+        assert!(build["assumptions"].get("nextResistancePenalty").is_none());
+        assert!(engine.call("compare_next_milestone", json!({ "swaps": [] })).await.is_err());
+    }
+
     /// A character in the campaign is calculated with its act's resistance penalty and against
     /// monsters of its level, not PoB's endgame defaults (-60% and a level 82 pinnacle boss):
     /// a level 4 Huntress showed -60% fire resistance and 4 DPS.

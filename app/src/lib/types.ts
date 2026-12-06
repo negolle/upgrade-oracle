@@ -77,6 +77,8 @@ export interface Upgrade {
   requirements?: { level: number; str: number; dex: number; int: number } | null;
   /** Variação da sobra de caos acima do teto, em pontos percentuais. */
   chaosResOverCap?: number;
+  /** Variação da sobra de força, destreza e inteligência acima dos requisitos. */
+  attributeMarginDelta?: [number, number, number];
   warnings: string[];
   /** Breaks an attribute requirement: in the game that item or gem stops working. */
   unusable: boolean;

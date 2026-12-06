@@ -5,6 +5,7 @@ import type { Trend } from "../lib/history";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BuildSummary, Upgrade } from "../lib/types";
 import type { Plan, Ranked, SortMode, Targets } from "../lib/rank";
+import { upgradeListState } from "../lib/rank";
 import { validatePurchase, type PurchaseSim, type PurchaseValidation } from "../lib/purchasePlan";
 import { CURRENCY_LABELS, SLOT_LABELS, fmtNum } from "../lib/format";
 import { betterValue, listingKey } from "../lib/compare";
@@ -140,15 +141,20 @@ export function UpgradeList({
       )}
     </div>
   );
-  if (!candidates.length && !comparison.length) {
+  const comparisonPanel = comparison.length > 0 && (
+    <ComparisonPanel pins={comparison} scenario={scenario} buildLevel={buildLevel} clear={onClearComparison} />
+  );
+  const visible = upgrades.filter((u) => !u.hidden);
+  const listState = upgradeListState(candidates.length, visible.length);
+  if (listState === "idle") {
     return (
       <section className="upgrades panel">
         <header className="panel-head"><h3>Melhores upgrades</h3></header>
         {milestoneControl}
+        {comparisonPanel}
       </section>
     );
   }
-  const visible = upgrades.filter((u) => !u.hidden);
   const hidden = upgrades.filter((u) => u.hidden);
   const compareAction = (u: Ranked) => ({
     pinned: comparison.some((pin) => pin.key === listingKey(u)),
@@ -180,9 +186,7 @@ export function UpgradeList({
         </nav>
       </header>
       {milestoneControl}
-      {comparison.length > 0 && (
-        <ComparisonPanel pins={comparison} scenario={scenario} buildLevel={buildLevel} clear={onClearComparison} />
-      )}
+      {comparisonPanel}
       {plan && plan.picks.length > 0 && (
         <PlanCard plan={plan} budgetDiv={planBudget} divineEx={divineEx} weights={weights} wallet={wallet} goals={goals ?? NO_GOALS} paused={simulationPaused} />
       )}
@@ -197,7 +201,7 @@ export function UpgradeList({
         ))}
       </nav>
       <PriceTrends trends={trends.filter((t) => filter === "all" || t.slot === filter)} divineEx={divineEx} />
-      {visible.length === 0 && (
+      {listState === "filtered" && (
         <p className="muted small empty-list">
           Nenhum anúncio ganha pelo menos {fmtNum(minGain)}% dentro do orçamento. Baixe o ganho mínimo ou aumente o orçamento.
         </p>

@@ -195,6 +195,7 @@ mod tests {
             lightning_res: 0.0,
             chaos_res: 0.0,
             chaos_res_over_cap: 0.0,
+            attribute_margin_delta: [0.0; 3],
             movement_speed: None,
             requirements: None,
             warnings: vec![],
