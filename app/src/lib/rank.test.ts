@@ -93,6 +93,30 @@ test("an item that drops the build below a defence target leaves the list", () =
   assert.ok(!bestPlan(ranked, 10)?.picks.some((p) => p.listingId === "glass"));
 });
 
+test("the plan keeps the defence targets with every item in place", () => {
+  // 5200 life, target 5000: helmet and boots take 150 each. Alone each is fine, together not.
+  const targets = { goals: { life: 5000, energyShield: 0, chaosRes: 0 }, base: { life: 5200, energyShield: 0, chaosRes: 0 } };
+  const helm = { ...up("Helmet", "h", 10, 100), life: -150 };
+  const boots = { ...up("Boots", "b", 9, 100), life: -150 };
+  const gloves = up("Gloves", "g", 4, 100);
+  const ranked = rankUpgrades([helm, boots, gloves], { divineEx: 400, budgetDiv: 10, minGain: 1, sort: "value", targets });
+  const plan = bestPlan(ranked, 10, targets);
+  const ids = plan?.picks.map((p) => p.listingId).sort();
+  assert.deepEqual(ids, ["g", "h"]);
+});
+
+test("an item that helps an unmet target is not hidden by one that doesn't", () => {
+  // 4900 life, target 5000: boots with +100 life gain 5%; cheaper boots gain 6% and no life.
+  const targets = { goals: { life: 5000, energyShield: 0, chaosRes: 0 }, base: { life: 4900, energyShield: 0, chaosRes: 0 } };
+  const life = { ...up("Boots", "life", 5, 400), life: 100 };
+  const plain = up("Boots", "plain", 6, 200);
+  const worse = { ...up("Boots", "worse", 8, 100), life: -50 };
+  const ranked = rankUpgrades([life, plain, worse], { divineEx: 400, budgetDiv: 10, minGain: 1, sort: "value", targets });
+  assert.equal(ranked.find((u) => u.listingId === "life")?.hidden, null);
+  // Already under the target: taking more life away leaves the list.
+  assert.equal(ranked.find((u) => u.listingId === "worse")?.hidden, "target");
+});
+
 test("one item per slot and cheaper equal items win", () => {
   const ranked = rankUpgrades([up("Boots", "a", 10, 100), up("Boots", "b", 10, 50), up("Boots", "c", 5, 400)], {
     divineEx: 400, budgetDiv: 10, minGain: 1, sort: "value",

@@ -67,10 +67,10 @@ export interface TargetStats {
 const TARGET_LABEL: Record<keyof Targets, string> = { life: "vida", energyShield: "escudo de energia", chaosRes: "resistência a caos" };
 
 /**
- * Targets an item breaks (the build meets it now and would fall below) and unmet targets it
- * moves towards.
+ * Targets an item breaks (the build meets it now and would fall below, or misses it already and
+ * would fall further) and unmet targets it moves towards.
  */
-export function targetEffects(u: Upgrade, goals: Targets, base: TargetStats): { breaks: string[]; helps: string[] } {
+export function targetEffects(u: TargetStats, goals: Targets, base: TargetStats): { breaks: string[]; helps: string[] } {
   const diff: TargetStats = { life: u.life, energyShield: u.energyShield, chaosRes: u.chaosRes };
   const breaks: string[] = [];
   const helps: string[] = [];
@@ -79,7 +79,7 @@ export function targetEffects(u: Upgrade, goals: Targets, base: TargetStats): { 
     if (!(goal > 0)) continue;
     const before = base[k];
     const after = before + diff[k];
-    if (before >= goal && after < goal) breaks.push(TARGET_LABEL[k]);
+    if (after < goal && diff[k] < 0) breaks.push(TARGET_LABEL[k]);
     else if (before < goal && diff[k] > 0) helps.push(TARGET_LABEL[k]);
   }
   return { breaks, helps };
@@ -146,7 +146,9 @@ export function rankUpgrades(ups: Upgrade[], o: RankOptions): Ranked[] {
         v.priceDiv != null &&
         v.gain >= u.gain &&
         v.priceDiv <= price &&
-        (v.gain > u.gain || v.priceDiv < price),
+        (v.gain > u.gain || v.priceDiv < price) &&
+        // One that moves the build towards an unmet target is not beaten by one that doesn't.
+        (u.helpsTargets ?? []).every((t) => v.helpsTargets?.includes(t)),
     );
     if (better) {
       u.hidden = "dominated";
@@ -195,7 +197,11 @@ export const PLAN_MIN_PER_DIV = 1;
 
 const RINGS = ["Ring 1", "Ring 2"];
 
-export function bestPlan(ranked: Ranked[], totalDiv: number): Plan | null {
+/**
+ * With `targets`, the items together must keep the build on its defence targets: two pieces
+ * that each take 150 life from a build 200 over its target pass alone, not together.
+ */
+export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: Targets; base: TargetStats }): Plan | null {
   if (!(totalDiv > 0)) return null;
   // 4000 steps whatever the budget: a fixed 4000-cell cap once cut every budget above 200 div
   // down to 200, and a fixed 1/20 div step left a wallet of a few exalts with no room at all.
@@ -250,11 +256,24 @@ export function bestPlan(ranked: Ranked[], totalDiv: number): Plan | null {
   }
   const picks = choice[cap] ?? [];
   if (!picks.length) return null;
+  const sum = (f: (u: Ranked) => number) => picks.reduce((s, u) => s + f(u), 0);
+  const together = { life: sum((u) => u.life), energyShield: sum((u) => u.energyShield), chaosRes: sum((u) => u.chaosRes) };
+  if (targets) {
+    // Together the items break a target none breaks alone: leave out the piece that takes
+    // the most from it and plan again.
+    const broken = (Object.keys(TARGET_LABEL) as (keyof Targets)[]).find(
+      (k) => targets.goals[k] > 0 && together[k] < 0 && targets.base[k] + together[k] < targets.goals[k],
+    );
+    if (broken) {
+      const worst = picks.reduce((a, u) => (u[broken] < a[broken] || (u[broken] === a[broken] && u.gain < a.gain) ? u : a));
+      return bestPlan(ranked.filter((u) => u !== worst), totalDiv, targets);
+    }
+  }
   return {
     picks,
-    costDiv: picks.reduce((s, u) => s + (u.priceDiv ?? 0), 0),
-    gain: picks.reduce((s, u) => s + u.gain, 0),
-    dpsPct: picks.reduce((s, u) => s + u.dpsPct, 0),
-    ehpPct: picks.reduce((s, u) => s + u.ehpPct, 0),
+    costDiv: sum((u) => u.priceDiv ?? 0),
+    gain: sum((u) => u.gain),
+    dpsPct: sum((u) => u.dpsPct),
+    ehpPct: sum((u) => u.ehpPct),
   };
 }

@@ -199,7 +199,7 @@ function whyHidden(u: Ranked, minGain: number, divineEx: number): string {
         : "o mesmo anúncio está na lista no outro anel";
     }
     case "target":
-      return `deixa a build abaixo da meta de ${(u.breaksTargets ?? []).join(" e ")}`;
+      return `deixa a build abaixo da meta de ${(u.breaksTargets ?? []).join(" e ")} (ou mais longe dela)`;
     default:
       return "";
   }
