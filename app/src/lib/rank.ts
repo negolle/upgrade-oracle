@@ -17,7 +17,7 @@ export type SortMode = "value" | "gain" | "price";
  * the list keeps the ring where it gains more, but the purchase plan can still put it in the
  * other ring.
  */
-export type Hidden = "small" | "dominated" | "budget" | "otherRing";
+export type Hidden = "small" | "dominated" | "budget" | "otherRing" | "target";
 
 export interface Ranked extends Upgrade {
   /** Price in divine orbs (null when the currency has no known rate). */
@@ -30,6 +30,9 @@ export interface Ranked extends Upgrade {
   hidden: Hidden | null;
   /** The cheaper item of the same slot that is at least as good, when dominated. */
   beatenBy?: Ranked;
+  /** Defence targets it would break, and unmet ones it moves towards. */
+  breaksTargets?: string[];
+  helpsTargets?: string[];
 }
 
 export interface RankOptions {
@@ -44,6 +47,42 @@ export interface RankOptions {
    * DPS and EHP change, so moving the weights re-sorts the list without searching again.
    */
   weights?: { dps: number; ehp: number };
+  /** Defence targets the player set, and where the build stands now. */
+  targets?: { goals: Targets; base: TargetStats };
+}
+
+/** Minimums the build must keep (0 = no target). */
+export interface Targets {
+  life: number;
+  energyShield: number;
+  chaosRes: number;
+}
+
+export interface TargetStats {
+  life: number;
+  energyShield: number;
+  chaosRes: number;
+}
+
+const TARGET_LABEL: Record<keyof Targets, string> = { life: "vida", energyShield: "escudo de energia", chaosRes: "resistência a caos" };
+
+/**
+ * Targets an item breaks (the build meets it now and would fall below) and unmet targets it
+ * moves towards.
+ */
+export function targetEffects(u: Upgrade, goals: Targets, base: TargetStats): { breaks: string[]; helps: string[] } {
+  const diff: TargetStats = { life: u.life, energyShield: u.energyShield, chaosRes: u.chaosRes };
+  const breaks: string[] = [];
+  const helps: string[] = [];
+  for (const k of Object.keys(TARGET_LABEL) as (keyof Targets)[]) {
+    const goal = goals[k];
+    if (!(goal > 0)) continue;
+    const before = base[k];
+    const after = before + diff[k];
+    if (before >= goal && after < goal) breaks.push(TARGET_LABEL[k]);
+    else if (before < goal && diff[k] > 0) helps.push(TARGET_LABEL[k]);
+  }
+  return { breaks, helps };
 }
 
 /** The weighted gain of an item under other weights. */
@@ -79,8 +118,17 @@ export function rankUpgrades(ups: Upgrade[], o: RankOptions): Ranked[] {
     }
     return false;
   });
+  if (o.targets) {
+    for (const u of unique) {
+      const t = targetEffects(u, o.targets.goals, o.targets.base);
+      u.breaksTargets = t.breaks;
+      u.helpsTargets = t.helps;
+    }
+  }
   for (const u of unique) {
-    if (u.gain < o.minGain || u.gain <= 0) u.hidden = "small";
+    // An item that takes the build below a target it meets is not an upgrade for this player.
+    if (u.breaksTargets?.length) u.hidden = "target";
+    else if (u.gain < o.minGain || u.gain <= 0) u.hidden = "small";
     else if (o.budgetDiv > 0 && u.priceDiv != null && u.priceDiv > o.budgetDiv * 1.0001) u.hidden = "budget";
   }
   // In one slot, an item is pointless when another costs the same or less and gains the

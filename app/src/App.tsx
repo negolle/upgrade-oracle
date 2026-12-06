@@ -46,6 +46,10 @@ function App() {
   // listing; both kept between runs.
   const [budgetDiv, setBudgetDiv] = useStored("uo.budgetDiv", 10);
   const [minGain, setMinGain] = useStored("uo.minGain", 3);
+  // Defence targets (0 = none): items that would take the build below one leave the list.
+  const [lifeGoal, setLifeGoal] = useStored("uo.goal.life", 0);
+  const [esGoal, setEsGoal] = useStored("uo.goal.es", 0);
+  const [chaosGoal, setChaosGoal] = useStored("uo.goal.chaos", 0);
   const [sortMode, setSortMode] = useState<SortMode>("value");
   const [rates, setRates] = useState<Record<string, number>>({});
   const [ratesInfo, setRatesInfo] = useState<RatesInfo | null>(null);
@@ -257,8 +261,17 @@ function App() {
 
   const ranked = useMemo(
     // The weights re-weigh the list live: no new search needed to favour damage or defence.
-    () => rankUpgrades(upgrades, { divineEx, budgetDiv, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight } }),
-    [upgrades, divineEx, budgetDiv, minGain, sortMode, dpsWeight, ehpWeight],
+    () =>
+      rankUpgrades(upgrades, {
+        divineEx, budgetDiv, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight },
+        targets: build
+          ? {
+              goals: { life: lifeGoal, energyShield: esGoal, chaosRes: chaosGoal },
+              base: { life: build.stats.Life ?? 0, energyShield: build.stats.EnergyShield ?? 0, chaosRes: build.stats.ChaosResist ?? 0 },
+            }
+          : undefined,
+      }),
+    [upgrades, divineEx, budgetDiv, minGain, sortMode, dpsWeight, ehpWeight, build, lifeGoal, esGoal, chaosGoal],
   );
   const plan = useMemo(() => bestPlan(ranked, budgetDiv), [ranked, budgetDiv]);
   const shown = useMemo(
@@ -420,6 +433,16 @@ function App() {
                     <span className="muted small budget-hint">
                       A busca traz os upgrades mais baratos, os itens fortes e os excelentes de cada espaço até o orçamento,
                       e a lista mostra só os que ganham pelo menos {minGain}%.
+                    </span>
+                  </div>
+                  <div className="ritual-row">
+                    <NumField label="Vida mínima" hint="0 = sem meta" suffix="" value={lifeGoal} onChange={setLifeGoal} />
+                    <NumField label="Escudo mínimo" hint="0 = sem meta" suffix="" value={esGoal} onChange={setEsGoal} />
+                    <NumField label="Res. caos mínima" hint="0 = sem meta" suffix="%" value={chaosGoal} onChange={setChaosGoal} />
+                    <span className="muted small budget-hint">
+                      Metas de defesa: itens que deixariam a build abaixo delas saem da lista, e os que aproximam de uma meta
+                      ainda não alcançada ganham um aviso.
+                      {build && ` Agora: ${Math.round(build.stats.Life ?? 0)} de vida, ${Math.round(build.stats.EnergyShield ?? 0)} de escudo, ${Math.round(build.stats.ChaosResist ?? 0)}% de caos.`}
                     </span>
                   </div>
                   {ratesInfo && (

@@ -89,6 +89,7 @@ export function UpgradeList({
     count("dominated") && `${count("dominated")} superados por um mais barato e melhor`,
     count("budget") && `${count("budget")} acima do orçamento`,
     count("otherRing") && `${count("otherRing")} já listados no outro anel`,
+    count("target") && `${count("target")} abaixo das suas metas de defesa`,
   ].filter(Boolean);
   return (
     <section className="upgrades panel">
@@ -172,6 +173,8 @@ function whyHidden(u: Ranked, minGain: number, divineEx: number): string {
         ? `o mesmo anúncio está na lista no ${SLOT_LABELS[b.slot] ?? b.slot}, onde ganha ${fmtNum(b.gain, 1)}%`
         : "o mesmo anúncio está na lista no outro anel";
     }
+    case "target":
+      return `deixa a build abaixo da meta de ${(u.breaksTargets ?? []).join(" e ")}`;
     default:
       return "";
   }
@@ -288,8 +291,13 @@ function UpgradeRow({
       </span>
       <span className="up-gains">
         <span className="gain total good" title="DPS × peso do dano + vida efetiva × peso da defesa">
-          <b>+{fmtNum(u.gain, 1)}%</b> no total
+          <b>{u.gain >= 0 ? "+" : "−"}{fmtNum(Math.abs(u.gain), 1)}%</b> no total
         </span>
+        {u.helpsTargets && u.helpsTargets.length > 0 && (
+          <span className="gain good" title="Metas de defesa que a build ainda não alcança">
+            aproxima da meta de {u.helpsTargets.join(" e ")}
+          </span>
+        )}
         {gains(u).map((g) => (
           <span key={g.key} className={`gain ${g.cls} ${g.good ? "good" : "bad"}`}>
             <b>{g.value}</b> {g.label}

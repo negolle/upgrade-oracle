@@ -68,6 +68,23 @@ test("moving the weights re-sorts the list without searching again", () => {
   assert.equal(only.find((u) => u.listingId === "tank")?.hidden, "small");
 });
 
+test("an item that drops the build below a defence target leaves the list", () => {
+  // Build at 5200 life and 40% chaos; the player wants 5000 life and 75% chaos.
+  const glass = { ...up("Helmet", "glass", 20, 100), life: -300 };
+  const chaos = { ...up("Helmet", "chaos", 6, 100), chaosRes: 20 };
+  const plain = up("Helmet", "plain", 8, 100);
+  const ranked = rankUpgrades([glass, chaos, plain], {
+    divineEx: 400, budgetDiv: 10, minGain: 1, sort: "gain",
+    targets: { goals: { life: 5000, energyShield: 0, chaosRes: 75 }, base: { life: 5200, energyShield: 0, chaosRes: 40 } },
+  });
+  const g = ranked.find((u) => u.listingId === "glass");
+  assert.equal(g?.hidden, "target");
+  assert.deepEqual(g?.breaksTargets, ["vida"]);
+  assert.deepEqual(ranked.find((u) => u.listingId === "chaos")?.helpsTargets, ["resistência a caos"]);
+  // Out of the plan too.
+  assert.ok(!bestPlan(ranked, 10)?.picks.some((p) => p.listingId === "glass"));
+});
+
 test("one item per slot and cheaper equal items win", () => {
   const ranked = rankUpgrades([up("Boots", "a", 10, 100), up("Boots", "b", 10, 50), up("Boots", "c", 5, 400)], {
     divineEx: 400, budgetDiv: 10, minGain: 1, sort: "value",
