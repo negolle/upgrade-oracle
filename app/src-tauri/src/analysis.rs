@@ -258,9 +258,19 @@ impl Analysis {
 
     pub async fn run(&self, opts: AnalysisOptions, emit: impl Fn(Progress) + Send + Sync) -> Result<()> {
         let on_wait = |d: std::time::Duration| emit(Progress::Waiting { seconds: d.as_secs().max(1) });
-        for group in search_groups(&opts.slots) {
+        // Fila de grupos: um grupo cujos slots precisam de atributos diferentes é expandido em
+        // grupos de um slot antes do ciclo de erro/cancelamento/reinício, para que cada anel
+        // tenha o seu (um erro no Ring 2 não pode sobrescrever o SlotDone do Ring 1).
+        let mut queue: std::collections::VecDeque<Vec<String>> = search_groups(&opts.slots).into();
+        while let Some(group) = queue.pop_front() {
             if self.cancel.load(Ordering::Relaxed) {
                 break;
+            }
+            if group.len() > 1 && self.needs_differ(&group).await {
+                for slot in group.into_iter().rev() {
+                    queue.push_front(vec![slot]);
+                }
+                continue;
             }
             let mut result = self.run_group(&group, &opts, &emit, &on_wait).await;
             // PoB crashed or hung on this slot: start it again (with the build) and redo the slot
@@ -299,6 +309,29 @@ impl Analysis {
         }
         emit(Progress::Done);
         Ok(())
+    }
+
+    /// True when the slots of a group need different attributes (so they can't share a search).
+    /// If PoB can't answer, the group stays together: `run_group` will hit the same error and
+    /// the restart logic handles it.
+    async fn needs_differ(&self, slots: &[String]) -> bool {
+        let mut first: Option<Value> = None;
+        for slot in slots {
+            let need = match self.pob().call("slot_needs", json!({ "slot": slot })).await {
+                Ok(v) => v,
+                Err(e) if !self.pob().is_alive() => {
+                    let _ = e;
+                    return false;
+                }
+                Err(_) => Value::Null,
+            };
+            match &first {
+                None => first = Some(need),
+                Some(f) if *f != need => return true,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// One search tier of a slot. `None` when the trade site has nothing at that level.
