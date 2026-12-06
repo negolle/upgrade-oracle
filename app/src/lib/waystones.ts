@@ -77,7 +77,7 @@ export function loadTriage(now = Date.now()): TriageEntry[] {
 
 export function rememberWaystone(c: WaystoneCheck, now = Date.now()): TriageEntry[] {
   // An unidentified waystone tells nothing yet: not worth a line.
-  if (c.unidentified) return loadTriage(now);
+  if (c.unidentified) return loadTriage(now).filter((x) => (x.build ?? null) === (c.build ?? null));
   const list = addToTriage(loadTriage(now), entryOf(c, now), now);
   localStorage.setItem(KEY, JSON.stringify(list));
   return list;
