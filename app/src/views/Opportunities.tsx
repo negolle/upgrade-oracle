@@ -308,7 +308,7 @@ function cap(s: string) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-function NumField({
+export function NumField({
   label, suffix, value, onChange, disabled, hint,
 }: { label: string; suffix: string; value: number; onChange: (v: number) => void; disabled?: boolean; hint?: string }) {
   return (

@@ -59,6 +59,12 @@ export interface Upgrade {
   lightningRes: number;
   chaosRes: number;
   warnings: string[];
+  /** Breaks an attribute requirement: in the game that item or gem stops working. */
+  unusable: boolean;
+  /** Mod lines PoB could not read (their effect is not in the numbers). */
+  unsupported: string[];
+  /** Which search found it: cheapest upgrades, strong items or excellent items. */
+  tier: "cheap" | "strong" | "top";
   score: number;
   gain: number;
   tradeUrl: string;
@@ -81,4 +87,8 @@ export interface AnalysisOptions {
   ehpWeight: number;
   listingsPerSlot: number;
   rates: Record<string, number>;
+  /** Budget per item in exalted orbs (the search leaves out pricier listings). */
+  maxPriceEx?: number | null;
+  /** Search tiers per slot (1 to 3). */
+  tiers?: number;
 }

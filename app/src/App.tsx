@@ -16,6 +16,8 @@ import { TooltipProvider } from "./ui/Tooltip";
 import { RARITY_COLOR } from "./lib/item";
 import { ArtProvider } from "./lib/art";
 import { ago, SOURCE_LABEL } from "./lib/price";
+import { bestPlan, rankUpgrades, type SortMode } from "./lib/rank";
+import { NumField } from "./views/Opportunities";
 import "./theme.css";
 
 type SlotStatus = { message: string; state: SlotState };
@@ -40,8 +42,14 @@ function App() {
   const [selected, setSelected] = useState<string[]>([]);
   const [dpsWeight, setDpsWeight] = useState(1);
   const [ehpWeight, setEhpWeight] = useState(0.5);
+  // Budget in divines (per item and for the whole purchase) and the smallest gain worth
+  // listing; both kept between runs.
+  const [budgetDiv, setBudgetDiv] = useStored("uo.budgetDiv", 10);
+  const [minGain, setMinGain] = useStored("uo.minGain", 3);
+  const [sortMode, setSortMode] = useState<SortMode>("value");
   const [rates, setRates] = useState<Record<string, number>>({});
   const [ratesInfo, setRatesInfo] = useState<RatesInfo | null>(null);
+  const divineEx = ratesInfo?.divineInExalted || rates.divine || 300;
   const [hotkey, setHotkey] = useState("Alt+D");
 
   const [running, setRunning] = useState(false);
@@ -124,7 +132,7 @@ function App() {
                 p.checked === 0
                   ? "nenhum anúncio com os mods que a build quer"
                   : p.found === 0
-                    ? `nenhum dos ${p.checked} anúncios mais baratos é melhor que o seu`
+                    ? `nenhum dos ${p.checked} anúncios é melhor que o seu`
                     : `${p.found} upgrade${p.found === 1 ? "" : "s"} em ${p.checked} anúncios`,
               state: "done",
             },
@@ -217,7 +225,17 @@ function App() {
     setSlotFilter("all");
     setSlotStatus(Object.fromEntries(selected.map((s) => [s, { message: "na fila", state: "queued" as const }])));
     setError(null);
-    const options: AnalysisOptions = { league, slots: selected, dpsWeight, ehpWeight, listingsPerSlot: 20, rates };
+    const options: AnalysisOptions = {
+      league,
+      slots: selected,
+      dpsWeight,
+      ehpWeight,
+      // 10 listings from each of the 3 searches (cheap upgrades, strong, excellent).
+      listingsPerSlot: 10,
+      tiers: 3,
+      maxPriceEx: budgetDiv > 0 ? budgetDiv * divineEx : null,
+      rates,
+    };
     try {
       setRunning(true);
       await invoke("start_analysis", { options });
@@ -227,17 +245,22 @@ function App() {
     }
   }
 
-  const ranked = useMemo(() => [...upgrades].sort((a, b) => b.score - a.score || b.gain - a.gain), [upgrades]);
+  const ranked = useMemo(
+    () => rankUpgrades(upgrades, { divineEx, budgetDiv, minGain, sort: sortMode }),
+    [upgrades, divineEx, budgetDiv, minGain, sortMode],
+  );
+  const plan = useMemo(() => bestPlan(ranked, budgetDiv), [ranked, budgetDiv]);
   const shown = useMemo(
     () => ranked.filter((u) => slotFilter === "all" || u.slot === slotFilter),
     [ranked, slotFilter],
   );
   const found = useMemo(() => {
     const m: Record<string, number> = {};
-    for (const u of upgrades) m[u.slot] = (m[u.slot] ?? 0) + 1;
+    for (const u of ranked) if (!u.hidden) m[u.slot] = (m[u.slot] ?? 0) + 1;
     return m;
-  }, [upgrades]);
+  }, [ranked]);
   const resultSlots = SLOT_ORDER.filter((s) => found[s]);
+  const visibleCount = ranked.filter((u) => !u.hidden).length;
 
   const searchable = build?.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)) ?? [];
   const tracked = Object.values(slotStatus);
@@ -373,6 +396,21 @@ function App() {
                     <Weight label="Peso do dano" icon={<Glyph.Dps />} value={dpsWeight} onChange={setDpsWeight} cls="dps" />
                     <Weight label="Peso da defesa" icon={<Glyph.Ehp />} value={ehpWeight} onChange={setEhpWeight} cls="def" />
                   </div>
+                  <div className="ritual-row">
+                    <NumField
+                      label="Orçamento"
+                      hint="0 = sem limite"
+                      suffix="div"
+                      value={budgetDiv}
+                      onChange={setBudgetDiv}
+                      disabled={running}
+                    />
+                    <NumField label="Ganho mínimo" suffix="%" value={minGain} onChange={setMinGain} />
+                    <span className="muted small budget-hint">
+                      A busca traz os upgrades mais baratos, os itens fortes e os excelentes de cada espaço até o orçamento,
+                      e a lista mostra só os que ganham pelo menos {minGain}%.
+                    </span>
+                  </div>
                   {ratesInfo && (
                     <span className={`rates-line small ${ratesInfo.source === "tabela" ? "warn" : "muted"}`} title={ratesInfo.error ?? undefined}>
                       {ratesInfo.source === "tabela"
@@ -392,7 +430,7 @@ function App() {
                           ) : running ? (
                             <><span className="pulse-dot" /> Preparando a busca…</>
                           ) : (
-                            <>Busca concluída: {upgrades.length} upgrade{upgrades.length === 1 ? "" : "s"} em {finished} espaço{finished === 1 ? "" : "s"}</>
+                            <>Busca concluída: {visibleCount} upgrade{visibleCount === 1 ? "" : "s"} que valem a pena em {finished} espaço{finished === 1 ? "" : "s"}</>
                           )}
                         </span>
                         <span className="pcount">{finished}/{tracked.length}</span>
@@ -431,10 +469,15 @@ function App() {
                 <UpgradeList
                   liveRates={!!ratesInfo && ratesInfo.source !== "tabela"}
                   upgrades={shown}
-                  best={ranked[0]?.score ?? 0}
                   filter={slotFilter}
                   setFilter={setSlotFilter}
                   slots={resultSlots}
+                  sort={sortMode}
+                  setSort={setSortMode}
+                  plan={slotFilter === "all" ? plan : null}
+                  budgetDiv={budgetDiv}
+                  minGain={minGain}
+                  divineEx={divineEx}
                 />
               )}
 
@@ -455,6 +498,22 @@ function App() {
     </TooltipProvider>
     </ArtProvider>
   );
+}
+
+/** A number kept in localStorage. */
+function useStored(key: string, initial: number): [number, (v: number) => void] {
+  const [v, setV] = useState(() => {
+    const raw = localStorage.getItem(key);
+    const n = raw == null ? NaN : Number(raw);
+    return Number.isFinite(n) ? n : initial;
+  });
+  return [
+    v,
+    (n: number) => {
+      setV(n);
+      localStorage.setItem(key, String(n));
+    },
+  ];
 }
 
 function Weight({

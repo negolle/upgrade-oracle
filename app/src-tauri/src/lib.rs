@@ -912,6 +912,9 @@ async fn alert_loop(app: AppHandle) {
                 ehp_weight: all.ehp_weight,
                 listings_per_slot: 10,
                 rates: rates.clone(),
+                // One cheap search per slot, under the alert's price ceiling.
+                max_price_ex: Some(opts.max_price_ex),
+                tiers: 1,
             };
             match alerts::watch_slot(&analysis, slot, &a).await {
                 Ok(found) => {

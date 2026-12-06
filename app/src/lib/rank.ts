@@ -1,0 +1,160 @@
+import type { Upgrade } from "./types";
+
+/**
+ * How the upgrade list is ordered and filtered. Everything here runs in the app, so moving
+ * the budget or the minimum gain re-sorts at once without searching the trade again.
+ *
+ * Custo-benefício: gain ÷ (price in divines + a fixed cost per purchase). The fixed cost is
+ * 10% of the budget (at least 0,1 div). Without it, "% per divine" always puts a +1% item
+ * for 1 ex on top of a +30% item for 3 div (1 ex is a tiny fraction of a divine), and a
+ * slot can hold only one of them anyway. With it, a tiny gain for almost nothing no longer
+ * beats a real upgrade, while a big gain for a low price still comes first.
+ */
+export type SortMode = "value" | "gain" | "price";
+
+export type Hidden = "small" | "dominated" | "budget";
+
+export interface Ranked extends Upgrade {
+  /** Price in divine orbs (null when the currency has no known rate). */
+  priceDiv: number | null;
+  /** Weighted gain per divine, plain (what the player reads: "+10% por div"). */
+  perDiv: number | null;
+  /** The sort key of "Custo-benefício". */
+  value: number;
+  /** Why it is out of the main list, if it is. */
+  hidden: Hidden | null;
+  /** The cheaper item of the same slot that is at least as good, when dominated. */
+  beatenBy?: Ranked;
+}
+
+export interface RankOptions {
+  divineEx: number;
+  /** Budget per item in divines; 0 = no limit. */
+  budgetDiv: number;
+  /** Smallest weighted gain (in %) worth showing. */
+  minGain: number;
+  sort: SortMode;
+}
+
+export function overheadDiv(budgetDiv: number) {
+  return budgetDiv > 0 ? Math.max(0.1, budgetDiv * 0.1) : 1;
+}
+
+export function rankUpgrades(ups: Upgrade[], o: RankOptions): Ranked[] {
+  const over = overheadDiv(o.budgetDiv);
+  const list: Ranked[] = ups.map((u) => {
+    const priceDiv = u.priceEx != null && o.divineEx > 0 ? u.priceEx / o.divineEx : null;
+    return {
+      ...u,
+      priceDiv,
+      perDiv: priceDiv != null ? u.gain / Math.max(priceDiv, 0.01) : null,
+      value: priceDiv != null ? u.gain / (priceDiv + over) : 0,
+      hidden: null,
+    };
+  });
+  // The same listing can come back for both rings: keep one.
+  const seen = new Set<string>();
+  const unique = list.filter((u) => {
+    const k = `${u.slot}|${u.listingId}`;
+    if (!u.listingId || !seen.has(k)) {
+      seen.add(k);
+      return true;
+    }
+    return false;
+  });
+  for (const u of unique) {
+    if (u.gain < o.minGain) u.hidden = "small";
+    else if (o.budgetDiv > 0 && u.priceDiv != null && u.priceDiv > o.budgetDiv * 1.0001) u.hidden = "budget";
+  }
+  // In one slot, an item is pointless when another costs the same or less and gains the
+  // same or more (one of the two strictly). An item that breaks an attribute requirement
+  // never hides one that doesn't.
+  for (const u of unique) {
+    const price = u.priceDiv;
+    if (u.hidden || price == null) continue;
+    const better = unique.find(
+      (v) =>
+        v !== u &&
+        v.slot === u.slot &&
+        v.hidden == null &&
+        (!v.unusable || u.unusable) &&
+        v.priceDiv != null &&
+        v.gain >= u.gain &&
+        v.priceDiv <= price &&
+        (v.gain > u.gain || v.priceDiv < price),
+    );
+    if (better) {
+      u.hidden = "dominated";
+      u.beatenBy = better;
+    }
+  }
+  const cmp: Record<SortMode, (a: Ranked, b: Ranked) => number> = {
+    value: (a, b) => b.value - a.value || b.gain - a.gain,
+    gain: (a, b) => b.gain - a.gain || (a.priceDiv ?? Infinity) - (b.priceDiv ?? Infinity),
+    price: (a, b) => (a.priceDiv ?? Infinity) - (b.priceDiv ?? Infinity) || b.gain - a.gain,
+  };
+  // Items that need an attribute from somewhere else go after the ones that work as they are.
+  return unique.sort((a, b) => Number(a.unusable) - Number(b.unusable) || cmp[o.sort](a, b));
+}
+
+export interface Plan {
+  picks: Ranked[];
+  costDiv: number;
+  gain: number;
+  dpsPct: number;
+  ehpPct: number;
+}
+
+/**
+ * The best purchase for a total budget: at most one item per slot, the largest total gain
+ * whose prices add up to the budget (a small knapsack over 1/20 div steps). Gains are added,
+ * which is close to the real total for gains of a few percent each (the real total, with
+ * multipliers stacking, is a little higher).
+ */
+/** Gain (in % of the build) that each div in the plan must buy, at least. */
+export const PLAN_MIN_PER_DIV = 1;
+
+export function bestPlan(ranked: Ranked[], totalDiv: number): Plan | null {
+  if (!(totalDiv > 0)) return null;
+  const step = 0.05;
+  const cap = Math.min(4000, Math.floor(totalDiv / step + 1e-9));
+  const bySlot = new Map<string, Ranked[]>();
+  for (const u of ranked) {
+    // Items that break an attribute requirement need another change first: not in the plan.
+    if (u.hidden || u.priceDiv == null || u.unusable) continue;
+    bySlot.set(u.slot, [...(bySlot.get(u.slot) ?? []), u]);
+  }
+  // Both rings may want the same listing: the second ring skips it in the plan.
+  let best = new Array<number>(cap + 1).fill(0);
+  let choice: (Ranked[] | null)[] = new Array(cap + 1).fill(null).map(() => []);
+  for (const items of bySlot.values()) {
+    const next = [...best];
+    const nextChoice = choice.map((c) => c);
+    for (let w = 0; w <= cap; w++) {
+      for (const u of items) {
+        const cost = Math.ceil((u.priceDiv as number) / step - 1e-9);
+        if (cost > w) continue;
+        const prev = choice[w - cost];
+        if (!prev || prev.some((p) => p.listingId && p.listingId === u.listingId)) continue;
+        // Each div spent has to buy at least PLAN_MIN_PER_DIV % of gain, so the plan does not pay
+        // 2 div for an item that is only 0.6% better than one costing 0.1 div.
+        const g = best[w - cost] + u.gain - PLAN_MIN_PER_DIV * (u.priceDiv as number);
+        if (g > next[w] + 1e-9) {
+          next[w] = g;
+          nextChoice[w] = [...prev, u];
+        }
+      }
+    }
+    best = next;
+    choice = nextChoice;
+  }
+  const picks = choice[cap] ?? [];
+  if (!picks.length) return null;
+  return {
+    picks,
+    costDiv: picks.reduce((s, u) => s + (u.priceDiv ?? 0), 0),
+    gain: picks.reduce((s, u) => s + u.gain, 0),
+    dpsPct: picks.reduce((s, u) => s + u.dpsPct, 0),
+    ehpPct: picks.reduce((s, u) => s + u.ehpPct, 0),
+  };
+}

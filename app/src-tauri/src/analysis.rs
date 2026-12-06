@@ -23,6 +23,17 @@ pub struct AnalysisOptions {
     pub listings_per_slot: usize,
     /// Value of each currency in exalted orbs.
     pub rates: HashMap<String, f64>,
+    /// Budget per item in exalted orbs: the trade search leaves out anything pricier.
+    #[serde(default)]
+    pub max_price_ex: Option<f64>,
+    /// How many search tiers per slot (1 = only the cheapest upgrades, as the alerts do;
+    /// 3 = also the cheapest strong and the cheapest excellent items). See `trade::Tier`.
+    #[serde(default = "default_tiers")]
+    pub tiers: usize,
+}
+
+fn default_tiers() -> usize {
+    3
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,6 +55,13 @@ pub struct Upgrade {
     pub lightning_res: f64,
     pub chaos_res: f64,
     pub warnings: Vec<String>,
+    /// The build would stop meeting an attribute requirement: in the game that item or gem
+    /// stops working, so the gain PoB shows is not real.
+    pub unusable: bool,
+    /// Mod lines PoB could not read; their effect is not in the numbers (gain is a floor).
+    pub unsupported: Vec<String>,
+    /// Which search found it.
+    pub tier: trade::Tier,
     /// Weighted gain (in "percent points") per exalt.
     pub score: f64,
     pub gain: f64,
@@ -110,8 +128,11 @@ pub fn score_swap(base: &Value, stats: &Value, opts: &AnalysisOptions, price_ex:
         }
     }
     for (have, req, label) in [("Str", "ReqStr", "força"), ("Dex", "ReqDex", "destreza"), ("Int", "ReqInt", "inteligência")] {
-        if num(stats, have) < num(stats, req) && num(base, have) >= num(base, req) {
-            warnings.push(format!("falta {label} para os requisitos"));
+        let missing = num(stats, req) - num(stats, have);
+        if missing > 0.0 && num(base, have) >= num(base, req) {
+            warnings.push(format!(
+                "falta {missing:.0} de {label} para os requisitos: pegue em outro item ou na árvore, senão um item ou gema para de funcionar"
+            ));
         }
     }
     let score = match price_ex {
@@ -119,6 +140,11 @@ pub fn score_swap(base: &Value, stats: &Value, opts: &AnalysisOptions, price_ex:
         None => 0.0,
     };
     (gain, score, warnings)
+}
+
+/// True when a warning says the swap breaks an attribute requirement.
+pub fn breaks_requirements(warnings: &[String]) -> bool {
+    warnings.iter().any(|w| w.starts_with("falta"))
 }
 
 pub struct Analysis {
@@ -146,6 +172,64 @@ impl Analysis {
         Ok(())
     }
 
+    /// One search tier of a slot. `None` when the trade site has nothing at that level.
+    ///
+    /// Logged in, the site takes PoB's weighted sum and can sort by it: the cheap tier asks
+    /// for PoB's minimum (what the current item is worth) cheapest first, and the other two
+    /// take the highest sums within the budget and within a fifth of it. Without login the
+    /// weighted sum is refused, so each tier is a `count` search of increasing strictness,
+    /// cheapest first (`trade::Tier`).
+    ///
+    /// Slots that give attributes the build needs may search twice per tier (with the
+    /// attribute, then without it when nothing has it); the others search once.
+    async fn search_tier(
+        &self,
+        generated: &Value,
+        need: &Value,
+        tier: trade::Tier,
+        opts: &AnalysisOptions,
+        on_wait: &(dyn Fn(std::time::Duration) + Send + Sync),
+    ) -> Result<Option<trade::SearchResult>> {
+        use trade::Tier;
+        let patient = opts.tiers > 1;
+        let run = |body: Value| async move {
+            if patient {
+                self.trade.search_patient(&opts.league, &body, on_wait).await
+            } else {
+                self.trade.search(&opts.league, &body, on_wait).await
+            }
+        };
+        let search = |pob: Value| async move {
+            if self.trade.logged_in() {
+                let (max, sort) = match tier {
+                    Tier::Cheap => (opts.max_price_ex, json!({ "price": "asc" })),
+                    Tier::Strong => (opts.max_price_ex, json!({ "statgroup.0": "desc" })),
+                    Tier::Top => (opts.max_price_ex.map(|m| m / 5.0), json!({ "statgroup.0": "desc" })),
+                };
+                run(json!({ "query": trade::with_max_price(&pob, max), "sort": sort })).await
+            } else {
+                let q = trade::with_max_price(&trade::tier_query(&pob, &generated["mods"], tier), opts.max_price_ex);
+                let found = run(json!({ "query": q, "sort": { "price": "asc" } })).await?;
+                let loose = trade::with_max_price(&trade::weighted_to_count(&pob, 8, 3, None), opts.max_price_ex);
+                if found.total == 0 && tier == Tier::Cheap && loose != q {
+                    // Nothing with rolls that matter: accept any roll, so the slot isn't empty.
+                    run(json!({ "query": loose, "sort": { "price": "asc" } })).await
+                } else {
+                    Ok(found)
+                }
+            }
+        };
+        // First only items that bring the attributes the build would lose; if the site has
+        // none at this level, the same search without that (those listings get a warning:
+        // the player has to find the attribute elsewhere, e.g. a ring or the passive tree).
+        let with_attr = trade::with_attributes(&generated["query"], need);
+        let mut found = search(with_attr.clone()).await?;
+        if found.total == 0 && with_attr != generated["query"] {
+            found = search(generated["query"].clone()).await?;
+        }
+        Ok((found.total > 0).then_some(found))
+    }
+
     /// One slot: search, fetch, simulate and score. Errors of type `trade::StopAll` mean the
     /// trade site asked us to stop (rate limit) or the connection is gone.
     pub(crate) async fn run_slot(
@@ -162,85 +246,97 @@ impl Analysis {
         if let Some(err) = generated["error"].as_str() {
             anyhow::bail!("{err}");
         }
-        // Logged in, the trade site accepts PoB's weighted-sum search as is. Without login it
-        // refuses it, so fall back to "at least 3 of the 8 most valuable mods", each with a
-        // roll that matters for the build. If nothing is listed like that, any roll counts.
-        say("buscando no trade");
-        let found = if self.trade.logged_in() {
-            let body = json!({ "query": generated["query"], "sort": { "price": "asc" } });
-            self.trade.search(&opts.league, &body, on_wait).await?
-        } else {
-            let strict = trade::weighted_to_count(&generated["query"], 8, 3, Some(&generated["mods"]));
-            let body = json!({ "query": strict, "sort": { "price": "asc" } });
-            let found = self.trade.search(&opts.league, &body, on_wait).await?;
-            let loose = trade::weighted_to_count(&generated["query"], 8, 3, None);
-            if found.total == 0 && loose != strict {
-                say("nada com valores altos; buscando qualquer valor dos mods");
-                let body = json!({ "query": loose, "sort": { "price": "asc" } });
-                self.trade.search(&opts.league, &body, on_wait).await?
-            } else {
-                found
-            }
-        };
-        let trade_url = trade::search_url(&opts.league, &found.id);
-        say(&format!("{} anúncios encontrados", found.total));
-        let wanted: Vec<String> = found.ids.iter().take(opts.listings_per_slot).cloned().collect();
+        // Attributes the new item must bring so the rest of the gear and the gems keep working.
+        let need = self.engine.call("slot_needs", json!({ "slot": slot })).await.unwrap_or(Value::Null);
+        let per_tier = opts.listings_per_slot.min(10).max(1);
+        let tiers = &trade::Tier::ALL[..opts.tiers.clamp(1, 3)];
 
         let mut checked = 0;
         let mut good = 0;
-        for chunk in wanted.chunks(10) {
+        let mut seen = std::collections::HashSet::new();
+        for &tier in tiers {
             if self.cancel.load(Ordering::Relaxed) {
                 break;
             }
-            say(&format!("baixando anúncios ({} de {})", checked + chunk.len(), wanted.len()));
-            let raw = self.trade.fetch(chunk, &found.id, on_wait).await?;
-            let converted = self.engine.call("convert_listings", json!({ "json": raw })).await?;
-            let listings = converted["items"].as_array().cloned().unwrap_or_default();
-            let texts: Vec<&str> = listings.iter().filter_map(|l| l["item_string"].as_str()).collect();
+            say(&format!("buscando {} no trade", tier.label()));
+            let Some(found) = self.search_tier(&generated, &need, tier, opts, on_wait).await? else {
+                // Nothing at this level: stricter ones won't have anything either.
+                break;
+            };
+            let trade_url = trade::search_url(&opts.league, &found.id);
+            let wanted: Vec<String> = found.ids.iter().filter(|id| seen.insert((*id).clone())).take(per_tier).cloned().collect();
+            if wanted.is_empty() {
+                continue;
+            }
+            say(&format!("{} anúncios de {}; baixando {}", found.total, tier.label(), wanted.len()));
+            for chunk in wanted.chunks(10) {
+                if self.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let raw = if opts.tiers > 1 {
+                    self.trade.fetch_patient(chunk, &found.id, on_wait).await?
+                } else {
+                    self.trade.fetch(chunk, &found.id, on_wait).await?
+                };
+                let converted = self.engine.call("convert_listings", json!({ "json": raw })).await?;
+                let listings = converted["items"].as_array().cloned().unwrap_or_default();
+                let texts: Vec<&str> = listings.iter().filter_map(|l| l["item_string"].as_str()).collect();
 
-            say("simulando trocas no Path of Building");
-            let cmp = self.engine.call("compare", json!({ "slot": slot, "items": texts })).await?;
-            let base = &cmp["base"];
-            for (listing, result) in listings.iter().zip(cmp["results"].as_array().into_iter().flatten()) {
-                checked += 1;
-                if result["ok"] != true {
-                    continue;
+                say("simulando trocas no Path of Building");
+                let cmp = self.engine.call("compare", json!({ "slot": slot, "items": texts })).await?;
+                let base = &cmp["base"];
+                for (listing, result) in listings.iter().zip(cmp["results"].as_array().into_iter().flatten()) {
+                    checked += 1;
+                    if result["ok"] != true {
+                        continue;
+                    }
+                    let stats = &result["stats"];
+                    let amount = listing["amount"].as_f64().unwrap_or(0.0);
+                    let currency = listing["currency"].as_str().unwrap_or("").to_string();
+                    let price_ex = opts.rates.get(&currency).map(|r| r * amount);
+                    let (gain, score, warnings) = score_swap(base, stats, opts, price_ex);
+                    if gain <= 0.0 {
+                        continue;
+                    }
+                    let unusable = breaks_requirements(&warnings);
+                    if !unusable {
+                        good += 1;
+                    }
+                    let d = &result["diff"];
+                    let dps_key = if num(base, "FullDPS") > 0.0 { "FullDPS" } else { "CombinedDPS" };
+                    emit(Progress::Result {
+                        upgrade: Box::new(Upgrade {
+                            slot: slot.to_string(),
+                            name: result["name"].as_str().unwrap_or("").to_string(),
+                            item_text: listing["item_string"].as_str().unwrap_or("").to_string(),
+                            price_amount: amount,
+                            price_currency: currency,
+                            price_ex,
+                            dps_pct: pct(num(d, dps_key), num(base, dps_key)),
+                            ehp_pct: pct(num(d, "TotalEHP"), num(base, "TotalEHP")),
+                            life: num(d, "Life"),
+                            energy_shield: num(d, "EnergyShield"),
+                            fire_res: num(d, "FireResist"),
+                            cold_res: num(d, "ColdResist"),
+                            lightning_res: num(d, "LightningResist"),
+                            chaos_res: num(d, "ChaosResist"),
+                            warnings,
+                            unusable,
+                            unsupported: result["unsupported"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|l| l.as_str().map(String::from))
+                                .collect(),
+                            tier,
+                            score: if unusable { 0.0 } else { score },
+                            gain,
+                            trade_url: trade_url.clone(),
+                            listing_id: listing["id"].as_str().unwrap_or("").to_string(),
+                            whisper: listing["whisper"].as_str().map(String::from),
+                        }),
+                    });
                 }
-                let stats = &result["stats"];
-                let amount = listing["amount"].as_f64().unwrap_or(0.0);
-                let currency = listing["currency"].as_str().unwrap_or("").to_string();
-                let price_ex = opts.rates.get(&currency).map(|r| r * amount);
-                let (gain, score, warnings) = score_swap(base, stats, opts, price_ex);
-                if gain <= 0.0 {
-                    continue;
-                }
-                good += 1;
-                let d = &result["diff"];
-                let dps_key = if num(base, "FullDPS") > 0.0 { "FullDPS" } else { "CombinedDPS" };
-                emit(Progress::Result {
-                    upgrade: Box::new(Upgrade {
-                        slot: slot.to_string(),
-                        name: result["name"].as_str().unwrap_or("").to_string(),
-                        item_text: listing["item_string"].as_str().unwrap_or("").to_string(),
-                        price_amount: amount,
-                        price_currency: currency,
-                        price_ex,
-                        dps_pct: pct(num(d, dps_key), num(base, dps_key)),
-                        ehp_pct: pct(num(d, "TotalEHP"), num(base, "TotalEHP")),
-                        life: num(d, "Life"),
-                        energy_shield: num(d, "EnergyShield"),
-                        fire_res: num(d, "FireResist"),
-                        cold_res: num(d, "ColdResist"),
-                        lightning_res: num(d, "LightningResist"),
-                        chaos_res: num(d, "ChaosResist"),
-                        warnings,
-                        score,
-                        gain,
-                        trade_url: trade_url.clone(),
-                        listing_id: listing["id"].as_str().unwrap_or("").to_string(),
-                        whisper: listing["whisper"].as_str().map(String::from),
-                    }),
-                });
             }
         }
         emit(Progress::SlotDone { slot: slot.to_string(), found: good, checked });
@@ -260,6 +356,8 @@ mod tests {
             ehp_weight: 0.5,
             listings_per_slot: 20,
             rates: default_rates(),
+            max_price_ex: None,
+            tiers: 3,
         }
     }
 
@@ -314,6 +412,7 @@ mod pipeline_tests {
         let cmp = engine.call("compare", json!({ "slot": "Boots", "items": texts })).await.unwrap();
         let o = AnalysisOptions {
             league: "x".into(), slots: vec![], dps_weight: 1.0, ehp_weight: 0.5, listings_per_slot: 20, rates: default_rates(),
+            max_price_ex: None, tiers: 3,
         };
         let scored: Vec<_> = cmp["results"]
             .as_array()
