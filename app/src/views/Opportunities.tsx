@@ -11,6 +11,12 @@ import { CURRENCY_LABELS } from "../lib/format";
 import { Glyph, Silhouette } from "../ui/icons";
 
 type Filter = "all" | FlipKind;
+type FoundOpportunity = Opportunity & { divineEx: number | null };
+type Scan = {
+  league: string;
+  source: { source: string; divineEx: number | null } | null;
+  found: Record<string, FoundOpportunity>;
+};
 
 export function Opportunities({ leagues, league, setLeague }: { leagues: string[]; league: string; setLeague: (l: string) => void }) {
   const [opts, setOpts] = useState(loadOptions);
@@ -19,8 +25,7 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
   const [status, setStatus] = useState<{ message: string; checked: number; total: number } | null>(null);
   const [waiting, setWaiting] = useState<number | null>(null);
   const [nextIn, setNextIn] = useState<number | null>(null);
-  const [source, setSource] = useState<{ source: string; divineEx: number | null } | null>(null);
-  const [found, setFound] = useState<Record<string, Opportunity & { at: number }>>({});
+  const [scan, setScan] = useState<Scan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [pin, setPin] = useState("");
@@ -32,10 +37,14 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
   }, []);
 
   useEffect(() => {
+    setScan((s) => s?.league === league ? s : null);
+  }, [league]);
+
+  useEffect(() => {
     const un = listen<FlipEvent>("flip", ({ payload: e }) => {
       switch (e.kind) {
         case "started":
-          setSource({ source: e.source, divineEx: e.divineEx });
+          setScan((s) => s && { ...s, source: { source: e.source, divineEx: e.divineEx }, found: {} });
           setNextIn(null);
           break;
         case "status":
@@ -46,7 +55,10 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
           setWaiting(e.seconds);
           break;
         case "found":
-          setFound((f) => ({ ...f, [e.opportunity.key]: { ...e.opportunity, at: Date.now() } }));
+          setScan((s) => s?.source ? {
+            ...s,
+            found: { ...s.found, [e.opportunity.key]: { ...e.opportunity, divineEx: s.source.divineEx } },
+          } : s);
           break;
         case "error":
           setError(e.message);
@@ -82,6 +94,8 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
   async function start() {
     setError(null);
     setStatus(null);
+    setFilter("all");
+    setScan({ league, source: null, found: {} });
     const options: FlipOptions = { ...opts, league };
     try {
       setRunning(true);
@@ -113,14 +127,18 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
     setPin("");
   }
 
-  const list = useMemo(() => Object.values(found).sort((a, b) => b.profitEx - a.profitEx), [found]);
+  const currentScan = scan?.league === league ? scan : null;
+  const found = currentScan?.found;
+  const list = useMemo(() => Object.values(found ?? {}).sort((a, b) => b.profitEx - a.profitEx), [found]);
   const counts = useMemo(() => {
     const c: Partial<Record<FlipKind, number>> = {};
     for (const o of list) c[o.kind] = (c[o.kind] ?? 0) + 1;
     return c;
   }, [list]);
-  const shown = list.filter((o) => filter === "all" || o.kind === filter);
+  const activeFilter = filter !== "all" && counts[filter] ? filter : "all";
+  const shown = list.filter((o) => activeFilter === "all" || o.kind === activeFilter);
   const kinds = (Object.keys(KIND_SHORT) as FlipKind[]).filter((k) => counts[k]);
+  const source = currentScan?.source;
   const divineEx = source?.divineEx ?? null;
 
   return (
@@ -259,16 +277,16 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
           <span className="muted">ordenadas pelo lucro</span>
           <span className="spacer" />
           {list.length > 0 && !running && (
-            <button className="link" onClick={() => setFound({})}>Limpar</button>
+            <button className="link" onClick={() => setScan((s) => s && { ...s, found: {} })}>Limpar</button>
           )}
         </header>
         {list.length > 0 && (
           <nav className="subtabs" role="tablist">
-            <button role="tab" aria-selected={filter === "all"} className={filter === "all" ? "on" : ""} onClick={() => setFilter("all")}>
+            <button role="tab" aria-selected={activeFilter === "all"} className={activeFilter === "all" ? "on" : ""} onClick={() => setFilter("all")}>
               Todas <span className="n">{list.length}</span>
             </button>
             {kinds.map((k) => (
-              <button key={k} role="tab" aria-selected={filter === k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>
+              <button key={k} role="tab" aria-selected={activeFilter === k} className={activeFilter === k ? "on" : ""} onClick={() => setFilter(k)}>
                 {KIND_SHORT[k]} <span className="n">{counts[k]}</span>
               </button>
             ))}
@@ -277,7 +295,7 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
         {shown.length > 0 ? (
           <ol className="results">
             {shown.map((o, i) => (
-              <OppRow key={o.key} o={o} top={i === 0 && filter === "all"} divineEx={divineEx} copied={copied} onCopy={copy} />
+              <OppRow key={o.key} o={o} top={i === 0 && activeFilter === "all"} divineEx={o.divineEx} copied={copied} onCopy={copy} />
             ))}
           </ol>
         ) : (

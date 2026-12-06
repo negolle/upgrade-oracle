@@ -809,7 +809,7 @@ pub fn unique_watch_list<'a>(r: &'a Reference, opts: &FlipOptions) -> Vec<&'a Un
 // The scan
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum FlipEvent {
     Started { source: String, divine_ex: Option<f64>, items: usize, uniques: usize },
     Status { message: String, checked: usize, total: usize },
@@ -1015,6 +1015,16 @@ fn fmt_ex(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eventos_da_rodada_enviam_cotacao_e_intervalo_em_camel_case() {
+        let started = FlipEvent::Started { source: "teste".into(), divine_ex: Some(120.0), items: 1, uniques: 0 };
+        let done = FlipEvent::RoundDone { checked: 1, found: 0, next_in: Some(300) };
+        assert_eq!(serde_json::to_value(started).unwrap()["divineEx"], json!(120.0));
+        assert_eq!(serde_json::to_value(done).unwrap(), json!({
+            "kind": "roundDone", "checked": 1, "found": 0, "nextIn": 300,
+        }));
+    }
 
     fn reference() -> Reference {
         Reference {
