@@ -65,17 +65,29 @@ struct AppState {
     /// Bumped by a new build or new alert options: a round started before that is stale and
     /// must not offer what it found (it was searched and simulated for the old setup).
     watch_round: Arc<AtomicU64>,
+    /// The build loaded in PoB, put back when PoB has to be restarted.
+    last_build: std::sync::Mutex<Option<String>>,
 }
 
 impl AppState {
     async fn engine(&self, app: &AppHandle) -> Result<Arc<Engine>, String> {
         let mut guard = self.engine.lock().await;
-        if let Some(e) = guard.as_ref() {
+        if let Some(e) = guard.as_ref().filter(|e| e.is_alive()) {
             return Ok(e.clone());
         }
+        // First use, or PoB crashed or hung: start a new one. A restarted PoB has no build, so
+        // the player's build goes back in before anything is simulated on it.
+        let restart = guard.take().is_some();
         let resources = app.path().resource_dir().ok();
         let cfg = EngineConfig::locate(resources.as_deref()).map_err(|e| format!("{e:#}"))?;
         let engine = Arc::new(Engine::start(&cfg).await.map_err(|e| format!("{e:#}"))?);
+        let xml = self.last_build.lock().unwrap().clone();
+        if let Some(xml) = xml {
+            engine.call("load_build", json!({ "xml": xml })).await.map_err(|e| format!("{e:#}"))?;
+        }
+        if restart {
+            let _ = app.emit("engine-restarted", ());
+        }
         *guard = Some(engine.clone());
         Ok(engine)
     }
@@ -150,7 +162,8 @@ async fn load_build_xml(app: &AppHandle, state: &AppState, xml: String) -> Resul
         return Err("pare a busca de upgrades antes de trocar a build".into());
     }
     let engine = state.engine(app).await?;
-    let mut build = engine.call("load_build", json!({ "xml": xml })).await.map_err(|e| format!("{e:#}"))?;
+    let mut build = engine.call("load_build", json!({ "xml": &xml })).await.map_err(|e| format!("{e:#}"))?;
+    *state.last_build.lock().unwrap() = Some(xml);
     build["pobVersion"] = json!(engine.pob_version);
     state.build_imported.store(true, Ordering::SeqCst);
     let profile = engine.call("build_profile", json!({})).await.ok().map(|v| BuildProfile::from_value(&v));
@@ -268,7 +281,12 @@ async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: Ana
             return Err(e);
         }
     };
-    let analysis = Analysis { engine, trade: state.trade.clone(), cancel: state.cancel.clone() };
+    let source = app.clone();
+    let restart: analysis::EngineSource = Arc::new(move || {
+        let app = source.clone();
+        Box::pin(async move { app.state::<AppState>().engine(&app).await })
+    });
+    let analysis = Analysis::new(engine, state.trade.clone(), state.cancel.clone(), Some(restart));
     let running = state.running.clone();
     tauri::async_runtime::spawn(async move {
         let emit = |p: Progress| {
@@ -485,7 +503,7 @@ async fn run_price(
     let cancelled = move || reading.load(Ordering::SeqCst) != id;
     let hooks = pricecheck::Hooks { on_wait, cancelled: &cancelled };
     // The engine only helps widen a search with too few results; don't wait for it to start.
-    let engine = state.engine.lock().await.clone();
+    let engine = state.engine.lock().await.clone().filter(|e| e.is_alive());
     let mut pc = pricecheck::check(&state.oracle, &state.trade, engine.as_deref(), prices.as_deref(), text, &league, &hooks)
         .await
         .map_err(|e| format!("{e:#}"))?;
@@ -893,7 +911,8 @@ async fn alert_loop(app: AppHandle) {
         } else {
             opts.slots.iter().filter(|s| build_slots.contains(s)).cloned().collect()
         };
-        let analysis = Analysis { engine, trade: state.trade.clone(), cancel: Arc::new(AtomicBool::new(false)) };
+        // A PoB that dies here is restarted by the next round's `state.engine`.
+        let analysis = Analysis::new(engine, state.trade.clone(), Arc::new(AtomicBool::new(false)), None);
         let mut stopped = None;
         // A new build or new options since the round began (alerts turned off, another price
         // ceiling...): drop what this round found and start over with the new setup at once.
@@ -999,6 +1018,7 @@ pub fn run() {
                 watch: Arc::new(Watch::default()),
                 watch_wake: Arc::new(AtomicBool::new(false)),
                 watch_round: Arc::new(AtomicU64::new(0)),
+                last_build: std::sync::Mutex::new(None),
             });
             if let Err(e) = register_hotkeys(&handle, &opts.hotkey, &opts.regex_hotkey) {
                 eprintln!("{e}");

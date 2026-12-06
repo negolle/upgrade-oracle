@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
@@ -87,7 +87,13 @@ pub struct Engine {
     next_id: AtomicU64,
     _child: Child,
     pub pob_version: String,
+    /// Cleared when PoB exits or stops answering: the app starts a new one on the next use.
+    alive: Arc<AtomicBool>,
 }
+
+/// Longest a single PoB call may take. A stuck engine would otherwise hold the search, the
+/// item panel and the alerts forever.
+const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl Engine {
     pub async fn start(cfg: &EngineConfig) -> Result<Self> {
@@ -157,8 +163,10 @@ impl Engine {
         let pob_version = banner["result"]["pobVersion"].as_str().unwrap_or("?").to_string();
 
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let alive = Arc::new(AtomicBool::new(true));
         {
             let pending = pending.clone();
+            let alive = alive.clone();
             tokio::spawn(async move {
                 while let Ok(Some(line)) = stdout.next_line().await {
                     let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
@@ -174,33 +182,94 @@ impl Engine {
                     }
                 }
                 // Process ended: fail everything still waiting.
+                alive.store(false, Ordering::SeqCst);
                 for (_, tx) in pending.lock().await.drain() {
                     let _ = tx.send(Err(anyhow!("o Path of Building parou de responder")));
                 }
             });
         }
 
-        Ok(Self { stdin: Mutex::new(stdin), pending, next_id: AtomicU64::new(1), _child: child, pob_version })
+        Ok(Self { stdin: Mutex::new(stdin), pending, next_id: AtomicU64::new(1), _child: child, pob_version, alive })
+    }
+
+    /// False once PoB has exited or a call timed out; such an engine is replaced.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
+        // Already gone: nothing would ever answer (the reader drained the waiting calls when
+        // PoB exited; this one came after).
+        if !self.is_alive() {
+            self.pending.lock().await.remove(&id);
+            bail!("o Path of Building parou de responder");
+        }
         let mut line = serde_json::to_string(&json!({ "id": id, "method": method, "params": params }))?;
         line.push('\n');
-        {
+        let sent = async {
             let mut stdin = self.stdin.lock().await;
             stdin.write_all(line.as_bytes()).await?;
-            stdin.flush().await?;
+            stdin.flush().await
+        };
+        if let Err(e) = sent.await {
+            self.pending.lock().await.remove(&id);
+            self.alive.store(false, Ordering::SeqCst);
+            return Err(anyhow!("o Path of Building parou de responder ({e})"));
         }
-        rx.await.map_err(|_| anyhow!("o Path of Building parou de responder"))?
+        match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+            Ok(res) => res.map_err(|_| anyhow!("o Path of Building parou de responder"))?,
+            Err(_) => {
+                // Calls are answered in order, so everything after this one would wait too.
+                self.pending.lock().await.remove(&id);
+                self.alive.store(false, Ordering::SeqCst);
+                bail!("o Path of Building travou ({method} sem resposta em {} s)", CALL_TIMEOUT.as_secs())
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in for PoB, run with Node (which the build already needs): answers "ping" and
+    /// exits on "die", like a PoB that crashes.
+    fn fake_engine() -> EngineConfig {
+        let dir = std::env::temp_dir().join(format!("uo-fake-engine-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("bridge.js");
+        std::fs::write(
+            &script,
+            r#"
+const rl = require("readline").createInterface({ input: process.stdin });
+console.log(JSON.stringify({ result: { pobVersion: "fake" } }));
+rl.on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.method === "die") process.exit(3);
+  console.log(JSON.stringify({ id: m.id, result: { pong: m.params } }));
+});
+"#,
+        )
+        .unwrap();
+        EngineConfig { luajit: PathBuf::from(if cfg!(windows) { "node.exe" } else { "node" }), pob_src: dir, bridge: script }
+    }
+
+    #[tokio::test]
+    async fn a_crashed_engine_says_so_and_fails_fast() {
+        let engine = Engine::start(&fake_engine()).await.unwrap();
+        assert_eq!(engine.pob_version, "fake");
+        assert!(engine.is_alive());
+        assert_eq!(engine.call("ping", json!(1)).await.unwrap()["pong"], 1);
+        // The crash fails the call that was waiting and marks the engine for a restart.
+        assert!(engine.call("die", json!({})).await.is_err());
+        assert!(!engine.is_alive());
+        // Later calls fail at once instead of waiting forever.
+        let later = tokio::time::timeout(std::time::Duration::from_secs(5), engine.call("ping", json!(2))).await;
+        assert!(matches!(later, Ok(Err(_))), "{later:?}");
+    }
 
     #[test]
     fn strips_windows_verbatim_prefix() {

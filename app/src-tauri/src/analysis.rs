@@ -179,20 +179,49 @@ pub fn breaks_requirements(warnings: &[String]) -> bool {
     warnings.iter().any(|w| w.starts_with("falta"))
 }
 
+/// Starts a new PoB (with the player's build loaded) when the one in use has died.
+pub type EngineSource =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Arc<Engine>, String>> + Send>> + Send + Sync>;
+
 pub struct Analysis {
-    pub engine: Arc<Engine>,
+    pub engine: std::sync::Mutex<Arc<Engine>>,
     pub trade: Arc<TradeClient>,
     pub cancel: Arc<AtomicBool>,
+    /// How to get a working PoB again if it crashes in the middle of the search.
+    pub restart: Option<EngineSource>,
 }
 
 impl Analysis {
+    pub fn new(engine: Arc<Engine>, trade: Arc<TradeClient>, cancel: Arc<AtomicBool>, restart: Option<EngineSource>) -> Self {
+        Self { engine: std::sync::Mutex::new(engine), trade, cancel, restart }
+    }
+
+    fn pob(&self) -> Arc<Engine> {
+        self.engine.lock().unwrap().clone()
+    }
+
     pub async fn run(&self, opts: AnalysisOptions, emit: impl Fn(Progress) + Send + Sync) -> Result<()> {
         let on_wait = |d: std::time::Duration| emit(Progress::Waiting { seconds: d.as_secs().max(1) });
         for slot in &opts.slots {
             if self.cancel.load(Ordering::Relaxed) {
                 break;
             }
-            if let Err(e) = self.run_slot(slot, &opts, &emit, &on_wait).await {
+            let mut result = self.run_slot(slot, &opts, &emit, &on_wait).await;
+            // PoB crashed or hung on this slot: start it again (with the build) and redo the slot
+            // once, instead of failing this and every slot after it.
+            if result.is_err() && !self.pob().is_alive() && !self.cancel.load(Ordering::Relaxed) {
+                if let Some(restart) = &self.restart {
+                    emit(Progress::Slot { slot: slot.clone(), message: "o Path of Building caiu; reiniciando".into() });
+                    match restart().await {
+                        Ok(engine) => {
+                            *self.engine.lock().unwrap() = engine;
+                            result = self.run_slot(slot, &opts, &emit, &on_wait).await;
+                        }
+                        Err(e) => result = Err(anyhow::anyhow!("o Path of Building caiu e não reabriu: {e}")),
+                    }
+                }
+            }
+            if let Err(e) = result {
                 let stop = e.downcast_ref::<trade::StopAll>().is_some();
                 emit(Progress::SlotError { slot: slot.clone(), message: format!("{e:#}") });
                 if stop {
@@ -276,7 +305,7 @@ impl Analysis {
         say("calculando quais mods ajudam a build");
         // The same weights as the score, so the search looks for what the list will rank.
         let generated = self
-            .engine
+            .pob()
             .call(
                 "trade_query",
                 json!({ "slot": slot, "tradeType": "securable", "dpsWeight": opts.dps_weight, "ehpWeight": opts.ehp_weight }),
@@ -286,7 +315,7 @@ impl Analysis {
             anyhow::bail!("{err}");
         }
         // Attributes the new item must bring so the rest of the gear and the gems keep working.
-        let need = self.engine.call("slot_needs", json!({ "slot": slot })).await.unwrap_or(Value::Null);
+        let need = self.pob().call("slot_needs", json!({ "slot": slot })).await.unwrap_or(Value::Null);
         let per_tier = opts.listings_per_slot.min(10).max(1);
         let tiers = &trade::Tier::ALL[..opts.tiers.clamp(1, 3)];
 
@@ -317,12 +346,12 @@ impl Analysis {
                 } else {
                     self.trade.fetch(chunk, &found.id, on_wait).await?
                 };
-                let converted = self.engine.call("convert_listings", json!({ "json": raw })).await?;
+                let converted = self.pob().call("convert_listings", json!({ "json": raw })).await?;
                 let listings = converted["items"].as_array().cloned().unwrap_or_default();
                 let texts: Vec<&str> = listings.iter().filter_map(|l| l["item_string"].as_str()).collect();
 
                 say("simulando trocas no Path of Building");
-                let cmp = self.engine.call("compare", json!({ "slot": slot, "items": texts })).await?;
+                let cmp = self.pob().call("compare", json!({ "slot": slot, "items": texts })).await?;
                 let base = &cmp["base"];
                 for (listing, result) in listings.iter().zip(cmp["results"].as_array().into_iter().flatten()) {
                     checked += 1;
