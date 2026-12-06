@@ -197,6 +197,8 @@ local PROFILE_KEYS = {
 	"CritChance", "HitChance", "Speed", "CombinedDPS", "FullDPS", "TotalDot",
 	"IgniteDPS", "PoisonDPS", "BleedDPS", "LifeRegenRecovery", "LifeLeechGainRate", "EnergyShieldRecharge",
 	"ManaRegenRecovery", "ManaPerSecondCost", "ManaLeechGainRate", "MovementSpeedMod", "TotalEHP",
+	-- roubo puro (sem "ganho por acerto"), para julgar mods "cannot leech"
+	"LifeLeechRate", "ManaLeechRate", "EnergyShieldLeechRate",
 }
 function handlers.build_profile()
 	local o = build.calcsTab.mainOutput

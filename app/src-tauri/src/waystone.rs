@@ -124,11 +124,14 @@ pub fn judge(en: &str, p: Option<&BuildProfile>) -> Option<(Level, String)> {
     // "Monsters cannot be Leeched from" is how PoB and the game word it; life and mana both.
     if has("cannot leech") || has("cannot be leeched") {
         return match p {
-            Some(p) if p.stat("LifeLeechGainRate") > 0.0 => generic(Grave, "sua build se cura com roubo de vida e aqui não rouba"),
-            Some(p) if p.stat("ManaLeechGainRate") > 0.0 && p.stat("ManaPerSecondCost") > p.stat("ManaRegenRecovery") => {
+            // Só roubo puro conta: "ganho por acerto" (LeechGainRate) não é afetado pelo mod.
+            Some(p) if p.stat("LifeLeechRate") > 0.0 || p.stat("EnergyShieldLeechRate") > 0.0 => {
+                generic(Grave, "sua build se cura com roubo de vida e aqui não rouba")
+            }
+            Some(p) if p.stat("ManaLeechRate") > 0.0 && p.stat("ManaPerSecondCost") > p.stat("ManaRegenRecovery") => {
                 generic(Grave, "sua mana se paga com roubo de mana e aqui não rouba")
             }
-            Some(p) if p.stat("ManaLeechGainRate") > 0.0 => generic(Atencao, "sem roubo de mana, mas sua regeneração cobre o custo"),
+            Some(p) if p.stat("ManaLeechRate") > 0.0 => generic(Atencao, "sem roubo de mana, mas sua regeneração cobre o custo"),
             Some(_) => generic(Leve, "sua build não depende de roubo de vida nem de mana"),
             None => generic(Atencao, "sem roubo de vida e de mana"),
         };
@@ -406,6 +409,11 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
             }
             continue;
         }
+        // Rodapé de uso do item ("Can be used in a Map Device..."): instrução, não mod.
+        let low = line.to_lowercase();
+        if low.contains("map device") || low.contains("dispositivo de mapas") || low.contains("can only be used once") || low.contains("só podem ser usadas uma vez") {
+            continue;
+        }
         let translated = translator.and_then(|t| t.line_to_en(line));
         // A localised line the stat list lacks (a new mod) can't be judged: it must not pass for
         // harmless. The second line of a two-line mod (lowercase) is folded below instead.
@@ -675,13 +683,20 @@ Corrupted";
     #[test]
     fn no_leech_maps_in_the_games_words() {
         let mut p = ranger();
-        p.stats.insert("LifeLeechGainRate".into(), 120.0);
+        p.stats.insert("LifeLeechRate".into(), 120.0);
         assert_eq!(judge("Monsters cannot be Leeched from", Some(&p)).unwrap().0, Level::Grave);
         // Mana paid by leech alone.
-        p.stats.insert("LifeLeechGainRate".into(), 0.0);
-        p.stats.insert("ManaLeechGainRate".into(), 30.0);
+        p.stats.insert("LifeLeechRate".into(), 0.0);
+        p.stats.insert("ManaLeechRate".into(), 30.0);
         p.stats.insert("ManaPerSecondCost".into(), 25.0);
         p.stats.insert("ManaRegenRecovery".into(), 10.0);
+        assert_eq!(judge("Monsters cannot be Leeched from", Some(&p)).unwrap().0, Level::Grave);
+        // Mana "on hit" is not leech: the mod does not touch it.
+        p.stats.insert("ManaLeechRate".into(), 0.0);
+        p.stats.insert("ManaLeechGainRate".into(), 30.0);
+        assert_eq!(judge("Monsters cannot be Leeched from", Some(&p)).unwrap().0, Level::Leve);
+        // Energy shield leech counts too.
+        p.stats.insert("EnergyShieldLeechRate".into(), 40.0);
         assert_eq!(judge("Monsters cannot be Leeched from", Some(&p)).unwrap().0, Level::Grave);
     }
 
@@ -696,7 +711,11 @@ Corrupted";
             { "id": "explicit.r", "text": "#% de aumento de Raridade de Itens encontrados nesta Área" },
         ]}]});
         let t = Translator::from_trade(&pt, &en, &json!({ "result": [] }), &json!({ "result": [] }));
-        let ws = "Classe do Item: Pedras-Guia\nRaridade: Raro\nAbismo Sombrio\nPedra-Guia (Grau 15)\n--------\nGrau da Pedra-Guia: 15\n--------\nItem Level: 79\n--------\n25% de aumento de Raridade de Itens encontrados nesta Área\nUm mod novo que a lista do trade ainda não tem";
+        let ws = "Classe do Item: Pedras-Guia\nRaridade: Raro\nAbismo Sombrio\nPedra-Guia (Grau 15)\n--------\nGrau da Pedra-Guia: 15\n--------\nItem Level: 79\n--------\n25% de aumento de Raridade de Itens encontrados nesta Área\nUm mod novo que a lista do trade ainda não tem\n--------\nPode ser usado em um Dispositivo de Mapas, permitindo entrar em um Mapa. Pedras-Guia só podem ser usadas uma vez.";
+        // Uma waystone segura em PT-BR, só com o rodapé de uso, continua com sinal verde.
+        let safe = "Classe do Item: Pedras-Guia\nRaridade: Raro\nAbismo Sombrio\nPedra-Guia (Grau 15)\n--------\nGrau da Pedra-Guia: 15\n--------\nItem Level: 79\n--------\n25% de aumento de Raridade de Itens encontrados nesta Área\n--------\nPode ser usado em um Dispositivo de Mapas, permitindo entrar em um Mapa. Pedras-Guia só podem ser usadas uma vez.";
+        let c = check(safe, Some(&t), Some(&ranger()));
+        assert_eq!(c.verdict, "ok", "{c:?}");
         let c = check(ws, Some(&t), Some(&ranger()));
         assert_eq!(c.verdict, "cuidado", "{c:?}");
         assert_eq!(c.verdict_detail, "1 mod que o app não reconheceu");
