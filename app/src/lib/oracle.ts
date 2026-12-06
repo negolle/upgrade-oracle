@@ -91,6 +91,10 @@ export interface Strategy {
   p10: number;
   p50: number;
   p90: number;
+  /** Average currency until a try reaches "excellent" (plus a base per try). */
+  costToFinishEx: number | null;
+  /** Tries for a 90% chance of one excellent. */
+  triesFor90: number | null;
 }
 
 export interface Target {

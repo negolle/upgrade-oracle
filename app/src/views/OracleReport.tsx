@@ -311,6 +311,14 @@ function Strategies({ strategies, buildLoaded }: { strategies: Strategy[]; build
             </div>
             <div className="strat-cost">
               <Currency id="exalted" /> <b>{s.costEx < 10 ? s.costEx.toFixed(1) : s.costEx.toFixed(0)}</b>
+              {s.costToFinishEx != null && s.triesFor90 != null && s.triesFor90 > 1 && (
+                <span
+                  className="finish muted small"
+                  title={`Cada tentativa que falha gasta o item: some uma base nova por tentativa. ${s.triesFor90} tentativas dão 90% de chance de pelo menos um excelente.`}
+                >
+                  até excelente ≈ {s.costToFinishEx < 10 ? s.costToFinishEx.toFixed(1) : s.costToFinishEx.toFixed(0)} ex em média · {s.triesFor90} tentativas p/ 90%
+                </span>
+              )}
               {s.pLevelRisk != null && s.pLevelRisk >= 0.01 && (
                 <span className="lvl-risk" title={`Pode exigir até nível ${s.maxLevelReq}`}>
                   <Glyph.Warning /> nível {s.maxLevelReq} ({pct(s.pLevelRisk)})

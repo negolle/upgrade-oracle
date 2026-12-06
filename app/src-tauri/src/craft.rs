@@ -205,6 +205,24 @@ pub struct Strategy {
     pub p10: f64,
     pub p50: f64,
     pub p90: f64,
+    /// Average currency spent until one try reaches "excellent" (each failed try uses up the
+    /// item, so every new try also needs another base like this one).
+    pub cost_to_finish_ex: Option<f64>,
+    /// Tries for a 90% chance that at least one reaches "excellent".
+    pub tries_for_90: Option<u32>,
+}
+
+/// What finishing the item takes: average currency until a try hits `p` (cost of one try over
+/// the chance), and tries for a 90% chance of at least one hit. None when it never hits.
+pub fn finish_odds(cost_ex: f64, p: f64) -> (Option<f64>, Option<u32>) {
+    if !(p > 0.0) {
+        return (None, None);
+    }
+    if p >= 1.0 {
+        return (Some(cost_ex), Some(1));
+    }
+    let tries = ((1.0 - 0.9f64).ln() / (1.0 - p).ln()).ceil().max(1.0) as u32;
+    (Some(cost_ex / p), Some(tries))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -995,7 +1013,10 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
         scores.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let n = opts.trials as f64;
         let mean = scores.iter().sum::<f64>() / n;
+        let (cost_to_finish_ex, tries_for_90) = finish_odds(plan.cost, exc as f64 / n);
         strategies.push(Strategy {
+            cost_to_finish_ex,
+            tries_for_90,
             id: plan.id.clone(),
             title: plan.title.clone(),
             steps: plan.labels.clone(),
@@ -1299,6 +1320,16 @@ fn tips(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_what_finishing_the_item_takes() {
+        // 20 ex a try, 25% chance: 80 ex on average; 9 tries for 90% (0.75^8 = 10.0% > 10%).
+        let (cost, tries) = finish_odds(20.0, 0.25);
+        assert!((cost.unwrap() - 80.0).abs() < 1e-9);
+        assert_eq!(tries, Some(9));
+        assert_eq!(finish_odds(5.0, 1.0), (Some(5.0), Some(1)));
+        assert_eq!(finish_odds(5.0, 0.0), (None, None));
+    }
 
     /// Omens are priced by side (Sinistral and Dextral can differ a lot), the Chaos Orb's
     /// omens are Erasure, and each essence has its own price.
