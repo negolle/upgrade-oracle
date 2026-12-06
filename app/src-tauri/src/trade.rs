@@ -55,6 +55,23 @@ pub async fn until_cancelled<T>(cancel: &std::sync::atomic::AtomicBool, f: impl 
 // Rate limiting
 // ---------------------------------------------------------------------------
 
+/// Brings a policy's limiter in line with what the server reports in a reply.
+async fn sync_limits(limiters: &Mutex<HashMap<&'static str, Limiter>>, policy: &'static str, resp: &reqwest::Response) {
+    let h = resp.headers();
+    let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let now = Instant::now();
+    let mut limiters = limiters.lock().await;
+    let lim = limiters.get_mut(policy).unwrap();
+    for rule in get("x-rate-limit-rules").split(',').map(str::trim).filter(|r| !r.is_empty()) {
+        let key = format!("x-rate-limit-{}", rule.to_ascii_lowercase());
+        lim.update_from_headers(rule, &get(&key), &get(&format!("{key}-state")), now);
+    }
+    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let secs = get("retry-after").parse().unwrap_or(60);
+        lim.block_for(secs, now);
+    }
+}
+
 /// One `max:period:penalty` rule from `X-Rate-Limit-<Rule>`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rule {
@@ -380,7 +397,8 @@ pub struct SearchResult {
 
 pub struct TradeClient {
     http: reqwest::Client,
-    limiters: Mutex<HashMap<&'static str, Limiter>>,
+    /// Shared with requests in flight: a reply still updates the limits after its search stops.
+    limiters: std::sync::Arc<Mutex<HashMap<&'static str, Limiter>>>,
     /// Development only: a saved `/api/trade2/fetch` response to answer every fetch with,
     /// so the app can be exercised without touching the trade site (`UO_OFFLINE_FETCH=path`).
     offline_fetch: Option<String>,
@@ -409,7 +427,7 @@ impl TradeClient {
         // Hourly data: a handful of calls per hour at most.
         limiters.insert("cx", Limiter::with_rules(parse_rules("3:10:60")));
         let offline_fetch = std::env::var_os("UO_OFFLINE_FETCH").and_then(|p| std::fs::read_to_string(p).ok());
-        Ok(Self { http, limiters: Mutex::new(limiters), offline_fetch, session: Default::default() })
+        Ok(Self { http, limiters: std::sync::Arc::new(Mutex::new(limiters)), offline_fetch, session: Default::default() })
     }
 
     pub fn set_session(&self, poesessid: Option<String>) {
@@ -450,19 +468,7 @@ impl TradeClient {
     }
 
     async fn sync(&self, policy: &'static str, resp: &reqwest::Response) {
-        let h = resp.headers();
-        let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        let now = Instant::now();
-        let mut limiters = self.limiters.lock().await;
-        let lim = limiters.get_mut(policy).unwrap();
-        for rule in get("x-rate-limit-rules").split(',').map(str::trim).filter(|r| !r.is_empty()) {
-            let key = format!("x-rate-limit-{}", rule.to_ascii_lowercase());
-            lim.update_from_headers(rule, &get(&key), &get(&format!("{key}-state")), now);
-        }
-        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let secs = get("retry-after").parse().unwrap_or(60);
-            lim.block_for(secs, now);
-        }
+        sync_limits(&self.limiters, policy, resp).await;
     }
 
     async fn send(
@@ -511,19 +517,27 @@ impl TradeClient {
             Some(id) => req.header(reqwest::header::COOKIE, format!("POESESSID={id}")),
             None => req,
         };
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| StopAll(format!("sem conexão com o site de trade ({e})"), None))?;
-        self.sync(policy, &resp).await;
-        let status = resp.status();
-        let retry_after: u64 = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(60);
-        let body = resp.text().await?;
+        // Once sent, the reply is read to the end in a task of its own: a search stopped in the
+        // middle drops this future, and the server's limits (a 429's Retry-After above all)
+        // must still reach the limiter, or the next search goes out during the penalty.
+        let limiters = self.limiters.clone();
+        let sent = tokio::spawn(async move {
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| StopAll(format!("sem conexão com o site de trade ({e})"), None))?;
+            sync_limits(&limiters, policy, &resp).await;
+            let status = resp.status();
+            let retry_after: u64 = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(60);
+            let body = resp.text().await?;
+            anyhow::Ok((status, retry_after, body))
+        });
+        let (status, retry_after, body) = sent.await.map_err(|e| anyhow!("pedido ao trade interrompido ({e})"))??;
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let wait = if retry_after >= 120 { format!("{} min", retry_after.div_ceil(60)) } else { format!("{retry_after} s") };
             return Err(StopAll(format!("limite do trade atingido; tente de novo em {wait}"), Some(retry_after)).into());
