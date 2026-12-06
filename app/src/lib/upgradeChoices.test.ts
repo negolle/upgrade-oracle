@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rankUpgrades } from "./rank.ts";
-import { announcementRank, economicalUpgrades, includeListingQuery, priceSampleKey, unusuallyLowPrices } from "./upgradeChoices.ts";
+import { announcementRank, economicalUpgrades, includeListingQuery, lowestPriceWithoutLoss, priceSampleKey, unusuallyLowPrices } from "./upgradeChoices.ts";
 import type { Upgrade } from "./types.ts";
 
 const completed = new Set(["Boots"]);
@@ -15,6 +15,30 @@ function up(id: string, gain: number, priceEx: number, extra: Partial<Upgrade> =
     tradeUrl: "https://example.test/search/1", listingId: id, whisper: null, ...extra,
   };
 }
+
+test("alternativa preserva DPS e EHP no mesmo espaço e compara preços em ex", () => {
+  const swapStats = { DPS: [100, 110], TotalEHP: [100, 100] } as const;
+  const safe = (id: string, priceEx: number, extra: Partial<Upgrade> = {}) => up(id, 10, priceEx, { swapStats, ...extra });
+  const items = rankUpgrades([
+    up("líder", 30, 20, { ehpPct: -10 }),
+    safe("barata", 50), safe("em div", 200, { priceAmount: 1, priceCurrency: "divine" }),
+    safe("outro espaço", 2, { slot: "Ring 1" }),
+    safe("sem cotação", 2, { priceEx: null }),
+    safe("acima do nível", 2, { itemText: "Rarity: Rare\nNome\nSteeltoe Boots\nLevelReq: 90" }),
+    safe("requisito quebrado", 2, { unusable: true }),
+    safe("mod ignorado", 2, { unsupported: ["mod"] }),
+    safe("EHP indisponível", 2, { swapStats: { DPS: [100, 110] } }),
+    safe("perda pequena", 2, { swapStats: { ...swapStats, TotalEHP: [100, 99.99] } }),
+    safe("abaixo da meta de vida", 2, { life: -50 }),
+  ], { divineEx: 200, budgetDiv: 1, minGain: 5, sort: "value", weights: { dps: 1, ehp: 1 },
+    targets: { goals: { life: 100, energyShield: 0, chaosRes: 0 }, base: { life: 100, energyShield: 0, chaosRes: 0 } } });
+  const leader = items.find((u) => u.listingId === "líder")!;
+  const cheapest = lowestPriceWithoutLoss(leader, items, completed, 80);
+  assert.equal(cheapest?.listingId, "barata");
+  assert.equal(cheapest?.hidden, "dominated");
+  assert.equal(lowestPriceWithoutLoss(leader, items, new Set(), 80), undefined);
+  assert.equal(lowestPriceWithoutLoss({ ...leader, ehpPct: 0 }, items, completed, 80), undefined);
+});
 
 test("opção econômica usa o ganho atual e o preço convertido de um espaço concluído", () => {
   const options = { divineEx: 200, budgetDiv: 2, minGain: 0, sort: "gain" } as const;

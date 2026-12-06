@@ -82,6 +82,7 @@ pub struct Upgrade {
     pub chaos_res_over_cap: f64,
     pub attribute_margin_delta: [f64; 3],
     pub movement_speed: Option<f64>,
+    pub swap_stats: std::collections::BTreeMap<&'static str, [f64; 2]>,
     pub requirements: Option<ItemRequirements>,
     pub warnings: Vec<String>,
     /// The build would stop meeting an attribute requirement: in the game that item or gem
@@ -197,6 +198,20 @@ fn res_cap(stats: &Value, key: &str) -> f64 {
 /// The DPS stat to compare: Full DPS when some skill is in it, else the main skill's.
 pub fn dps_key(base: &Value) -> &'static str {
     if num(base, "FullDPS") > 0.0 { "FullDPS" } else { "CombinedDPS" }
+}
+
+fn swap_stats(base: &Value, after: &Value) -> std::collections::BTreeMap<&'static str, [f64; 2]> {
+    let mut stats = std::collections::BTreeMap::new();
+    for (label, key) in [("DPS", dps_key(base))].into_iter().chain([
+        "TotalEHP", "Life", "EnergyShield", "Spirit", "EffectiveMovementSpeedMod",
+        "FireResist", "ColdResist", "LightningResist", "ChaosResist",
+        "FireResistOverCap", "ColdResistOverCap", "LightningResistOverCap", "ChaosResistOverCap",
+    ].map(|key| (key, key))) {
+        if let Some((before, after)) = base[key].as_f64().zip(after[key].as_f64()) {
+            stats.insert(label, [before, after]);
+        }
+    }
+    stats
 }
 
 /// Scores one simulated swap. `base` and `stats` are PoB outputs before/after.
@@ -841,6 +856,7 @@ fn upgrade_of(slot: &str, listing: &Value, base: &Value, result: &Value, opts: &
         attribute_margin_delta: std::array::from_fn(|i| after[i] - before[i]),
         movement_speed: stats["EffectiveMovementSpeedMod"].as_f64().zip(base["EffectiveMovementSpeedMod"].as_f64())
             .map(|(after, before)| (after - before) * 100.0),
+        swap_stats: swap_stats(base, stats),
         requirements: serde_json::from_value(result["requirements"].clone()).ok(),
         warnings,
         unusable,
@@ -1003,6 +1019,21 @@ mod tests {
         assert!(!upgrade.unusable);
         assert_eq!(upgrade.attribute_margin_delta, [0.0, -15.0, 0.0]);
         assert!((upgrade.movement_speed.unwrap() - 13.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn comparacao_da_troca_usa_o_mesmo_dps_do_ranking_e_preserva_zeros() {
+        let base = json!({ "FullDPS": 100, "CombinedDPS": 50, "EnergyShield": 0,
+            "FireResist": 75, "FireResistOverCap": 20, "Life": 1000 });
+        let result = json!({ "stats": { "FullDPS": 110, "CombinedDPS": 40, "EnergyShield": 20,
+            "FireResist": 75, "FireResistOverCap": 5 } });
+        let upgrade = upgrade_of("Boots", &json!({}), &base, &result, &opts(), trade::Tier::Cheap, "").unwrap();
+        let stats = &serde_json::to_value(upgrade).unwrap()["swapStats"];
+        assert_eq!(stats["DPS"], json!([100.0, 110.0]));
+        assert_eq!(stats["EnergyShield"], json!([0.0, 20.0]));
+        assert_eq!(stats["FireResist"], json!([75.0, 75.0]));
+        assert_eq!(stats["FireResistOverCap"], json!([20.0, 5.0]));
+        assert!(stats.get("Life").is_none());
     }
 
     #[test]

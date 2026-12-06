@@ -4,14 +4,35 @@ import type { Upgrade } from "./types";
 
 export const ECONOMY_GAIN = 0.9;
 
+export function blockedUpgradeLevel(u: Upgrade, buildLevel?: number) {
+  if (buildLevel == null) return undefined;
+  const level = u.requirements?.level ?? parseItemText(u.itemText, u.name).levelReq;
+  return level != null && level > buildLevel ? level : undefined;
+}
+
 function canEquip(u: Upgrade, buildLevel?: number) {
-  return !u.unusable && (!buildLevel || (u.requirements?.level ?? 0) <= buildLevel);
+  return !u.unusable && blockedUpgradeLevel(u, buildLevel) == null;
 }
 
 type Priced<T extends Upgrade> = T & { priceEx: number };
 
 function hasPrice<T extends Upgrade>(u: T): u is Priced<T> {
   return u.priceEx != null && Number.isFinite(u.priceEx) && u.priceEx > 0;
+}
+
+export function lowestPriceWithoutLoss(leader: Ranked, items: readonly Ranked[], completed: ReadonlySet<string>, buildLevel?: number) {
+  if (!completed.has(leader.slot) || (leader.dpsPct >= 0 && leader.ehpPct >= 0)) return undefined;
+  let cheapest: Priced<Ranked> | undefined;
+  for (const u of items) {
+    if (u.slot !== leader.slot || u === leader || (leader.listingId && u.listingId === leader.listingId)) continue;
+    if (u.hidden && u.hidden !== "dominated" && u.hidden !== "otherRing") continue;
+    if (!hasPrice(u) || !canEquip(u, buildLevel) || u.unsupported.length || !(u.gain > 0)) continue;
+    const dps = u.swapStats?.DPS;
+    const ehp = u.swapStats?.TotalEHP;
+    if (!dps || !ehp || !dps.every(Number.isFinite) || !ehp.every(Number.isFinite) || dps[1] < dps[0] || ehp[1] < ehp[0]) continue;
+    if (!cheapest || u.priceEx < cheapest.priceEx || (u.priceEx === cheapest.priceEx && u.value > cheapest.value)) cheapest = u;
+  }
+  return cheapest;
 }
 
 export function economicalUpgrades(items: readonly Ranked[], completed: ReadonlySet<string>, buildLevel?: number) {

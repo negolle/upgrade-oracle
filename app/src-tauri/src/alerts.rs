@@ -197,6 +197,7 @@ mod tests {
             chaos_res_over_cap: 0.0,
             attribute_margin_delta: [0.0; 3],
             movement_speed: None,
+            swap_stats: Default::default(),
             requirements: None,
             warnings: vec![],
             unusable: false,

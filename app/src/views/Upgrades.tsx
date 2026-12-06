@@ -9,7 +9,8 @@ import { overheadDiv, upgradeListState, valueLeaders, weightedGains } from "../l
 import { formatPurchasePlan, validatePurchase, type PurchaseSim, type PurchaseValidation } from "../lib/purchasePlan";
 import { CURRENCY_LABELS, SLOT_LABELS, fmtDiv, fmtNum, formatPrice, formatPriceAmount } from "../lib/format";
 import { betterValue, listingKey } from "../lib/compare";
-import { ECONOMY_GAIN, announcementRank, economicalUpgrades, priceSampleKey, unusuallyLowPrices } from "../lib/upgradeChoices";
+import { ECONOMY_GAIN, announcementRank, blockedUpgradeLevel, economicalUpgrades, lowestPriceWithoutLoss, priceSampleKey, unusuallyLowPrices } from "../lib/upgradeChoices";
+import { changedSwapStats } from "../lib/swapStats";
 import { milestoneDefence, milestoneKey, milestoneSwaps, milestoneUpgrade, type MilestoneSimulation } from "../lib/milestone";
 import { RARITY_COLOR, parseItemText } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
@@ -148,13 +149,12 @@ export function UpgradeList({
   const compareAction = (u: Ranked) => ({
     pinned: comparison.some((pin) => pin.key === listingKey(u)),
     onCompare: () => onCompare(u),
+    equipped: build?.items.find((item) => item.slot === u.slot),
   });
-  const blockedLevel = (u: Ranked) => {
-    const level = u.requirements?.level ?? parseItemText(u.itemText, u.name).levelReq;
-    return level != null && buildLevel != null && level > buildLevel ? level : undefined;
-  };
+  const blockedLevel = (u: Ranked) => blockedUpgradeLevel(u, buildLevel);
   const usable = visible.filter((u) => !u.unusable && blockedLevel(u) == null);
   const [topValue, nextValue] = valueLeaders(usable);
+  const safeAlternative = topValue && lowestPriceWithoutLoss(topValue, upgrades, completedSlots, buildLevel);
   const bestValue = topValue?.value ?? 0;
   const topGain = usable.reduce<Ranked | null>((a, u) => (!a || u.gain > a.gain ? u : a), null);
   const others = visible.filter((u) => u !== topValue);
@@ -205,6 +205,16 @@ export function UpgradeList({
         {topValue && (
           <ValueExplanation key={JSON.stringify([filter, topValue.slot, listingKey(topValue)])}
             leader={topValue} next={nextValue} weights={weights} fixedDiv={overheadDiv(budgetDiv)} />
+        )}
+        {topValue && safeAlternative && (
+          <details className="upgrade-detail" key={JSON.stringify([topValue.slot, listingKey(topValue), listingKey(safeAlternative)])}>
+            <summary>Alternativa que preserva DPS e vida efetiva</summary>
+            <div className="detail-body small muted">
+              O líder sacrifica {topValue.dpsPct < 0 ? "DPS" : "vida efetiva"}. A mais barata entre as opções do mesmo espaço que preservam os dois é{" "}
+              <button type="button" className="link" onClick={() => void openUrl(safeAlternative.tradeUrl)} title="Abrir a busca no trade">{listingTitle(safeAlternative)}</button>
+              {" · "}{formatPrice(safeAlternative)} · DPS {signed(safeAlternative.dpsPct)}% · Vida efetiva {signed(safeAlternative.ehpPct)}%.
+            </div>
+          </details>
         )}
         {plan && plan.picks.length > 0 && (
           <PlanCard plan={plan} budgetDiv={planBudget} divineEx={divineEx} league={league} weights={weights} wallet={wallet} goals={goals ?? NO_GOALS} paused={simulationPaused} lowPrices={lowPrices} />
@@ -631,8 +641,8 @@ function signed(v: number, d = 1) {
 }
 
 function UpgradeRow({
-  u, featured = false, rank, share, badge, why, milestone, pinned, onCompare, divineEx, lowPrice, requiredLevel,
-}: { u: Ranked; featured?: boolean; rank: number; share: number; badge: string | null; divineEx: number; lowPrice?: LowPriceSample; why?: string; milestone?: MilestoneRow | null; pinned: boolean; onCompare: () => void; requiredLevel?: number }) {
+  u, featured = false, rank, share, badge, why, milestone, pinned, onCompare, divineEx, lowPrice, requiredLevel, equipped,
+}: { u: Ranked; featured?: boolean; rank: number; share: number; badge: string | null; divineEx: number; lowPrice?: LowPriceSample; why?: string; milestone?: MilestoneRow | null; pinned: boolean; onCompare: () => void; requiredLevel?: number; equipped?: BuildSummary["items"][number] }) {
   const parsed = parseItemText(u.itemText, u.name);
   const color = RARITY_COLOR[parsed.rarity];
   const art = useArt({ name: parsed.title, base: parsed.base || u.name, rarity: parsed.rarity });
@@ -642,6 +652,7 @@ function UpgradeRow({
   const amount = formatPriceAmount(u.priceAmount);
   const tip = useTooltip(() => <ItemCard raw={u.itemText} name={u.name} footer={<span className="tip-hint">Clique para abrir a busca no trade</span>} />);
   const tier = TIER_LABEL[u.tier];
+  const changes = changedSwapStats(u.swapStats);
   return (
     <li
       className={`up r-${parsed.rarity}${featured ? " top" : ""}`}
@@ -713,6 +724,22 @@ function UpgradeRow({
           Comparar
         </button>
       </span>
+      {changes.length > 0 && (
+        <details className="upgrade-detail up-swap" onClick={(e) => e.stopPropagation()}>
+          <summary>Antes e depois</summary>
+          <div className="up-compare detail-body">
+            <div>Equipado · {equipped ? (equipped.name || equipped.base) : "Espaço vazio"}</div>
+            <table aria-label="Atributos da build antes e depois da troca">
+              <thead><tr><td /><th scope="col">Antes</th><th scope="col">Com o anúncio</th></tr></thead>
+              <tbody>
+                {changes.map(({ key, label, before, after, increased }) => (
+                  <tr key={key}><th scope="row">{label}</th><td>{before}</td><td className={increased ? "good" : "bad"}>{after}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
     </li>
   );
 }
