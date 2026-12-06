@@ -52,7 +52,7 @@ const SORTS: { id: SortMode; label: string; title: string }[] = [
 const TIER_LABEL: Record<Upgrade["tier"], string | null> = { cheap: null, strong: "forte", top: "excelente" };
 
 /** "0,4", "12", "1,25" */
-function fmtDiv(div: number, divineEx: number) {
+export function fmtDiv(div: number, divineEx: number) {
   return div >= 1 ? `${fmtNum(div)} div` : `${fmtNum(div * divineEx, 0)} ex`;
 }
 
@@ -238,7 +238,7 @@ function PlanCard({ plan, budgetDiv, divineEx, weights, wallet }: { plan: Plan; 
   return (
     <div className="plan">
       <span className="plan-title">
-        Melhor compra com até {fmtNum(budgetDiv)} div
+        Melhor compra com até {fmtDiv(budgetDiv, divineEx)}
         <b>
           {r ? `+${fmtNum(r.gain, 1)}%` : `≈ +${fmtNum(plan.gain, 1)}%`} por {fmtDiv(plan.costDiv, divineEx)}
         </b>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AnalysisOptions, BuildSummary, PobBuild, Progress, Upgrade } from "./lib/types";
@@ -7,7 +7,7 @@ import { UpdateBanner } from "./UpdateBanner";
 import { ImportPanel } from "./views/ImportPanel";
 import { PaperDoll, type SlotState } from "./views/PaperDoll";
 import { BuildHeader } from "./views/BuildHeader";
-import { UpgradeList } from "./views/Upgrades";
+import { UpgradeList, fmtDiv } from "./views/Upgrades";
 import { ItemOracle } from "./views/ItemOracle";
 import { Opportunities } from "./views/Opportunities";
 import { useOracle } from "./lib/oracle";
@@ -117,14 +117,21 @@ function App() {
       })
       .catch((e) => {
         if (!live) return;
-        setRatesInfo((old) => ({
-          league,
-          rates: old?.rates ?? {},
-          source: "tabela",
-          updatedAt: null,
-          divineInExalted: 0,
-          error: String(e),
-        }));
+        // Sem cotação desta liga: a tabela padrão, nunca as cotações da liga anterior.
+        invoke<Record<string, number>>("default_rates")
+          .catch(() => ({}) as Record<string, number>)
+          .then((def) => {
+            if (!live) return;
+            setRates(def);
+            setRatesInfo({
+              league,
+              rates: def,
+              source: "tabela",
+              updatedAt: null,
+              divineInExalted: 0,
+              error: String(e),
+            });
+          });
       });
     return () => {
       live = false;
@@ -250,6 +257,7 @@ function App() {
   // Presets: the weights and the enemy PoB calculates against, for what the player is doing.
   const [preset, setPreset] = useState<PresetId>("pob");
   const [presetBusy, setPresetBusy] = useState(false);
+  const searchSetup = useRef("");
   async function applyPreset(p: Preset) {
     setDpsWeight(p.dps);
     setEhpWeight(p.ehp);
@@ -260,6 +268,8 @@ function App() {
       setBuild((old) => (old ? { ...old, ...b, source: old.source } : b));
       // The list was simulated against the other enemy: its numbers no longer hold.
       setUpgrades([]);
+      setSlotStatus({});
+      setSlotFilter("all");
       setPreset(p.id);
       setError(null);
     } catch (e) {
@@ -274,6 +284,8 @@ function App() {
       setError("Dê algum peso ao dano ou à defesa: com os dois em 0 nenhum item ganha nada.");
       return;
     }
+    // O setup vale o da hora em que a busca começou: mexer nos pesos durante ela não muda a consulta.
+    searchSetup.current = `${preset}|${budgetDiv}|${dpsWeight}|${ehpWeight}`;
     setUpgrades([]);
     setSlotFilter("all");
     setSlotStatus(Object.fromEntries(selected.map((s) => [s, { message: "na fila", state: "queued" as const }])));
@@ -332,7 +344,7 @@ function App() {
       const complete = new Set(Object.entries(slotStatus).filter(([, v]) => v.state === "done").map(([k]) => k));
       const all = rankUpgrades(upgrades, { divineEx, budgetDiv: 0, minGain: 0, sort: "value", weights: { dps: dpsWeight, ehp: ehpWeight } });
       const now = Date.now();
-      const setup = `${preset}|${budgetDiv}|${dpsWeight}|${ehpWeight}`;
+      const setup = searchSetup.current;
       const points = snapshot(all.filter((u) => complete.has(u.slot)), now, setup);
       const h = addPoints(loadHistory(histKey), points, now);
       saveHistory(histKey, h);
@@ -534,7 +546,7 @@ function App() {
                     <NumField label="Chaos" hint="que você tem" suffix="c" value={walletChaos} onChange={setWalletChaos} />
                     <span className="muted small budget-hint">
                       {walletTotal > 0
-                        ? `A melhor compra usa a carteira: ${walletTotal.toFixed(1).replace(".", ",")} div no total, e avisa a moeda que falta trocar.`
+                        ? `A melhor compra usa a carteira: ${fmtDiv(walletTotal, divineEx)} no total, e avisa a moeda que falta trocar.`
                         : "Preencha o que você tem e a melhor compra cabe na carteira (com tudo em 0, usa o orçamento)."}
                     </span>
                   </div>

@@ -31,7 +31,8 @@ const KEEP_MS = 30 * 24 * 3600 * 1000;
 export function snapshot(items: SlotItem[], at: number, setup = ""): PricePoint[] {
   const bySlot = new Map<string, SlotItem[]>();
   for (const u of items) {
-    if (u.hidden || u.unusable || u.priceDiv == null || !(u.gain > 0)) continue;
+    // "otherRing" só esconde a cópia do anel que ganha menos: neste espaço o anúncio é real.
+    if ((u.hidden && u.hidden !== "otherRing") || u.unusable || u.priceDiv == null || !(u.gain > 0)) continue;
     bySlot.set(u.slot, [...(bySlot.get(u.slot) ?? []), u]);
   }
   return [...bySlot].map(([slot, list]) => {
