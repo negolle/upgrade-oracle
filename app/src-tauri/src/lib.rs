@@ -129,6 +129,14 @@ impl AppState {
     async fn prices_quick(&self, league: &str) -> Option<Arc<PriceSnapshot>> {
         tokio::time::timeout(std::time::Duration::from_secs(8), self.prices.snapshot(league)).await.ok()?.ok()
     }
+
+    // Called with oracle_options locked, as when a round publishes results.
+    fn reset_watch(&self, app: &AppHandle) {
+        self.watch_round.fetch_add(1, Ordering::SeqCst);
+        self.watch.reset();
+        self.watch_wake.store(true, Ordering::SeqCst);
+        let _ = app.emit("alerts", self.watch.snapshot());
+    }
 }
 
 /// Decodes a build code and loads it into PoB. Returns class, main skill, stats and items.
@@ -200,10 +208,10 @@ async fn load_build_locked(app: &AppHandle, state: &AppState, xml: String) -> Re
         .filter(|s| SEARCHABLE.contains(s))
         .map(String::from)
         .collect();
-    state.watch.reset();
-    state.watch_round.fetch_add(1, Ordering::SeqCst);
-    state.watch_wake.store(true, Ordering::SeqCst);
-    let _ = app.emit("alerts", state.watch.snapshot());
+    {
+        let _options = state.oracle_options.lock().unwrap();
+        state.reset_watch(app);
+    }
     Ok(build)
 }
 
@@ -331,6 +339,7 @@ fn set_league(app: AppHandle, state: State<'_, AppState>, league: String) {
             return;
         }
         o.league = league;
+        state.reset_watch(&app);
         o.clone()
     };
     save_oracle_options(&app, &opts);
@@ -539,6 +548,7 @@ fn cancel_analysis(state: State<'_, AppState>) {
 // Item oracle
 
 const ORACLE_WINDOW: &str = "oracle";
+static ITEM_CAPTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Analyses item text copied from the game (any supported language).
 #[tauri::command]
@@ -616,13 +626,24 @@ fn set_oracle_options(app: AppHandle, state: State<'_, AppState>, options: Oracl
             return Err(e);
         }
     }
-    let alerts_changed = serde_json::to_value(&options.alerts).ok() != serde_json::to_value(&old.alerts).ok();
-    *state.oracle_options.lock().unwrap() = options.clone();
-    save_oracle_options(&app, &options);
-    if alerts_changed {
-        state.watch_round.fetch_add(1, Ordering::SeqCst);
-        state.watch_wake.store(true, Ordering::SeqCst);
+    {
+        let mut current = state.oracle_options.lock().unwrap();
+        let alerts_changed = serde_json::to_value(&options.alerts).ok() != serde_json::to_value(&current.alerts).ok();
+        let lower_ceiling = options.alerts.max_price_ex < current.alerts.max_price_ex;
+        let league_changed = options.league != current.league;
+        *current = options.clone();
+        if league_changed {
+            state.reset_watch(&app);
+        } else if alerts_changed {
+            state.watch_round.fetch_add(1, Ordering::SeqCst);
+            if lower_ceiling {
+                state.watch.apply_price_ceiling(options.alerts.max_price_ex);
+                let _ = app.emit("alerts", state.watch.snapshot());
+            }
+            state.watch_wake.store(true, Ordering::SeqCst);
+        }
     }
+    save_oracle_options(&app, &options);
     Ok(options)
 }
 
@@ -692,12 +713,25 @@ fn show_oracle_window(app: &AppHandle) {
         if x + size.width as i32 > mpos.x + msize.width as i32 {
             x = cursor.x as i32 - 24 - size.width as i32;
         }
-        let y = (cursor.y as i32 - size.height as i32 / 3)
-            .clamp(mpos.y, mpos.y + msize.height as i32 - size.height as i32);
-        let _ = win.set_position(tauri::PhysicalPosition::new(x.max(mpos.x), y));
+        let x = clamp_panel_axis(x, mpos.x, msize.width, size.width);
+        let y = clamp_panel_axis(cursor.y as i32 - size.height as i32 / 3, mpos.y, msize.height, size.height);
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
     }
     let _ = win.show();
     let _ = win.set_focus();
+}
+
+fn clamp_panel_axis(pos: i32, origin: i32, monitor_size: u32, panel_size: u32) -> i32 {
+    let end = i64::from(origin) + i64::from(monitor_size.saturating_sub(panel_size));
+    pos.clamp(origin, end.min(i64::from(i32::MAX)) as i32)
+}
+
+#[cfg(test)]
+#[test]
+fn pins_oversized_panel_to_monitor_origin() {
+    assert_eq!(clamp_panel_axis(700, 0, 1080, 1140), 0);
+    assert_eq!(clamp_panel_axis(-600, -1920, 1920, 2000), -1920);
+    assert_eq!(clamp_panel_axis(900, 0, 1080, 760), 320);
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -727,11 +761,21 @@ fn on_hotkey(app: AppHandle) {
     if !hotkey::game_focused() {
         return;
     }
+    let reading = app.state::<AppState>().reading.clone();
+    let id = reading.fetch_add(1, Ordering::SeqCst) + 1;
     // Clipboard and key simulation block briefly; keep them off the event loop.
     std::thread::spawn(move || {
-        let copied = hotkey::copy_item();
+        let copied = {
+            let _capture = ITEM_CAPTURE.lock().unwrap();
+            if reading.load(Ordering::SeqCst) != id {
+                return;
+            }
+            hotkey::copy_item()
+        };
+        if reading.load(Ordering::SeqCst) != id {
+            return;
+        }
         show_oracle_window(&app);
-        let id = app.state::<AppState>().reading.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = app.emit("oracle", OracleEvent::Reading { id });
         let text = match copied {
             Ok(t) if hotkey::looks_like_item(&t) => t,
@@ -929,6 +973,7 @@ fn alerts_state(state: State<'_, AppState>) -> AlertsState {
 
 #[tauri::command]
 fn dismiss_alert(app: AppHandle, state: State<'_, AppState>, listing_id: String) {
+    let _options = state.oracle_options.lock().unwrap();
     state.watch.dismiss(&listing_id);
     let _ = app.emit("alerts", state.watch.snapshot());
 }
@@ -947,12 +992,15 @@ async fn watch_sleep(state: &AppState, secs: u64) {
 async fn alert_loop(app: AppHandle) {
     let state = app.state::<AppState>();
     let emit = |status: &str, running: bool| {
+        let _options = state.oracle_options.lock().unwrap();
         state.watch.set_status(status, running);
         let _ = app.emit("alerts", state.watch.snapshot());
     };
     loop {
-        let round = state.watch_round.load(Ordering::SeqCst);
-        let all = state.oracle_options.lock().unwrap().clone();
+        let (round, all) = {
+            let options = state.oracle_options.lock().unwrap();
+            (state.watch_round.load(Ordering::SeqCst), options.clone())
+        };
         let opts = all.alerts.clone().clamped();
         let imported = state.build_imported.load(Ordering::SeqCst);
         if !opts.enabled {
@@ -1025,8 +1073,11 @@ async fn alert_loop(app: AppHandle) {
                 tiers: 1,
             };
             match alerts::watch_slot(&analysis, slot, &a).await {
-                Ok(_) if stale() => break,
                 Ok(found) => {
+                    let _options = state.oracle_options.lock().unwrap();
+                    if stale() {
+                        break;
+                    }
                     if state.watch.offer(found, &opts, alerts::now()) > 0 {
                         let _ = app.emit("alerts", state.watch.snapshot());
                         if let Some(w) = app.get_webview_window("main") {
@@ -1042,10 +1093,13 @@ async fn alert_loop(app: AppHandle) {
             }
             watch_sleep(&state, alerts::SLOT_PAUSE.as_secs()).await;
         }
-        if stale() {
-            continue;
+        {
+            let _options = state.oracle_options.lock().unwrap();
+            if stale() {
+                continue;
+            }
+            state.watch.state.lock().unwrap().last_round = Some(alerts::now());
         }
-        state.watch.state.lock().unwrap().last_round = Some(alerts::now());
         let status = match stopped {
             Some(_) => format!("o trade pediu uma pausa: volto em {} min", opts.every_minutes),
             None => format!("próxima olhada em {} min", opts.every_minutes),

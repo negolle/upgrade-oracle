@@ -3,7 +3,7 @@
 //! With the mouse over an item in the game, the player presses the hotkey (Alt+D by default,
 //! pressed with the left hand alone while the right one stays on the mouse).
 //! We send the game's own advanced copy shortcut (Ctrl+Alt+C) once, read the item text from
-//! the clipboard and put back whatever was there before. One key press, one copy: no reading of
+//! the clipboard and put back the previous text. One key press, one copy: no reading of
 //! the game's memory and no other automation, the same approach trade tools use.
 
 use anyhow::{Result, anyhow};
@@ -42,10 +42,15 @@ pub fn game_focused() -> bool {
 /// The previous clipboard text is restored afterwards.
 pub fn copy_item() -> Result<String> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+    if !game_focused() {
+        return Err(anyhow!("a janela do jogo perdeu o foco antes da cópia"));
+    }
     let mut clip = arboard::Clipboard::new().map_err(|e| anyhow!("área de transferência indisponível: {e}"))?;
-    let previous = clip.get_text().ok();
-    // Clear it so we can tell a fresh copy from old text.
-    let _ = clip.set_text(String::new());
+    let previous = match clip.get_text() {
+        Ok(text) => Some(text),
+        Err(arboard::Error::ContentNotAvailable) => None,
+        Err(e) => return Err(anyhow!("não foi possível ler a área de transferência: {e}")),
+    };
 
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| anyhow!("não foi possível enviar teclas: {e}"))?;
     #[cfg(windows)]
@@ -61,29 +66,48 @@ pub fn copy_item() -> Result<String> {
         enigo.key(Key::Control, Direction::Release)?;
         Ok(())
     };
-    send(&mut enigo).map_err(|e| anyhow!("falha ao enviar Ctrl+Alt+C: {e}"))?;
+    let sequence = clipboard_sequence();
+    let sent = send(&mut enigo);
+    drop(enigo);
 
-    // The game fills the clipboard within a few frames.
-    let mut text = String::new();
+    // Even a partially sent shortcut can copy an item a few frames later.
+    let mut text = None;
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(25));
+        let current_sequence = clipboard_sequence();
         if let Ok(t) = clip.get_text() {
-            if !t.trim().is_empty() {
-                text = t;
+            let fresh = match (sequence, current_sequence) {
+                (Some(before), Some(after)) => before != after,
+                _ => previous.as_deref() != Some(t.as_str()),
+            };
+            if fresh && !t.trim().is_empty() {
+                text = Some(t);
                 break;
             }
         }
     }
-    match previous {
-        Some(p) if !p.is_empty() => {
-            let _ = clip.set_text(p);
+    if let Some(previous) = previous {
+        let changed = match (sequence, clipboard_sequence()) {
+            (Some(before), Some(after)) => before != after,
+            _ => clip.get_text().ok().as_deref() != Some(previous.as_str()),
+        };
+        if changed {
+            clip.set_text(previous).map_err(|e| anyhow!("não foi possível restaurar a área de transferência: {e}"))?;
         }
-        _ => {}
     }
-    if text.trim().is_empty() {
-        return Err(anyhow!("nada foi copiado: deixe o mouse em cima de um item no jogo"));
+    sent.map_err(|e| anyhow!("falha ao enviar Ctrl+Alt+C: {e}"))?;
+    text.ok_or_else(|| anyhow!("nada foi copiado: deixe o mouse em cima de um item no jogo"))
+}
+
+fn clipboard_sequence() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        // A zero sequence means Windows could not read it.
+        let sequence = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        (sequence != 0).then_some(sequence)
     }
-    Ok(text)
+    #[cfg(not(windows))]
+    None
 }
 
 /// Item texts begin with the item class and rarity lines in every language we read.
