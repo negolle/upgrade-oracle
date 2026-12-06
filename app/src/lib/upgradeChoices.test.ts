@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rankUpgrades } from "./rank.ts";
-import { economicalUpgrades, priceSampleKey, unusuallyLowPrices } from "./upgradeChoices.ts";
+import { announcementRank, economicalUpgrades, includeListingQuery, priceSampleKey, unusuallyLowPrices } from "./upgradeChoices.ts";
 import type { Upgrade } from "./types.ts";
 
 const completed = new Set(["Boots"]);
@@ -63,4 +63,40 @@ test("alerta exige quatro anúncios distintos da mesma consulta, base e desempen
     up("sem preço", 20, 0), up("mod não lido", 20, 100, { unsupported: ["mod"] }),
   ];
   assert.equal(unusuallyLowPrices([low, ...peers, ...unrelated], new Set([...completed, "Ring 1"])).size, 0);
+});
+
+test("opção econômica compara as duas simulações no espaço em que serão usadas", () => {
+  const items = [
+    up("líder", 20, 100, { slot: "Ring 1" }), up("barato", 18, 30, { slot: "Ring 1" }),
+    up("líder", 22, 100, { slot: "Ring 2" }), up("barato", 19, 30, { slot: "Ring 2" }),
+  ];
+  const ranked = rankUpgrades(items, { divineEx: 200, budgetDiv: 1, minGain: 0, sort: "value" });
+  assert.ok(ranked.filter((u) => u.slot === "Ring 1").every((u) => u.hidden === "otherRing"));
+  const [choice] = economicalUpgrades(ranked, new Set(["Ring 1"]));
+  assert.equal(choice.cheaper.slot, "Ring 1");
+  assert.equal(choice.cheaper.listingId, "barato");
+  assert.equal(choice.savingEx, 70);
+});
+
+test("alerta reutiliza comparáveis presentes na segunda faixa sem duplicar anúncios", () => {
+  const peers = ["a", "b", "c", "d"].map((id) => up(id, 20, 100));
+  const tradeUrl = "https://example.test/search/2";
+  const low = up("barato", 20, 20, { tradeUrl });
+  assert.equal(unusuallyLowPrices([...peers, low], completed).size, 0);
+  const withMembership = includeListingQuery(peers, ["Boots"], ["a", "b", "c", "d", "d"], tradeUrl);
+  assert.equal(withMembership.length, peers.length);
+  const otherSlot = up("a", 20, 100, { slot: "Ring 2" });
+  assert.equal(includeListingQuery([otherSlot], ["Ring 1"], ["a"], tradeUrl)[0], otherSlot);
+  assert.equal(withMembership[0].tradeUrl, peers[0].tradeUrl);
+  assert.deepEqual([...unusuallyLowPrices([...withMembership, low], completed)],
+    [[priceSampleKey(low), { medianEx: 100, peers: 4 }]]);
+});
+
+test("numeração considera o destaque apenas na ordem de custo-benefício", () => {
+  assert.deepEqual([0, 1].map((i) => announcementRank(i, "value", true)), [1, 2]);
+  assert.equal(announcementRank(0, "value", false), 0);
+  assert.equal(announcementRank(-1, "value", true), -1);
+  assert.equal(announcementRank(0, "gain", true), -1);
+  assert.equal(announcementRank(0, "price", true), -1);
+  assert.equal(announcementRank(0, "price", false), 0);
 });

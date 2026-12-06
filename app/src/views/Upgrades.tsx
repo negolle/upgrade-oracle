@@ -9,7 +9,7 @@ import { overheadDiv, upgradeListState, valueLeaders, weightedGains } from "../l
 import { formatPurchasePlan, validatePurchase, type PurchaseSim, type PurchaseValidation } from "../lib/purchasePlan";
 import { CURRENCY_LABELS, SLOT_LABELS, fmtDiv, fmtNum, formatPrice, formatPriceAmount } from "../lib/format";
 import { betterValue, listingKey } from "../lib/compare";
-import { ECONOMY_GAIN, economicalUpgrades, priceSampleKey, unusuallyLowPrices } from "../lib/upgradeChoices";
+import { ECONOMY_GAIN, announcementRank, economicalUpgrades, priceSampleKey, unusuallyLowPrices } from "../lib/upgradeChoices";
 import { milestoneDefence, milestoneKey, milestoneSwaps, milestoneUpgrade, type MilestoneSimulation } from "../lib/milestone";
 import { RARITY_COLOR, parseItemText } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
@@ -158,6 +158,10 @@ export function UpgradeList({
   const bestValue = topValue?.value ?? 0;
   const topGain = usable.reduce<Ranked | null>((a, u) => (!a || u.gain > a.gain ? u : a), null);
   const others = visible.filter((u) => u !== topValue);
+  const rankedOthers = topValue && sort === "value"
+    ? usable.filter((u) => u !== topValue && Number.isFinite(u.value) && u.value > 0)
+    : others;
+  const otherRanks = new Map(rankedOthers.map((u, i) => [u, announcementRank(i, sort, !!topValue)]));
   const filterSlots = filter === "all" || slots.includes(filter) ? slots : [...slots, filter];
   const count = (h: string) => hidden.filter((u) => u.hidden === h).length;
   const reasons = [
@@ -245,7 +249,7 @@ export function UpgradeList({
           <UpgradeRow
             key={`${u.slot}-${u.listingId}-${i}`}
             u={u}
-            rank={i}
+            rank={otherRanks.get(u) ?? -1}
             share={bestValue > 0 ? u.value / bestValue : 0}
             badge={u === topGain ? "Maior ganho" : null}
             divineEx={divineEx}

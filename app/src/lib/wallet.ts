@@ -26,6 +26,14 @@ export function searchPriceLimit(budget: number, walletTotal: number): number {
   return budget > 0 ? budget : Math.max(0, walletTotal);
 }
 
+export function walletSearchLimit(wallet: Wallet, budgetEx: number, walletTotalEx: number) {
+  if (!(walletTotalEx > 0) || (budgetEx > 0 && budgetEx < walletTotalEx)) return undefined;
+  const held = Object.entries(wallet).filter(([, amount]) => amount > 0);
+  if (held.length !== 1) return {};
+  const [[currency, amount]] = held;
+  return { native: { currency, amount } };
+}
+
 export interface Shortfall {
   currency: string;
   need: number;

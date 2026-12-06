@@ -24,6 +24,7 @@ export interface SlotItem {
   priceDiv: number | null;
   hidden: string | null;
   unusable: boolean;
+  requirements?: { level: number } | null;
 }
 
 const KEEP_PER_SLOT = 30;
@@ -44,6 +45,10 @@ export function snapshot(items: SlotItem[], at: number, setup = ""): PricePoint[
   });
 }
 
+export function searchPriorityKey(setup: readonly unknown[], rates: Record<string, number>, maxPriceEx: number) {
+  return JSON.stringify([...setup, Object.entries(rates).sort(([a], [b]) => a.localeCompare(b)), maxPriceEx]);
+}
+
 export function withSearchPriority(
   points: PricePoint[],
   slots: string[],
@@ -51,12 +56,14 @@ export function withSearchPriority(
   at: number,
   setup: string,
   prioritySetup: string,
+  buildLevel?: number,
 ): PricePoint[] {
   const bySlot = new Map(points.map((p) => [p.slot, p]));
   return slots.map((slot) => {
     let value = 0;
     for (const u of items) {
       if (u.slot !== slot || u.unusable || u.priceDiv == null || u.priceDiv <= 0) continue;
+      if (buildLevel != null && (u.requirements?.level ?? 0) > buildLevel) continue;
       if (u.hidden && u.hidden !== "otherRing") continue;
       value = Math.max(value, u.value);
     }

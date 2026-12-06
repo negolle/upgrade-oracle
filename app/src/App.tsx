@@ -19,8 +19,9 @@ import { ago, SOURCE_LABEL } from "./lib/price";
 import { bestPlan, rankUpgrades, type Ranked, type RankOptions, type SortMode } from "./lib/rank";
 import { listingKey, togglePin } from "./lib/compare";
 import { NumField } from "./views/Opportunities";
-import { searchPriceLimit, walletEx, type Wallet } from "./lib/wallet";
-import { addPoints, historyKey, loadHistory, recommendedSlot, saveHistory, snapshot, trends, withSearchPriority, type PricePoint } from "./lib/history";
+import { searchPriceLimit, walletEx, walletSearchLimit, type Wallet } from "./lib/wallet";
+import { includeListingQuery } from "./lib/upgradeChoices";
+import { addPoints, historyKey, loadHistory, recommendedSlot, saveHistory, searchPriorityKey, snapshot, trends, withSearchPriority, type PricePoint } from "./lib/history";
 import "./theme.css";
 
 /** `checked`: listings simulated in a finished slot (its outcome line counts upgrades live). */
@@ -166,6 +167,9 @@ function App() {
         case "result":
           setUpgrades((u) => [...u, p.upgrade]);
           break;
+        case "listingQuery":
+          setUpgrades((u) => includeListingQuery(u, p.slots, p.listingIds, p.tradeUrl));
+          break;
         case "slotDone":
           setWaiting(null);
           setSlotStatus((s) => ({
@@ -276,7 +280,7 @@ function App() {
   const [preset, setPreset] = useState<PresetId>("pob");
   const [presetBusy, setPresetBusy] = useState(false);
   // O que valia quando a busca começou: rótulo do ponto do histórico e pesos usados para classificar o snapshot.
-  const searchSetup = useRef<{ label: string; priority: string; rank: RankOptions; histKey: string; authRevision: number } | null>(null);
+  const searchSetup = useRef<{ label: string; priority: string; rank: RankOptions; buildLevel?: number; histKey: string; authRevision: number } | null>(null);
   async function applyPreset(p: Preset) {
     if (running || importing || presetBusy) return;
     if (p.id === preset) {
@@ -310,7 +314,7 @@ function App() {
       return;
     }
     // O setup vale o da hora em que a busca começou: mexer nos pesos durante ela não muda a consulta.
-    searchSetup.current = { label: searchLabel, priority: prioritySetup, rank: rankOptions, histKey, authRevision: authRevision.current };
+    searchSetup.current = { label: searchLabel, priority: prioritySetup, rank: rankOptions, buildLevel: build?.level, histKey, authRevision: authRevision.current };
     setSelected(slots);
     setUpgrades([]);
     setSlotFilter("all");
@@ -325,6 +329,8 @@ function App() {
       listingsPerSlot: 10,
       tiers: 3,
       maxPriceEx: maxPriceEx > 0 ? maxPriceEx : null,
+      walletLimit,
+      defenseTargets: targets,
       minGain,
       rates,
     };
@@ -354,9 +360,10 @@ function App() {
   const walletTotal = walletTotalEx / divineEx;
   const budgetEx = budgetDiv * divineEx;
   const maxPriceEx = searchPriceLimit(budgetEx, walletTotalEx);
+  const walletLimit = walletSearchLimit(wallet, budgetEx, walletTotalEx);
   const itemBudget = maxPriceEx === budgetEx ? budgetDiv : walletTotal;
   const searchLabel = `${preset}|${itemBudget}|${dpsWeight}|${ehpWeight}|${minGain}`;
-  const prioritySetup = JSON.stringify([build?.buildId, league, searchLabel, loggedIn, lifeGoal, esGoal, chaosGoal]);
+  const prioritySetup = searchPriorityKey([build?.buildId, build?.level, league, searchLabel, loggedIn, lifeGoal, esGoal, chaosGoal, divineEx, walletLimit], rates, maxPriceEx);
   const rankOptions = useMemo<RankOptions>(
     () => ({ divineEx, budgetDiv: itemBudget, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight }, targets }),
     [divineEx, itemBudget, minGain, sortMode, dpsWeight, ehpWeight, targets],
@@ -397,7 +404,7 @@ function App() {
         const now = Date.now();
         const points = snapshot(all, now, setup.label);
         const priority = rankUpgrades(fresh, { ...setup.rank, sort: "value" });
-        const h = addPoints(loadHistory(setup.histKey), withSearchPriority(points, [...complete], priority, now, setup.label, setup.priority), now);
+        const h = addPoints(loadHistory(setup.histKey), withSearchPriority(points, [...complete], priority, now, setup.label, setup.priority, setup.buildLevel), now);
         saveHistory(setup.histKey, h);
         if (setup.histKey === histKey) setHistory({ key: histKey, points: h });
       }

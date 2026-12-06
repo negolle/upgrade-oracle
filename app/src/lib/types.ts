@@ -90,6 +90,7 @@ export interface Upgrade {
   score: number;
   gain: number;
   tradeUrl: string;
+  otherTradeUrls?: string[];
   listingId: string;
   whisper: string | null;
 }
@@ -99,6 +100,7 @@ export type Progress =
   | { kind: "restartSlots"; slots: string[] }
   | { kind: "waiting"; seconds: number }
   | { kind: "result"; upgrade: Upgrade }
+  | { kind: "listingQuery"; slots: string[]; listingIds: string[]; tradeUrl: string }
   | { kind: "slotDone"; slot: string; found: number; checked: number; message: string; cached: boolean }
   | { kind: "slotError"; slot: string; message: string }
   | { kind: "done" };
@@ -110,8 +112,10 @@ export interface AnalysisOptions {
   ehpWeight: number;
   listingsPerSlot: number;
   rates: Record<string, number>;
-  /** Budget per item in exalted orbs (the search leaves out pricier listings). */
+  /** Teto por anúncio em exalts, aplicado antes da simulação. */
   maxPriceEx?: number | null;
+  walletLimit?: { native?: { currency: string; amount: number } };
+  defenseTargets?: import("./rank").RankOptions["targets"];
   minGain?: number;
   /** Search tiers per slot (1 to 3). */
   tiers?: number;

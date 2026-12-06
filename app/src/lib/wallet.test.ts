@@ -1,7 +1,7 @@
 // Run with: npm test (Node 22.6+ strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { searchPriceLimit, shortfalls, walletDiv, walletEx } from "./wallet.ts";
+import { searchPriceLimit, shortfalls, walletDiv, walletEx, walletSearchLimit } from "./wallet.ts";
 
 test("the wallet sets the purchase budget and says what to exchange", () => {
   const rates = { exalted: 1, chaos: 30, divine: 400 };
@@ -34,4 +34,13 @@ test("carteiras em chaos e em moedas mistas limitam cada anúncio em exalts", ()
   assert.equal(searchPriceLimit(rates.divine, walletEx(chaos, rates, rates.divine)), 94.5);
   const misturada = { divine: 1, exalted: 2, chaos: 3 };
   assert.equal(searchPriceLimit(2 * rates.divine, walletEx(misturada, rates, rates.divine)), 479.5);
+});
+
+test("a carteira só define o filtro remoto quando limita o teto", () => {
+  const divine = { divine: 1, exalted: 0, chaos: 0 };
+  const mixed = { divine: 1, exalted: 1, chaos: 0 };
+  assert.deepEqual(walletSearchLimit(divine, 0, 383), { native: { currency: "divine", amount: 1 } });
+  assert.deepEqual(walletSearchLimit(divine, 383, 383), { native: { currency: "divine", amount: 1 } });
+  assert.deepEqual(walletSearchLimit(mixed, 0, 384), {});
+  assert.equal(walletSearchLimit(divine, 100, 383), undefined);
 });

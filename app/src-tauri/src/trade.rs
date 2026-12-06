@@ -260,9 +260,9 @@ impl Tier {
 /// Usa o piso do PoB, que já desconta a diferença entre mods isolados e combinados.
 /// O ganho mínimo e os requisitos do próprio item são avaliados na simulação.
 pub fn upgrade_query(
-    generated: &Value, need: &Value, tier: Tier, max_ex: Option<f64>, logged_in: bool, relaxed: bool,
+    generated: &Value, need: &Value, tier: Tier, price: Option<(f64, Option<&str>)>, logged_in: bool, relaxed: bool,
 ) -> Value {
-    let mut query = with_max_price(&generated["query"], max_ex);
+    let mut query = with_max_price(&generated["query"], price);
     if !relaxed {
         query = with_attributes(&query, need);
     }
@@ -309,11 +309,15 @@ fn fit_weighted_query(query: &mut Value) {
     stats[0]["filters"].as_array_mut().unwrap().truncate(budget / 4);
 }
 
-/// Adds a price ceiling in exalted-orb equivalent (the trade site converts other currencies).
-pub fn with_max_price(query: &Value, max_ex: Option<f64>) -> Value {
+/// Define um teto na moeda pedida ou no equivalente em exalts.
+fn with_max_price(query: &Value, price: Option<(f64, Option<&str>)>) -> Value {
     let mut q = query.clone();
-    if let Some(max) = max_ex.filter(|m| *m > 0.0) {
-        q["filters"]["trade_filters"]["filters"]["price"] = json!({ "max": max });
+    if let Some((max, currency)) = price.filter(|(max, _)| *max > 0.0) {
+        let mut price = json!({ "max": max });
+        if let Some(currency) = currency {
+            price["option"] = json!(currency);
+        }
+        q["filters"]["trade_filters"]["filters"]["price"] = price;
     }
     q
 }
@@ -1028,7 +1032,7 @@ mod tests {
         // Nothing needed: the query is left alone.
         let same = with_attributes(&q, &json!({ "Str": 0 }));
         assert_eq!(same, q);
-        let priced = with_max_price(&q, Some(5500.4));
+        let priced = with_max_price(&q, Some((5500.4, None)));
         assert_eq!(priced["filters"]["trade_filters"]["filters"]["price"], json!({ "max": 5500.4 }));
         assert_eq!(with_max_price(&q, None), q);
     }
@@ -1048,7 +1052,7 @@ mod tests {
             }
         });
         let need = json!({ "Str": 12 });
-        let strict = upgrade_query(&generated, &need, Tier::Cheap, Some(3830.0), true, false);
+        let strict = upgrade_query(&generated, &need, Tier::Cheap, Some((3830.0, None)), true, false);
         assert_eq!(strict["sort"], json!({ "price": "asc" }));
         assert_eq!(strict["query"]["stats"][0]["value"]["min"], 90.0);
         assert_eq!(strict["query"]["stats"][1]["filters"][0]["value"]["min"], 12.0);
@@ -1056,13 +1060,13 @@ mod tests {
         assert_eq!(filters["trade_filters"]["filters"]["price"]["max"], 3830.0);
         assert!(filters["equipment_filters"].is_null());
         assert_eq!(filters["req_filters"]["filters"], json!({ "lvl": { "max": 84 } }));
-        let relaxed = upgrade_query(&generated, &need, Tier::Strong, Some(3830.0), true, true);
+        let relaxed = upgrade_query(&generated, &need, Tier::Strong, Some((3830.0, None)), true, true);
         assert_eq!(relaxed["sort"], json!({ "statgroup.0": "desc" }));
         assert_eq!(relaxed["query"]["stats"][0]["value"]["min"], 60.0);
         assert_eq!(relaxed["query"]["filters"], *filters);
         assert_eq!(relaxed["query"]["stats"].as_array().unwrap().len(), 1);
 
-        let anonymous = upgrade_query(&generated, &need, Tier::Cheap, Some(3830.0), false, false);
+        let anonymous = upgrade_query(&generated, &need, Tier::Cheap, Some((3830.0, None)), false, false);
         assert_eq!(anonymous["sort"], json!({ "price": "asc" }));
         assert_eq!(anonymous["query"]["stats"][0]["type"], "count");
         assert_eq!(anonymous["query"]["stats"][0]["filters"][0]["value"]["min"], 30.0);
@@ -1103,7 +1107,7 @@ mod tests {
             ]
         } });
         let need = json!({ "Str": 15, "Dex": 10, "Int": 20 });
-        let q = upgrade_query(&generated, &need, Tier::Top, Some(100.0), true, false);
+        let q = upgrade_query(&generated, &need, Tier::Top, Some((100.0, None)), true, false);
         let stats = q["query"]["stats"].as_array().unwrap();
         let weights = stats[0]["filters"].as_array().unwrap();
         assert_eq!(stats.len(), 3);

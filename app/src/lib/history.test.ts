@@ -1,7 +1,7 @@
 // Run with: npm test (Node 22.6+ strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addPoints, recommendedSlot, snapshot, trends, withSearchPriority, type SlotItem } from "./history.ts";
+import { addPoints, recommendedSlot, searchPriorityKey, snapshot, trends, withSearchPriority, type SlotItem } from "./history.ts";
 
 const item = (slot: string, gain: number, priceDiv: number, hidden: string | null = null): SlotItem => ({
   slot, gain, priceDiv, hidden, unusable: false,
@@ -61,4 +61,29 @@ test("a sugestão exige dois espaços recentes da mesma build e dos mesmos filtr
   assert.equal(recommendedSlot([...helmet, ...helmet, ...boots("build B")], slots, "build A", at), null);
   assert.equal(recommendedSlot([...helmet, ...boots("build A")], ["Helmet"], "build A", at), null);
   assert.equal(recommendedSlot([...helmet, ...boots("build A")], slots, "build A", at), "Helmet");
+});
+
+test("a sugestão compara apenas notas com a mesma cotação e teto em exalts", () => {
+  const at = Date.now();
+  const slots = ["Helmet", "Boots"];
+  const setup = ["build A", "2 div"];
+  const before = searchPriorityKey(setup, { divine: 400, exalted: 1 }, 800);
+  const current = searchPriorityKey(setup, { divine: 200, exalted: 1 }, 400);
+  assert.notEqual(current, searchPriorityKey(setup, { divine: 200, exalted: 1 }, 500));
+  assert.equal(current, searchPriorityKey(setup, { exalted: 1, divine: 200 }, 400));
+  const helmet = withSearchPriority([], ["Helmet"], [{ ...item("Helmet", 10, 0.25), value: 22.22 }], at, "", before);
+  const boots = withSearchPriority([], ["Boots"], [{ ...item("Boots", 20, 1), value: 16.67 }], at, "", current);
+  assert.equal(recommendedSlot([...helmet, ...boots], slots, current, at), null);
+  const refreshed = withSearchPriority([], ["Helmet"], [{ ...item("Helmet", 10, 0.5), value: 14.29 }], at + 1, "", current);
+  assert.equal(recommendedSlot([...helmet, ...boots, ...refreshed], slots, current, at + 1), "Boots");
+});
+
+test("a prioridade ignora anúncios acima do nível da build", () => {
+  const slots = ["Helmet", "Boots"];
+  const ranked = [
+    { ...item("Helmet", 20, 1), value: 20, requirements: { level: 85 } },
+    { ...item("Boots", 5, 1), value: 5, requirements: { level: 80 } },
+  ];
+  const points = withSearchPriority([], slots, ranked, 100, "", "build A", 80);
+  assert.equal(recommendedSlot(points, slots, "build A", 100), "Boots");
 });

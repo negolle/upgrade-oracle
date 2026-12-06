@@ -1106,6 +1106,8 @@ async fn alert_loop(app: AppHandle) {
                 rates: rates.clone(),
                 // One cheap search per slot, under the alert's price ceiling.
                 max_price_ex: Some(opts.max_price_ex),
+                wallet_limit: None,
+                defense_targets: None,
                 min_gain: opts.min_gain,
                 tiers: 1,
             };
