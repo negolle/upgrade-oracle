@@ -1,5 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
+import { shortfalls, type Wallet } from "../lib/wallet";
 import { useState } from "react";
 import type { Upgrade } from "../lib/types";
 import type { Plan, Ranked, SortMode } from "../lib/rank";
@@ -60,8 +61,10 @@ function fmtDiv(div: number, divineEx: number) {
 }
 
 export function UpgradeList({
-  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, minGain, divineEx, weights,
+  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, planBudget, wallet, minGain, divineEx, weights,
 }: {
+  planBudget: number;
+  wallet: Wallet | null;
   liveRates?: boolean;
   weights: { dps: number; ehp: number };
   upgrades: Ranked[];
@@ -103,7 +106,7 @@ export function UpgradeList({
           ))}
         </nav>
       </header>
-      {plan && plan.picks.length > 0 && <PlanCard plan={plan} budgetDiv={budgetDiv} divineEx={divineEx} weights={weights} />}
+      {plan && plan.picks.length > 0 && <PlanCard plan={plan} budgetDiv={planBudget} divineEx={divineEx} weights={weights} wallet={wallet} />}
       <nav className="subtabs" role="tablist">
         <button role="tab" aria-selected={filter === "all"} className={filter === "all" ? "on" : ""} onClick={() => setFilter("all")}>
           Todos
@@ -193,7 +196,8 @@ type PurchaseSim = {
   unusable: boolean;
 };
 
-function PlanCard({ plan, budgetDiv, divineEx, weights }: { plan: Plan; budgetDiv: number; divineEx: number; weights: { dps: number; ehp: number } }) {
+function PlanCard({ plan, budgetDiv, divineEx, weights, wallet }: { plan: Plan; budgetDiv: number; divineEx: number; weights: { dps: number; ehp: number }; wallet: Wallet | null }) {
+  const short = wallet ? shortfalls(plan.picks, wallet) : [];
   // The real total of the purchase, from PoB with every item in place (null until asked).
   const key = plan.picks.map((u) => `${u.slot}:${u.listingId}`).join("|") + `|${weights.dps}|${weights.ehp}`;
   const [sim, setSim] = useState<{ key: string; result?: PurchaseSim; error?: string; busy?: boolean } | null>(null);
@@ -225,6 +229,13 @@ function PlanCard({ plan, budgetDiv, divineEx, weights }: { plan: Plan; budgetDi
           </span>
         ))}
       </span>
+      {short.length > 0 && (
+        <span className="small warn">
+          Troque antes na Casa de Câmbio:{" "}
+          {short.map((x) => `faltam ${fmtNum(x.need - x.have)} ${CURRENCY_LABELS[x.currency] ?? x.currency}`).join(", ")}
+          {" "}(os vendedores pedem nessa moeda).
+        </span>
+      )}
       {r ? (
         <span className="muted small">
           No Path of Building, com tudo equipado junto: DPS {signed(r.dpsPct)}% · vida efetiva {signed(r.ehpPct)}%

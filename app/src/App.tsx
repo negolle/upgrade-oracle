@@ -18,6 +18,7 @@ import { ArtProvider } from "./lib/art";
 import { ago, SOURCE_LABEL } from "./lib/price";
 import { bestPlan, rankUpgrades, type SortMode } from "./lib/rank";
 import { NumField } from "./views/Opportunities";
+import { walletDiv, type Wallet } from "./lib/wallet";
 import "./theme.css";
 
 type SlotStatus = { message: string; state: SlotState };
@@ -50,6 +51,10 @@ function App() {
   const [lifeGoal, setLifeGoal] = useStored("uo.goal.life", 0);
   const [esGoal, setEsGoal] = useStored("uo.goal.es", 0);
   const [chaosGoal, setChaosGoal] = useStored("uo.goal.chaos", 0);
+  // What the player has to spend (0 everywhere = use the budget).
+  const [walletDivines, setWalletDivines] = useStored("uo.wallet.divine", 0);
+  const [walletExalts, setWalletExalts] = useStored("uo.wallet.exalted", 0);
+  const [walletChaos, setWalletChaos] = useStored("uo.wallet.chaos", 0);
   const [sortMode, setSortMode] = useState<SortMode>("value");
   const [rates, setRates] = useState<Record<string, number>>({});
   const [ratesInfo, setRatesInfo] = useState<RatesInfo | null>(null);
@@ -273,7 +278,11 @@ function App() {
       }),
     [upgrades, divineEx, budgetDiv, minGain, sortMode, dpsWeight, ehpWeight, build, lifeGoal, esGoal, chaosGoal],
   );
-  const plan = useMemo(() => bestPlan(ranked, budgetDiv), [ranked, budgetDiv]);
+  // The whole purchase is limited by the wallet when the player filled it in, else by the budget.
+  const wallet: Wallet = { divine: walletDivines, exalted: walletExalts, chaos: walletChaos };
+  const walletTotal = walletDiv(wallet, rates, divineEx);
+  const planBudget = walletTotal > 0 ? walletTotal : budgetDiv;
+  const plan = useMemo(() => bestPlan(ranked, planBudget), [ranked, planBudget]);
   const shown = useMemo(
     () => ranked.filter((u) => slotFilter === "all" || u.slot === slotFilter),
     [ranked, slotFilter],
@@ -436,6 +445,16 @@ function App() {
                     </span>
                   </div>
                   <div className="ritual-row">
+                    <NumField label="Carteira" hint="divines que você tem" suffix="div" value={walletDivines} onChange={setWalletDivines} />
+                    <NumField label="Exalts" hint="que você tem" suffix="ex" value={walletExalts} onChange={setWalletExalts} />
+                    <NumField label="Chaos" hint="que você tem" suffix="c" value={walletChaos} onChange={setWalletChaos} />
+                    <span className="muted small budget-hint">
+                      {walletTotal > 0
+                        ? `A melhor compra usa a carteira: ${walletTotal.toFixed(1).replace(".", ",")} div no total, e avisa a moeda que falta trocar.`
+                        : "Preencha o que você tem e a melhor compra cabe na carteira (com tudo em 0, usa o orçamento)."}
+                    </span>
+                  </div>
+                  <div className="ritual-row">
                     <NumField label="Vida mínima" hint="0 = sem meta" suffix="" value={lifeGoal} onChange={setLifeGoal} />
                     <NumField label="Escudo mínimo" hint="0 = sem meta" suffix="" value={esGoal} onChange={setEsGoal} />
                     <NumField label="Res. caos mínima" hint="0 = sem meta" suffix="%" value={chaosGoal} onChange={setChaosGoal} />
@@ -510,6 +529,8 @@ function App() {
                   setSort={setSortMode}
                   plan={slotFilter === "all" ? plan : null}
                   budgetDiv={budgetDiv}
+                  planBudget={planBudget}
+                  wallet={walletTotal > 0 ? wallet : null}
                   minGain={minGain}
                   divineEx={divineEx}
                   weights={{ dps: dpsWeight, ehp: ehpWeight }}
