@@ -63,6 +63,12 @@ pub struct AlertsState {
     pub last_round: Option<u64>,
 }
 
+impl AlertsState {
+    fn expire(&mut self, now: u64) {
+        self.alerts.retain(|a| now.saturating_sub(a.found_at) < ALERT_TTL_SECS);
+    }
+}
+
 /// Seconds between two slots of a round: leaves room in the trade's limits for the hotkey.
 pub const SLOT_PAUSE: Duration = Duration::from_secs(20);
 /// A hotkey reading this recent makes the watch wait (the player is pricing things).
@@ -90,7 +96,9 @@ pub struct Watch {
 
 impl Watch {
     pub fn snapshot(&self) -> AlertsState {
-        self.state.lock().unwrap().clone()
+        let mut s = self.state.lock().unwrap();
+        s.expire(now());
+        s.clone()
     }
 
     pub fn set_status(&self, status: impl Into<String>, running: bool) {
@@ -103,7 +111,7 @@ impl Watch {
     pub fn offer(&self, found: Vec<Upgrade>, o: &AlertOptions, now: u64) -> usize {
         let mut seen = self.seen.lock().unwrap();
         let mut s = self.state.lock().unwrap();
-        s.alerts.retain(|a| now.saturating_sub(a.found_at) < ALERT_TTL_SECS);
+        s.expire(now);
         let mut new_ids = Vec::new();
         for u in found {
             if !qualifies(&u, o) || u.listing_id.is_empty() || !seen.insert(u.listing_id.clone()) {
@@ -130,7 +138,11 @@ impl Watch {
         self.state.lock().unwrap().alerts.retain(|a| a.upgrade.listing_id != listing_id);
     }
 
-    /// A new build: old alerts and seen listings no longer apply.
+    pub fn apply_price_ceiling(&self, max_price_ex: f64) {
+        self.state.lock().unwrap().alerts.retain(|a| a.upgrade.price_ex.is_some_and(|p| p <= max_price_ex));
+    }
+
+    /// A new build or league: old alerts and seen listings no longer apply.
     pub fn reset(&self) {
         self.seen.lock().unwrap().clear();
         let mut s = self.state.lock().unwrap();
@@ -203,6 +215,7 @@ mod tests {
     #[test]
     fn keeps_new_cheap_good_listings_once() {
         let w = Watch::default();
+        let start = now();
         let o = AlertOptions { enabled: true, max_price_ex: 10.0, min_gain: 5.0, ..Default::default() };
         let found = vec![
             up("a", 8.0, Some(3.0)),  // good and cheap
@@ -211,12 +224,12 @@ mod tests {
             up("d", 9.0, None),       // unknown currency
             up("e", 12.0, Some(2.0)), // best value
         ];
-        assert_eq!(w.offer(found.clone(), &o, 1), 2);
+        assert_eq!(w.offer(found.clone(), &o, start), 2);
         let s = w.snapshot();
         assert_eq!(s.alerts.iter().map(|a| a.upgrade.listing_id.as_str()).collect::<Vec<_>>(), ["e", "a"]);
         // Seen once, never alerted again, even after dismissing.
         w.dismiss("e");
-        assert_eq!(w.offer(found, &o, 2), 0);
+        assert_eq!(w.offer(found, &o, start + 1), 0);
         assert_eq!(w.snapshot().alerts.len(), 1);
         w.reset();
         assert!(w.snapshot().alerts.is_empty());
@@ -225,17 +238,42 @@ mod tests {
     #[test]
     fn old_alerts_make_room_for_new_ones() {
         let w = Watch::default();
+        let start = now();
         let o = AlertOptions { enabled: true, max_price_ex: 100.0, min_gain: 1.0, ..Default::default() };
         // Twelve great finds in the morning fill every place.
         let morning: Vec<Upgrade> = (0..12).map(|i| up(&format!("m{i}"), 50.0, Some(1.0))).collect();
-        assert_eq!(w.offer(morning, &o, 1_000), 12);
+        assert_eq!(w.offer(morning, &o, start), 12);
         // An hour later a smaller one doesn't fit: not shown, and not marked as seen either.
-        assert_eq!(w.offer(vec![up("a", 6.0, Some(1.0))], &o, 1_000 + 3600), 0);
+        assert_eq!(w.offer(vec![up("a", 6.0, Some(1.0))], &o, start + 3600), 0);
         assert!(w.snapshot().alerts.iter().all(|a| a.upgrade.listing_id != "a"));
         // Three hours later the old ones are gone and the same listing alerts.
-        assert_eq!(w.offer(vec![up("a", 6.0, Some(1.0))], &o, 1_000 + 3 * 3600), 1);
+        assert_eq!(w.offer(vec![up("a", 6.0, Some(1.0))], &o, start + 3 * 3600), 1);
         let ids: Vec<String> = w.snapshot().alerts.iter().map(|a| a.upgrade.listing_id.clone()).collect();
         assert_eq!(ids, ["a"]);
+    }
+
+    #[test]
+    fn snapshot_expires_alerts_with_watch_off() {
+        let w = Watch::default();
+        let opts = AlertOptions::default();
+        let start = now();
+        w.offer(vec![up("fresh", 10.0, Some(1.0))], &opts, start - 60);
+        w.offer(vec![up("expired", 10.0, Some(1.0))], &opts, start - ALERT_TTL_SECS);
+        let snapshot = w.snapshot();
+        assert!(!snapshot.running);
+        assert_eq!(snapshot.alerts.len(), 1);
+        assert_eq!(snapshot.alerts[0].upgrade.listing_id, "fresh");
+    }
+
+    #[test]
+    fn lower_price_ceiling_removes_expensive_alerts() {
+        let w = Watch::default();
+        let opts = AlertOptions::default();
+        w.offer(vec![up("at-ceiling", 10.0, Some(4.0)), up("above", 10.0, Some(5.0))], &opts, now());
+        w.apply_price_ceiling(4.0);
+        let snapshot = w.snapshot();
+        assert_eq!(snapshot.alerts.len(), 1);
+        assert_eq!(snapshot.alerts[0].upgrade.listing_id, "at-ceiling");
     }
 
     #[test]

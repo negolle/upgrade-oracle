@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { dismissAlert, useAlerts, useVendorEvent, type VendorSearch } from "../lib/watch";
+import { dismissAlert, useAlerts, useVendorEvent, type Alert, type VendorSearch } from "../lib/watch";
 import { SLOT_LABELS, CURRENCY_LABELS } from "../lib/format";
 import { Currency } from "./OracleReport";
 import { Glyph } from "../ui/icons";
 
 const sg = (v: number, dig = 0, suf = "") => `${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(dig).replace(".", ",")}${suf}`;
+const expiresAt = (alert: Alert) => (alert.foundAt + 2 * 60 * 60) * 1000;
 
 /**
  * Cheap upgrades the watch found, as one quiet line that opens into a short list. Nothing
@@ -15,8 +16,16 @@ const sg = (v: number, dig = 0, suf = "") => `${v > 0 ? "+" : "−"}${Math.abs(v
 export function AlertStrip() {
   const s = useAlerts();
   const [open, setOpen] = useState(false);
-  if (!s.alerts.length) return null;
-  const top = s.alerts[0].upgrade;
+  const [now, setNow] = useState(Date.now);
+  const alerts = s.alerts.filter((alert) => expiresAt(alert) > now);
+  const nextExpiry = Math.min(...alerts.map(expiresAt));
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(1, nextExpiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nextExpiry, now]);
+  if (!alerts.length) return null;
+  const top = alerts[0].upgrade;
   return (
     <section className={`alert-strip ${open ? "expanded" : ""}`}>
       <button className="alert-head" onClick={() => setOpen((o) => !o)} title="Upgrades baratos que o Oráculo achou no trade">
@@ -24,13 +33,13 @@ export function AlertStrip() {
         <span className="alert-sum">
           <b>{SLOT_LABELS[top.slot] ?? top.slot}</b> {gains(top)} por {price(top)}
         </span>
-        {s.alerts.length > 1 && <span className="muted small">+{s.alerts.length - 1}</span>}
+        {alerts.length > 1 && <span className="muted small">+{alerts.length - 1}</span>}
         <span className="spacer" />
         <span className="alert-caret">{open ? "▾" : "▸"}</span>
       </button>
       {open && (
         <ul className="alert-list">
-          {s.alerts.map(({ upgrade: u }) => (
+          {alerts.map(({ upgrade: u }) => (
             <li key={u.listingId}>
               <div className="alert-main">
                 <span className="alert-slot">{SLOT_LABELS[u.slot] ?? u.slot}</span>
