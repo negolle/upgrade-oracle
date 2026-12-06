@@ -309,12 +309,13 @@ pub fn similar_query(scope: Scope, filters: &[StatFilter], factor: f64, min_coun
     json!({ "query": q, "sort": { "price": "asc" } })
 }
 
-/// Item level from which every mod tier can roll; a higher level is worth no more.
-const TOP_ITEM_LEVEL: u32 = 82;
+/// Item level from which every mod tier can roll (the highest tiers in PoB's data need 83);
+/// a higher level is worth no more.
+const TOP_ITEM_LEVEL: u32 = 83;
 
 /// A white or blue item is mostly a crafting base, and its item level decides which mod tiers it
 /// can still roll: a level 82 base sells for far more than a level 40 one. Asks for at least
-/// this item's level (82 and above count the same).
+/// this item's level (83 and above count the same).
 pub fn with_item_level(mut body: Value, rarity: &str, item_level: Option<u32>) -> Value {
     if let (true, Some(il)) = (matches!(rarity, "Normal" | "Magic"), item_level) {
         if il > 1 {
@@ -332,7 +333,7 @@ const HIGH_ROLLS: f64 = 0.75;
 /// advanced copy (Ctrl+Alt+C) shows: "+65(60-69) to maximum Life". None without ranges.
 pub fn roll_quality(item: &ItemText) -> Option<f64> {
     let mut shares = Vec::new();
-    for m in item.mods.iter().filter(|m| m.kind == "explicit") {
+    for m in item.mods.iter().filter(|m| m.kind == "explicit" && higher_is_better(&m.text)) {
         for tok in i18n::tokenize(&m.text).1 {
             let Some((v, range)) = tok.split_once('(') else { continue };
             let range = range.trim_end_matches(')');
@@ -350,11 +351,23 @@ pub fn roll_quality(item: &ItemText) -> Option<f64> {
     (!shares.is_empty()).then(|| shares.iter().sum::<f64>() / shares.len() as f64)
 }
 
+/// Whether a bigger number in this mod is surely the better roll. Not for drawbacks and
+/// "every N uses" lines, where a smaller number is better ("40% reduced Recovery" is worse than
+/// 20%), nor for "reduced"/"less" lines, which can go either way: those are left out of the roll
+/// grade and of the search, so the best copies are never the ones filtered away.
+pub fn higher_is_better(text: &str) -> bool {
+    let l = text.to_lowercase();
+    !["reduced", "less", "every", "taken", "lose", "cost", "penalty", "slower"]
+        .iter()
+        .any(|w| l.contains(w))
+}
+
 /// A unique by name with its rolling mods at `factor` of this copy's values or more.
 pub fn unique_rolls_query(name: &str, base: &str, filters: &[StatFilter], factor: f64, corrupted: bool) -> Value {
     let mut body = unique_query(name, base, corrupted);
     let list: Vec<Value> = filters
         .iter()
+        .filter(|f| higher_is_better(&f.text))
         .filter_map(|f| f.value.map(|v| json!({ "id": f.id, "value": { "min": min_value(v, factor) } })))
         .collect();
     body["query"]["stats"] = json!([{ "type": "and", "filters": list }]);
@@ -544,12 +557,27 @@ pub async fn check(
                 match quality {
                     // poe.ninja's price is for any copy; one with high rolls sells for more.
                     Some(q) if q >= HIGH_ROLLS && !(hooks.cancelled)() => {
-                        let stats_en = oracle.data(trade, Lang::En, "stats").await?;
-                        let filters = stat_filters(&item, &StatIndex::from_trade(&stats_en), matches!(group.as_str(), "armour" | "weapon"));
-                        let body = unique_rolls_query(&name, &base, &filters, STRICT, false);
-                        let mut alt = out.clone();
-                        let total = search_and_price(trade, league, &body, &rates, hooks, &mut alt).await?;
                         let pct = (q * 100.0).round();
+                        // The extra search only refines poe.ninja's price: when it fails (rate
+                        // limit, network) the price already in hand stays.
+                        let mut alt = out.clone();
+                        let searched = async {
+                            let stats_en = oracle.data(trade, Lang::En, "stats").await?;
+                            let filters = stat_filters(&item, &StatIndex::from_trade(&stats_en), matches!(group.as_str(), "armour" | "weapon"));
+                            let body = unique_rolls_query(&name, &base, &filters, STRICT, false);
+                            let total = search_and_price(trade, league, &body, &rates, hooks, &mut alt).await?;
+                            anyhow::Ok((total, filters))
+                        }
+                        .await;
+                        let (total, filters) = match searched {
+                            Ok(r) => r,
+                            Err(e) => {
+                                out.notes.push(format!(
+                                    "Rolagens altas ({pct}% do máximo), mas a busca pelas rolagens falhou agora ({e:#}): fica o preço médio do poe.ninja."
+                                ));
+                                return Ok(out);
+                            }
+                        };
                         if total >= MIN_LISTINGS && alt.estimate.is_some_and(|e| e > u.exalted) {
                             alt.source = "trade".into();
                             alt.confidence = confidence(total, false).into();
@@ -778,12 +806,28 @@ mod tests {
     }
 
     #[test]
+    fn drawbacks_do_not_count_as_good_rolls() {
+        // 40% reduced recovery is the worst roll of 20-40: it must not raise the grade.
+        let u = parse_item("Rarity: Unique\nX\nY\n--------\nItem Level: 80\n--------\n+30(20-30)% to Fire Resistance\n40(20-40)% reduced Recovery\n");
+        assert_eq!(roll_quality(&u), Some(1.0));
+        let u = parse_item("Rarity: Unique\nX\nY\n--------\nItem Level: 80\n--------\n40(20-40)% reduced Recovery\n");
+        assert_eq!(roll_quality(&u), None);
+        // Nor asked as a minimum in the search.
+        let f = vec![
+            StatFilter { id: "a".into(), text: "+95 to maximum Life".into(), value: Some(95.0) },
+            StatFilter { id: "b".into(), text: "Gain a charge every 3 uses".into(), value: Some(3.0) },
+        ];
+        let q = unique_rolls_query("X", "Y", &f, STRICT, false);
+        assert_eq!(q["query"]["stats"][0]["filters"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_crafting_base_is_compared_at_its_item_level() {
         let white = parse_item("Item Class: Body Armours\nRarity: Normal\nExpert Hexer's Robe\n--------\nItem Level: 84\n");
         assert_eq!(white.item_level, Some(84));
         let q = with_item_level(similar_query(Scope::Base("Expert Hexer's Robe"), &[], STRICT, 0, false), &white.rarity, white.item_level);
-        // 84 rolls nothing 82 can't: asks for 82 or more.
-        assert_eq!(q["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"], 82);
+        // 84 rolls nothing 83 can't: asks for 83 or more.
+        assert_eq!(q["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"], 83);
         // The corrupted filter stays.
         assert_eq!(q["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"], "false");
         let q = with_item_level(similar_query(Scope::Base("x"), &[], STRICT, 0, false), "Magic", Some(65));
