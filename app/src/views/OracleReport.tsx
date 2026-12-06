@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   list, pct, currencyOfStep, SIDE_PT, SLOT_PT,
-  type OracleAffix, type OracleResult, type Strategy, type Target, type Tip,
+  type CraftReport, type OracleAffix, type OracleResult, type Strategy, type Target, type Tip,
 } from "../lib/oracle";
 import { CurrencyOrb, Glyph, Silhouette, weaponKind, type SilhouetteKind } from "../ui/icons";
 import { RARITY_COLOR, rarityOf } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
+import { craftBudget, craftWalletEx } from "../lib/craftBudget";
+import type { Wallet } from "../lib/wallet";
 
 /** Real currency art when known, the drawn orb otherwise. `tier` marks Greater/Perfect. */
 export function Currency({ id, tier, title }: { id: string; tier?: "greater" | "perfect"; title?: string }) {
@@ -87,6 +89,7 @@ export function OracleReport({ result, compact, hideCompare }: { result: OracleR
       {report.strategies.length > 0 && (
         <Strategies
           strategies={report.strategies}
+          rates={report}
           buildLoaded={engine.buildLoaded}
           alreadyExcellent={report.currentScore >= report.excellentScore}
         />
@@ -279,15 +282,44 @@ function Chance({ p }: { p: number }) {
 
 const formatExalts = (cost: number) => cost.toFixed(cost < 10 ? 1 : 0);
 
-function Strategies({ strategies, buildLoaded, alreadyExcellent }: { strategies: Strategy[]; buildLoaded: boolean; alreadyExcellent: boolean }) {
-  const [sort, setSort] = useState<"excellent" | "value" | "improve">("value");
+function readCraftWallet(): Wallet {
+  const read = (currency: keyof Wallet) => {
+    const amount = Number(localStorage.getItem(`uo.wallet.${currency}`));
+    return Number.isFinite(amount) && amount > 0 ? amount : 0;
+  };
+  return { divine: read("divine"), exalted: read("exalted"), chaos: read("chaos") };
+}
+
+function Strategies({ strategies, rates, buildLoaded, alreadyExcellent }: {
+  strategies: Strategy[];
+  rates: Pick<CraftReport, "divineEx" | "chaosEx">;
+  buildLoaded: boolean;
+  alreadyExcellent: boolean;
+}) {
+  const [sort, setSort] = useState<"excellent" | "value" | "improve" | "wallet">("value");
+  const [wallet, setWallet] = useState(readCraftWallet);
+  useEffect(() => {
+    const refresh = () => setWallet(readCraftWallet());
+    const onStorage = (event: StorageEvent) => {
+      if (event.key == null || event.key.startsWith("uo.wallet.")) refresh();
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
+  const walletEx = craftWalletEx(wallet, rates);
   const sorted = useMemo(() => {
-    const s = [...strategies];
-    if (sort === "excellent") s.sort((a, b) => b.pExcellent - a.pExcellent);
-    else if (sort === "improve") s.sort((a, b) => b.pImprove - a.pImprove);
-    else s.sort((a, b) => b.expectedDelta / Math.max(0.1, b.costEx) - a.expectedDelta / Math.max(0.1, a.costEx));
-    return s;
-  }, [strategies, sort]);
+    const rows = strategies.map((strategy) => ({ strategy, budget: craftBudget(walletEx, strategy) }));
+    const value = (s: Strategy) => s.expectedDelta / Math.max(0.1, s.costEx);
+    if (sort === "wallet") rows.sort((a, b) => b.budget.chance - a.budget.chance);
+    else if (sort === "excellent") rows.sort((a, b) => b.strategy.pExcellent - a.strategy.pExcellent);
+    else if (sort === "improve") rows.sort((a, b) => b.strategy.pImprove - a.strategy.pImprove);
+    else rows.sort((a, b) => value(b.strategy) - value(a.strategy));
+    return rows;
+  }, [strategies, sort, walletEx]);
   const lo = Math.min(...strategies.map((s) => s.p10));
   const hi = Math.max(...strategies.map((s) => s.p90));
   const pos = (v: number) => (hi > lo ? ((v - lo) / (hi - lo)) * 100 : 50);
@@ -300,10 +332,12 @@ function Strategies({ strategies, buildLoaded, alreadyExcellent }: { strategies:
           <button className={sort === "value" ? "on" : ""} onClick={() => setSort("value")}>Custo-benefício</button>
           <button className={sort === "excellent" ? "on" : ""} onClick={() => setSort("excellent")}>Excelente</button>
           <button className={sort === "improve" ? "on" : ""} onClick={() => setSort("improve")}>Melhorar</button>
+          <button className={sort === "wallet" ? "on" : ""} onClick={() => setSort("wallet")}>Melhor chance com a carteira</button>
         </div>
       </div>
+      {walletEx === 0 && <p className="muted small">Preencha a Carteira em Upgrades da build.</p>}
       <div className="strat-list">
-        {sorted.map((s) => (
+        {sorted.map(({ strategy: s, budget }) => (
           <div key={s.id} className="strat">
             <div className="strat-title">
               <span className="orbs">
@@ -345,6 +379,12 @@ function Strategies({ strategies, buildLoaded, alreadyExcellent }: { strategies:
                 </span>
               )}
             </div>
+            {walletEx > 0 && (
+              <span className="muted small" style={{ gridColumn: "1 / -1" }}>
+                Com sua carteira: {budget.attempts.toLocaleString("pt-BR")} {budget.attempts === 1 ? "tentativa" : "tentativas"}, {pct(budget.chance)} de chance
+                {budget.unpricedBase && " (só moedas, base sem cotação)"}
+              </span>
+            )}
           </div>
         ))}
       </div>

@@ -205,6 +205,8 @@ pub struct Strategy {
     /// The currencies to use, in order, for the UI.
     pub steps: Vec<String>,
     pub cost_ex: f64,
+    /// Zero for repeatable crafts, absent when a replacement is needed but unpriced.
+    pub replacement_base_ex: Option<f64>,
     /// Chance the item ends better than it is now.
     pub p_improve: f64,
     /// Chance the item ends better than what the build has equipped (needs a build).
@@ -285,6 +287,8 @@ pub struct CraftReport {
     pub ideal_score: f64,
     pub current_score: f64,
     pub excellent_score: f64,
+    pub divine_ex: f64,
+    pub chaos_ex: f64,
     pub strategies: Vec<Strategy>,
     pub targets: Vec<Target>,
     pub tips: Vec<Tip>,
@@ -1048,6 +1052,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
             title,
             steps: labels,
             cost_ex,
+            replacement_base_ex: replacement,
             p_improve: improve as f64 / n,
             p_upgrade: data.build_loaded.then_some(upgrade as f64 / n),
             p_excellent: exc as f64 / n,
@@ -1082,6 +1087,8 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
         ideal_score: ideal,
         current_score,
         excellent_score: excellent,
+        divine_ex: rate(&opts.rates, "divine"),
+        chaos_ex: rate(&opts.rates, "chaos"),
         strategies,
         targets,
         tips,
@@ -1564,6 +1571,7 @@ mod tests {
         let r = analyze(&d, &opts);
         let exalt = r.strategies.iter().find(|s| s.id == "exalt-Normal").unwrap();
         assert!(exalt.cost_to_finish_ex.is_some() && exalt.total_to_finish_ex.is_none());
+        assert_eq!(exalt.replacement_base_ex, None);
 
         opts.rates.insert("base:rare:lizardscale-boots:80".into(), 12.0);
         let r = analyze(&d, &opts);
@@ -1571,9 +1579,11 @@ mod tests {
         assert!(exalt.p_excellent > 0.0 && exalt.p_excellent < 1.0);
         let currency = exalt.cost_to_finish_ex.unwrap();
         assert_eq!(exalt.total_to_finish_ex, Some(currency + 12.0 * (1.0 / exalt.p_excellent - 1.0)));
+        assert_eq!(exalt.replacement_base_ex, Some(12.0));
         let divine = r.strategies.iter().find(|s| s.id == "divine").unwrap();
         assert!(divine.cost_to_finish_ex.is_some());
         assert_eq!(divine.cost_to_finish_ex, divine.total_to_finish_ex);
+        assert_eq!(divine.replacement_base_ex, Some(0.0));
     }
 
     #[test]

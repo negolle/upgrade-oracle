@@ -82,6 +82,8 @@ export interface Strategy {
   title: string;
   steps: string[];
   costEx: number;
+  /** Zero for repeatable crafts, null when a replacement base has no quote. */
+  replacementBaseEx: number | null;
   pImprove: number;
   pUpgrade: number | null;
   pExcellent: number;
@@ -131,6 +133,8 @@ export interface CraftReport {
   idealScore: number;
   currentScore: number;
   excellentScore: number;
+  divineEx: number;
+  chaosEx: number;
   strategies: Strategy[];
   targets: Target[];
   tips: Tip[];
