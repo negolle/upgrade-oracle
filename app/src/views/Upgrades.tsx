@@ -5,7 +5,7 @@ import type { Trend } from "../lib/history";
 import { useState } from "react";
 import type { Upgrade } from "../lib/types";
 import type { Plan, Ranked, SortMode } from "../lib/rank";
-import { CURRENCY_LABELS, SLOT_LABELS } from "../lib/format";
+import { CURRENCY_LABELS, SLOT_LABELS, fmtNum } from "../lib/format";
 import { RARITY_COLOR, parseItemText } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
 import { Glyph, Silhouette, weaponKind, type SilhouetteKind } from "../ui/icons";
@@ -52,11 +52,6 @@ const SORTS: { id: SortMode; label: string; title: string }[] = [
 const TIER_LABEL: Record<Upgrade["tier"], string | null> = { cheap: null, strong: "forte", top: "excelente" };
 
 /** "0,4", "12", "1,25" */
-function fmtNum(v: number, max = 2) {
-  const d = v >= 100 ? 0 : v >= 10 ? 1 : max;
-  return v.toFixed(d).replace(/\.?0+$/, "").replace(".", ",");
-}
-
 function fmtDiv(div: number, divineEx: number) {
   return div >= 1 ? `${fmtNum(div)} div` : `${fmtNum(div * divineEx, 0)} ex`;
 }

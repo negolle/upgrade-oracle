@@ -29,7 +29,19 @@ export const CURRENCY_LABELS: Record<string, string> = {
   mirror: "mirror",
 };
 
-const signed = (v: number, digits = 0, suffix = "") =>
+/**
+ * A number for the player: fewer decimals as it grows, no trailing zeros after the comma.
+ * Only decimals lose their zeros: "100" stays "100" (stripping them from the whole number
+ * once showed 100 ex as "1 ex").
+ */
+export function fmtNum(v: number, max = 2) {
+  const d = Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? Math.min(1, max) : max;
+  let s = v.toFixed(d);
+  if (s.includes(".")) s = s.replace(/0+$/, "").replace(/\.$/, "");
+  return s.replace(".", ",");
+}
+
+const signed =(v: number, digits = 0, suffix = "") =>
   `${v > 0 ? "+" : ""}${v.toFixed(digits)}${suffix}`;
 
 /** "+8% de DPS, +250 de vida, +12% fogo" — only what changed in a meaningful way. */
