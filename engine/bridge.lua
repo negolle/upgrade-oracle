@@ -280,6 +280,17 @@ function handlers.set_custom_mods(p)
 	runCallback("OnFrame")
 	return { stats = currentStats() }
 end
+-- The enemy the numbers are calculated against (a preset: normal monsters for the campaign and
+-- maps, the pinnacle boss for bossing). params: { enemy = "None"|"Boss"|"Pinnacle"|"Uber" }
+function handlers.set_enemy(p)
+	local allowed = { None = true, Boss = true, Pinnacle = true, Uber = true }
+	assert(allowed[p.enemy], "unknown enemy " .. tostring(p.enemy))
+	build.configTab.input.enemyIsBoss = p.enemy
+	build.configTab:BuildModList()
+	build.buildFlag = true
+	runCallback("OnFrame")
+	return { enemy = p.enemy, enemyLevel = build.configTab.enemyLevel, stats = currentStats() }
+end
 function handlers.set_level(p)
 	build.characterLevel = p.level
 	build.characterLevelAutoMode = false

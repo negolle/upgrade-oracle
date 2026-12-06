@@ -258,6 +258,7 @@ pub fn for_build(p: &BuildProfile, t: &Translator, lang: &str) -> VendorSearch {
 
 /// Search that highlights waystones with none of the given English templates (the mods the
 /// waystone check marks grave or dangerous for the build).
+#[cfg(test)]
 pub fn avoid(templates: &[String], t: &Translator) -> String {
     avoid_with_left_out(templates, t).0
 }

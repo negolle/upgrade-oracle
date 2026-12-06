@@ -235,6 +235,28 @@ function App() {
     };
   }, [build]);
 
+  // Presets: the weights and the enemy PoB calculates against, for what the player is doing.
+  const [preset, setPreset] = useState<PresetId>("pob");
+  const [presetBusy, setPresetBusy] = useState(false);
+  async function applyPreset(p: Preset) {
+    setDpsWeight(p.dps);
+    setEhpWeight(p.ehp);
+    if (p.id === preset) return;
+    setPresetBusy(true);
+    try {
+      const b = await invoke<BuildSummary>("set_enemy", { enemy: p.enemy });
+      setBuild((old) => (old ? { ...old, ...b, source: old.source } : b));
+      // The list was simulated against the other enemy: its numbers no longer hold.
+      setUpgrades([]);
+      setPreset(p.id);
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPresetBusy(false);
+    }
+  }
+
   async function startAnalysis() {
     if (!(dpsWeight > 0) && !(ehpWeight > 0)) {
       setError("Dê algum peso ao dano ou à defesa: com os dois em 0 nenhum item ganha nada.");
@@ -417,6 +439,22 @@ function App() {
 
               {build && (
                 <section className="ritual panel">
+                  <div className="ritual-row presets" role="radiogroup" aria-label="Foco">
+                    <span className="field-label">Foco</span>
+                    {PRESETS.map((p) => (
+                      <button
+                        key={p.id}
+                        role="radio"
+                        aria-checked={preset === p.id}
+                        className={`btn small ${preset === p.id ? "on" : "ghost"}`}
+                        title={p.title}
+                        disabled={running || presetBusy}
+                        onClick={() => applyPreset(p)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
                   <div className="ritual-row">
                     <label className="field">
                       <span className="field-label">Liga</span>
@@ -555,6 +593,21 @@ function App() {
     </ArtProvider>
   );
 }
+
+type PresetId = "pob" | "campaign" | "maps" | "bosses";
+type Preset = { id: PresetId; label: string; title: string; dps: number; ehp: number; enemy: string | null };
+
+/**
+ * What the player is doing decides what an upgrade is worth: in the campaign and in maps the
+ * numbers are against normal monsters (PoB's default is a pinnacle boss), in maps defence counts
+ * as much as damage, and against bosses damage counts most.
+ */
+const PRESETS: Preset[] = [
+  { id: "pob", label: "Como no PoB", title: "O inimigo e as opções que a build traz do Path of Building", dps: 1, ehp: 0.5, enemy: null },
+  { id: "campaign", label: "Campanha", title: "Contra monstros normais; o dano pesa mais", dps: 1, ehp: 0.5, enemy: "None" },
+  { id: "maps", label: "Mapas", title: "Contra monstros normais; dano e defesa pesam igual", dps: 1, ehp: 1, enemy: "None" },
+  { id: "bosses", label: "Chefes", title: "Contra um chefe pináculo; o dano pesa bem mais", dps: 1.5, ehp: 0.5, enemy: "Pinnacle" },
+];
 
 /** A number kept in localStorage. */
 function useStored(key: string, initial: number): [number, (v: number) => void] {

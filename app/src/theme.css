@@ -820,6 +820,11 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
 .ws-mod p { margin: 1px 0 0; font-size: 12.5px; color: var(--ink-2); }
 .ws-mod.l-grave p { color: #d8a596; }
 
+/* Focus presets (campaign, maps, bosses) */
+.ritual-row.presets { align-items: center; gap: 6px; flex-wrap: wrap; }
+.ritual-row.presets .field-label { margin-right: 4px; }
+.ritual-row.presets .btn.on { border-color: var(--gold); color: var(--gold); }
+
 /* Waystones read lately, safest first */
 .ws-triage { display: flex; flex-direction: column; gap: 6px; text-align: left; width: 100%; }
 .ws-triage .col-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

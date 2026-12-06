@@ -67,6 +67,9 @@ struct AppState {
     watch_round: Arc<AtomicU64>,
     /// The build loaded in PoB, put back when PoB has to be restarted.
     last_build: std::sync::Mutex<Option<String>>,
+    /// Enemy chosen by a preset (campaign/maps: "None", bossing: "Pinnacle"); None keeps the
+    /// build's own setting. Applied again to every build loaded and after a restart.
+    enemy: std::sync::Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -84,6 +87,10 @@ impl AppState {
         let xml = self.last_build.lock().unwrap().clone();
         if let Some(xml) = xml {
             engine.call("load_build", json!({ "xml": xml })).await.map_err(|e| format!("{e:#}"))?;
+            let enemy = self.enemy.lock().unwrap().clone();
+            if let Some(enemy) = enemy {
+                engine.call("set_enemy", json!({ "enemy": enemy })).await.map_err(|e| format!("{e:#}"))?;
+            }
         }
         if restart {
             let _ = app.emit("engine-restarted", ());
@@ -164,6 +171,13 @@ async fn load_build_xml(app: &AppHandle, state: &AppState, xml: String) -> Resul
     let engine = state.engine(app).await?;
     let mut build = engine.call("load_build", json!({ "xml": &xml })).await.map_err(|e| format!("{e:#}"))?;
     *state.last_build.lock().unwrap() = Some(xml);
+    let enemy = state.enemy.lock().unwrap().clone();
+    if let Some(enemy) = enemy {
+        let set = engine.call("set_enemy", json!({ "enemy": enemy })).await.map_err(|e| format!("{e:#}"))?;
+        build["stats"] = set["stats"].clone();
+        build["assumptions"]["enemy"] = set["enemy"].clone();
+        build["assumptions"]["enemyLevel"] = set["enemyLevel"].clone();
+    }
     build["pobVersion"] = json!(engine.pob_version);
     state.build_imported.store(true, Ordering::SeqCst);
     let profile = engine.call("build_profile", json!({})).await.ok().map(|v| BuildProfile::from_value(&v));
@@ -181,6 +195,24 @@ async fn load_build_xml(app: &AppHandle, state: &AppState, xml: String) -> Resul
     state.watch_wake.store(true, Ordering::SeqCst);
     let _ = app.emit("alerts", state.watch.snapshot());
     Ok(build)
+}
+
+/// A preset's enemy ("None" for normal monsters, "Pinnacle" for bosses), or None to go back to
+/// what the build itself says. Returns the build as it now calculates (stats and assumptions).
+#[tauri::command]
+async fn set_enemy(app: AppHandle, state: State<'_, AppState>, enemy: Option<String>) -> Result<Value, String> {
+    if state.running.load(Ordering::SeqCst) {
+        return Err("pare a busca de upgrades antes de trocar o foco".into());
+    }
+    if let Some(e) = &enemy {
+        if !matches!(e.as_str(), "None" | "Boss" | "Pinnacle" | "Uber") {
+            return Err(format!("inimigo desconhecido: {e}"));
+        }
+    }
+    *state.enemy.lock().unwrap() = enemy;
+    let xml = state.last_build.lock().unwrap().clone().ok_or("importe a build primeiro")?;
+    // Loading the build again starts from its own settings; the preset's enemy goes on top.
+    load_build_xml(&app, &state, xml).await
 }
 
 #[derive(serde::Deserialize)]
@@ -1040,6 +1072,7 @@ pub fn run() {
                 watch_wake: Arc::new(AtomicBool::new(false)),
                 watch_round: Arc::new(AtomicU64::new(0)),
                 last_build: std::sync::Mutex::new(None),
+                enemy: std::sync::Mutex::new(None),
             });
             if let Err(e) = register_hotkeys(&handle, &opts.hotkey, &opts.regex_hotkey) {
                 eprintln!("{e}");
@@ -1079,7 +1112,8 @@ pub fn run() {
             vendor_search,
             alerts_state,
             dismiss_alert,
-            simulate_purchase
+            simulate_purchase,
+            set_enemy
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

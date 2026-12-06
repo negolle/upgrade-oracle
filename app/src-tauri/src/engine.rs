@@ -296,6 +296,21 @@ rl.on("line", (l) => {
         assert!(cmp["results"][0]["diff"]["Life"].as_f64().unwrap() > 0.0);
     }
 
+    /// The "Chefes" and "Mapas" presets: the enemy PoB calculates against changes the numbers.
+    #[tokio::test]
+    #[ignore]
+    async fn the_enemy_can_be_chosen() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        let high = engine.call("load_build", json!({ "xml": fixture_at(90, "") })).await.unwrap();
+        assert_eq!(high["assumptions"]["enemy"], "Pinnacle");
+        let normal = engine.call("set_enemy", json!({ "enemy": "None" })).await.unwrap();
+        assert_eq!(normal["enemy"], "None");
+        assert!(normal["stats"]["CombinedDPS"].as_f64().is_some(), "{normal}");
+        let profile = engine.call("build_profile", json!({})).await.unwrap();
+        assert!(profile.is_object());
+        assert!(engine.call("set_enemy", json!({ "enemy": "Dragon" })).await.is_err());
+    }
+
     /// A whole purchase in one simulation, and the build is left exactly as it was.
     #[tokio::test]
     #[ignore]
