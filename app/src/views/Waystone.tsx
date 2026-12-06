@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { WaystoneCheck, WaystoneLevel } from "../lib/oracle";
+import { clearTriage, entryOf, loadTriage, rememberWaystone, type TriageEntry } from "../lib/waystones";
 import { Glyph } from "../ui/icons";
 
 const TAG: Record<WaystoneLevel, string> = {
@@ -52,7 +53,38 @@ export function WaystonePanel({ check, compact }: { check: WaystoneCheck; compac
       </section>
 
       {check.avoidSearch && <AvoidSearch text={check.avoidSearch} leftOut={check.avoidLeftOut ?? []} />}
+      <Triage check={check} />
     </div>
+  );
+}
+
+const VERDICT_TAG: Record<WaystoneCheck["verdict"], string> = { ok: "rodar", cuidado: "cuidado", nao: "vender" };
+
+/** Every waystone read lately, safest first: Alt+D down a stack, then pick from this list. */
+function Triage({ check }: { check: WaystoneCheck }) {
+  const [list, setList] = useState<TriageEntry[]>(() => loadTriage());
+  useEffect(() => setList(rememberWaystone(check)), [check]);
+  if (list.length < 2) return null;
+  const current = entryOf(check, 0).key;
+  return (
+    <section className="ws-triage">
+      <h3 className="col-title">
+        Waystones lidas nas últimas horas ({list.length})
+        <button className="btn small ghost" onClick={() => { clearTriage(); setList([]); }}>Limpar</button>
+      </h3>
+      <ol>
+        {list.map((e) => (
+          <li key={e.key} className={`v-${e.verdict} ${e.key === current ? "on" : ""}`}>
+            <span className="ws-tag">{VERDICT_TAG[e.verdict]}</span>
+            <span>{e.name}{e.tier != null ? ` · grau ${e.tier}` : ""}{e.corrupted ? " · corrompida" : ""}</span>
+            <span className="muted small">
+              {e.bad > 0 ? `${e.bad} perigoso${e.bad > 1 ? "s" : ""}` : "nada perigoso"}
+              {e.good > 0 ? ` · ${e.good} bom${e.good > 1 ? "s" : ""}` : ""}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 

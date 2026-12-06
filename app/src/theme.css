@@ -820,6 +820,17 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
 .ws-mod p { margin: 1px 0 0; font-size: 12.5px; color: var(--ink-2); }
 .ws-mod.l-grave p { color: #d8a596; }
 
+/* Waystones read lately, safest first */
+.ws-triage { display: flex; flex-direction: column; gap: 6px; text-align: left; width: 100%; }
+.ws-triage .col-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ws-triage ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.ws-triage li { --mc: var(--line-2); display: grid; grid-template-columns: 74px 1fr auto; gap: 10px; align-items: baseline; padding: 5px 4px 5px 10px; border-top: 1px solid var(--line); box-shadow: inset 2px 0 0 var(--mc); font-size: 13px; }
+.ws-triage li:last-child { border-bottom: 1px solid var(--line); }
+.ws-triage li.v-ok { --mc: var(--good); }
+.ws-triage li.v-cuidado { --mc: var(--warn); }
+.ws-triage li.v-nao { --mc: var(--bad); }
+.ws-triage li.on { background: rgba(255, 255, 255, .04); }
+
 /* Copyable search text (waystones, vendor) */
 .search-box { display: flex; flex-direction: column; gap: 8px; text-align: left; width: 100%; }
 .search-box code {
