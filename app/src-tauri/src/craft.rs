@@ -5,7 +5,8 @@
 //! the currencies on that data many thousands of times (Monte Carlo) and turns the results
 //! into odds, costs and advice.
 //!
-//! Rules (PoE2 0.5): a rare has at most 3 prefixes and 3 suffixes, a magic item 1 and 1.
+//! Rules (PoE2 0.5): a rare has up to 3 prefixes and 3 suffixes (jewels: 2 and 2),
+//! and a magic item has up to 1 of each.
 //! Exalted adds one mod; Greater/Perfect versions only roll mods of level 35/50 or more
 //! (Transmutation/Augmentation: 44/70), but a family whose best tier is below the floor can
 //! still roll that best tier. Chaos removes one random mod and adds one. Annulment removes one.
@@ -34,11 +35,17 @@ pub struct ItemInfo {
     #[serde(default)]
     pub base_level_req: u32,
     #[serde(default)]
+    pub rune_level_req: u32,
+    #[serde(default)]
     pub corrupted: bool,
     #[serde(default)]
     pub mirrored: bool,
     #[serde(default)]
     pub sanctified: bool,
+    #[serde(default)]
+    pub unidentified: bool,
+    #[serde(default)]
+    pub abyss_jewel: bool,
     #[serde(default)]
     pub advanced_copy: bool,
 }
@@ -120,6 +127,8 @@ pub struct PoolMod {
 pub struct EssenceMod {
     pub name: String,
     pub mod_id: String,
+    #[serde(default)]
+    pub currency_id: String,
     #[serde(rename = "type")]
     pub side: String,
     pub group: String,
@@ -128,15 +137,23 @@ pub struct EssenceMod {
     #[serde(default)]
     pub text: String,
     #[serde(default)]
-    pub perfect: bool,
-    #[serde(default)]
-    pub greater: bool,
-    #[serde(default)]
-    pub lesser: bool,
-    #[serde(default)]
     pub blocked: bool,
     #[serde(default)]
     pub value: Option<f64>,
+}
+
+impl EssenceMod {
+    fn upgrades_magic(&self) -> bool {
+        let id = self.currency_id.rsplit('/').next().unwrap_or_default();
+        ["CurrencyLesserEssence", "CurrencyEssence", "CurrencyGreaterEssence"]
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
+    }
+
+    fn replaces_rare(&self) -> bool {
+        let id = self.currency_id.rsplit('/').next().unwrap_or_default();
+        id.starts_with("CurrencyPerfectEssence") || id.starts_with("CurrencyCorruptedEssence")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -205,24 +222,24 @@ pub struct Strategy {
     pub p10: f64,
     pub p50: f64,
     pub p90: f64,
-    /// Average currency spent until one try reaches "excellent" (each failed try uses up the
-    /// item, so every new try also needs another base like this one).
+    /// Average currency spent until one try reaches "excellent".
     pub cost_to_finish_ex: Option<f64>,
+    /// Average cost including the starting item for each independent attempt, when priced.
+    /// For repeatable strategies, equals the currency cost.
+    pub total_to_finish_ex: Option<f64>,
     /// Tries for a 90% chance that at least one reaches "excellent".
     pub tries_for_90: Option<u32>,
 }
 
-/// What finishing the item takes: average currency until a try hits `p` (cost of one try over
-/// the chance), and tries for a 90% chance of at least one hit. None when it never hits.
-pub fn finish_odds(cost_ex: f64, p: f64) -> (Option<f64>, Option<u32>) {
+/// Expected currency cost, expected total with a priced replacement, and tries for 90%.
+/// A repeatable strategy has a replacement cost of zero.
+fn finish_odds(cost_ex: f64, p: f64, base_price_ex: Option<f64>) -> (Option<f64>, Option<f64>, Option<u32>) {
     if !(p > 0.0) {
-        return (None, None);
+        return (None, None, None);
     }
-    if p >= 1.0 {
-        return (Some(cost_ex), Some(1));
-    }
-    let tries = ((1.0 - 0.9f64).ln() / (1.0 - p).ln()).ceil().max(1.0) as u32;
-    (Some(cost_ex / p), Some(tries))
+    let p = p.min(1.0);
+    let tries = ((1.0 - 0.9f64).ln() / (-p).ln_1p()).ceil().max(1.0) as u32;
+    (Some(cost_ex / p), base_price_ex.map(|base| (cost_ex + base) / p), Some(tries))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -261,7 +278,7 @@ pub struct CraftReport {
     pub promising: bool,
     pub open_prefixes: u32,
     pub open_suffixes: u32,
-    /// Score of the item if it were empty, and of the ideal item (best 3+3 mods).
+    /// Score of the item if it were empty, and of the ideal rare for this base.
     pub empty_score: f64,
     pub ideal_score: f64,
     pub current_score: f64,
@@ -374,7 +391,7 @@ enum Step {
     /// Magic → rare with the essence's mod (lesser/normal/greater essences).
     Essence(usize),
     /// Rare: remove a random mod, add the essence's mod.
-    PerfectEssence(usize),
+    ReplaceEssence(usize),
     Divine,
 }
 
@@ -397,6 +414,7 @@ fn min_level(step: &Step) -> u32 {
 struct Model {
     pool: Vec<Cand>,
     essences: Vec<(Side, usize, f64, u32)>,
+    rare_max_side: u32,
     /// Divine: per existing slot, value gained per unit of roll (0..1), and current roll.
     divine: Vec<(usize, f64, f64)>,
 }
@@ -475,7 +493,7 @@ impl Model {
             }
             Step::Regal(_) => {
                 st.rare = true;
-                st.max_side = 3;
+                st.max_side = self.rare_max_side;
                 self.add(st, floor, None, rng);
             }
             Step::Exalt { side, greater_omen, .. } => {
@@ -496,12 +514,12 @@ impl Model {
             Step::Essence(e) => {
                 let (side, group, value, level) = self.essences[e];
                 st.rare = true;
-                st.max_side = 3;
+                st.max_side = self.rare_max_side;
                 if st.open(side) && !st.slots.iter().any(|s| s.group == group) {
                     st.slots.push(Slot { side, group, value, level, locked: false });
                 }
             }
-            Step::PerfectEssence(e) => {
+            Step::ReplaceEssence(e) => {
                 let (side, group, value, level) = self.essences[e];
                 // The removed mod is random; the new one must fit on its side afterwards.
                 let mut tries = 0;
@@ -586,14 +604,6 @@ fn tier_pt(t: Tier) -> &'static str {
     }
 }
 
-struct Plan {
-    id: String,
-    title: String,
-    steps: Vec<Step>,
-    labels: Vec<String>,
-    cost: f64,
-}
-
 fn rate(rates: &HashMap<String, f64>, key: &str) -> f64 {
     rates.get(key).copied().or_else(|| default_craft_rates().get(key).copied()).unwrap_or(1.0)
 }
@@ -613,7 +623,13 @@ fn item_slug(name: &str) -> String {
     name.to_lowercase().replace('\'', "").split_whitespace().collect::<Vec<_>>().join("-")
 }
 
-fn step_label_cost(step: &Step, rates: &HashMap<String, f64>, essences: &[EssenceMod], ess_idx: &[usize], open: u32) -> (String, f64) {
+fn step_label_cost(
+    step: &Step,
+    rates: &HashMap<String, f64>,
+    essences: &[EssenceMod],
+    ess_idx: &[usize],
+    fill: (u32, u32, f64),
+) -> (String, f64) {
     match *step {
         Step::Transmute(t) => (format!("Orbe de Transmutação{}", tier_pt(t)), rate(rates, &tier_key(t, "transmute"))),
         Step::Augment(t) => (format!("Orbe de Aumento{}", tier_pt(t)), rate(rates, &tier_key(t, "aug"))),
@@ -635,10 +651,11 @@ fn step_label_cost(step: &Step, rates: &HashMap<String, f64>, essences: &[Essenc
             label.push_str(&format!("Orbe Exaltado{}", tier_pt(tier)));
             (label, cost)
         }
-        Step::FillExalts(t) => (
-            format!("{open}× Orbe Exaltado{} (até fechar)", tier_pt(t)),
-            rate(rates, &tier_key(t, "exalted")) * open as f64,
-        ),
+        Step::FillExalts(t) => {
+            let (min, max, mean) = fill;
+            let count = if min == max { min.to_string() } else { format!("{min}–{max}") };
+            (format!("{count}× Orbe Exaltado{} (até fechar)", tier_pt(t)), rate(rates, &tier_key(t, "exalted")) * mean)
+        }
         Step::Chaos { tier, whittling, side } => {
             let mut label = String::new();
             let mut cost = rate(rates, &tier_key(tier, "chaos"));
@@ -669,11 +686,11 @@ fn step_label_cost(step: &Step, rates: &HashMap<String, f64>, essences: &[Essenc
             label.push_str("Orbe de Anulação");
             (label, cost)
         }
-        Step::Essence(i) | Step::PerfectEssence(i) => {
+        Step::Essence(i) | Step::ReplaceEssence(i) => {
             let e = &essences[ess_idx[i]];
-            let key = if e.perfect {
+            let key = if e.replaces_rare() {
                 "perfect_essence"
-            } else if e.greater {
+            } else if e.currency_id.rsplit('/').next().unwrap_or_default().starts_with("CurrencyGreaterEssence") {
                 "greater_essence"
             } else {
                 "essence"
@@ -688,6 +705,8 @@ fn step_label_cost(step: &Step, rates: &HashMap<String, f64>, essences: &[Essenc
 
 pub struct Options {
     pub trials: u32,
+    /// Currency rates and explicitly supplied replacement prices, in exalts.
+    /// Replacement keys are `base:<rarity>:<base slug>:<item level>`.
     pub rates: HashMap<String, f64>,
     /// Fraction of the way from empty to ideal that counts as "excellent".
     pub excellent_fraction: f64,
@@ -732,9 +751,10 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
 
     // Current item.
     let rare = data.item.rarity == "RARE";
-    let max_side = match data.item.rarity.as_str() {
-        "RARE" => 3,
-        "MAGIC" => 1,
+    let rare_max_side = if data.item.item_type == "Jewel" && !(data.item.abyss_jewel && data.item.corrupted) { 2 } else { 3 };
+    let max_side = match (data.item.unidentified, data.item.rarity.as_str()) {
+        (false, "RARE") => rare_max_side,
+        (false, "MAGIC") => 1,
         _ => 0,
     };
     let mut slots = Vec::new();
@@ -809,14 +829,14 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
         })
         .collect();
 
-    let model = Model { pool, essences, divine };
+    let model = Model { pool, essences, rare_max_side, divine };
     let state = State { slots, max_side, rare };
 
     // Ideal item and marks.
     let blocked_fractured: Vec<String> = Vec::new();
     let ideal = empty
-        + best_side(&data.pool, "Prefix", 3, &blocked_fractured)
-        + best_side(&data.pool, "Suffix", 3, &blocked_fractured);
+        + best_side(&data.pool, "Prefix", rare_max_side as usize, &blocked_fractured)
+        + best_side(&data.pool, "Suffix", rare_max_side as usize, &blocked_fractured);
     let span = (ideal - empty).max(1e-9);
     let grade = (100.0 * (current_score - empty) / span).clamp(0.0, 100.0);
     let excellent = empty + opts.excellent_fraction * span;
@@ -850,7 +870,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
 
     // Plans that apply to this item.
     let mut plans: Vec<(String, String, Vec<Step>)> = Vec::new();
-    let blocked = data.item.corrupted || data.item.mirrored || data.item.sanctified;
+    let blocked = data.item.unidentified || data.item.corrupted || data.item.mirrored || data.item.sanctified;
     if !blocked {
         match data.item.rarity.as_str() {
             "NORMAL" => {
@@ -859,7 +879,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
                     "Transmutar, aumentar, Régio e exaltar até fechar".into(),
                     vec![Step::Transmute(Tier::Normal), Step::Augment(Tier::Normal), Step::Regal(Tier::Normal), Step::FillExalts(Tier::Normal)],
                 ));
-                if let Some(i) = (0..model.essences.len()).find(|&i| !data.essences[ess_idx[i]].perfect) {
+                if let Some(i) = (0..model.essences.len()).find(|&i| data.essences[ess_idx[i]].upgrades_magic()) {
                     plans.push((
                         format!("ess-{i}"),
                         format!("Transmutar, {} e exaltar até fechar", data.essences[ess_idx[i]].name),
@@ -882,7 +902,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
                         steps,
                     ));
                 }
-                for i in (0..model.essences.len()).filter(|&i| !data.essences[ess_idx[i]].perfect).take(2) {
+                for i in (0..model.essences.len()).filter(|&i| data.essences[ess_idx[i]].upgrades_magic()).take(2) {
                     plans.push((
                         format!("ess-{i}"),
                         format!("{} e exaltar até fechar", data.essences[ess_idx[i]].name),
@@ -944,8 +964,8 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
                             vec![Step::Annul { side: weakest_side }, Step::Exalt { tier: Tier::Normal, side: None, greater_omen: false }],
                         ));
                     }
-                    for i in (0..model.essences.len()).filter(|&i| data.essences[ess_idx[i]].perfect).take(2) {
-                        plans.push((format!("pess-{i}"), data.essences[ess_idx[i]].name.clone(), vec![Step::PerfectEssence(i)]));
+                    for i in (0..model.essences.len()).filter(|&i| data.essences[ess_idx[i]].replaces_rare()).take(2) {
+                        plans.push((format!("pess-{i}"), data.essences[ess_idx[i]].name.clone(), vec![Step::ReplaceEssence(i)]));
                     }
                 }
                 if !model.divine.is_empty() {
@@ -956,39 +976,29 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
         }
     }
 
-    let plans: Vec<Plan> = plans
-        .into_iter()
-        .map(|(id, title, steps)| {
-            let open = open_p + open_s;
-            let mut labels = Vec::new();
-            let mut cost = 0.0;
-            for s in &steps {
-                // "Fill" after a regal/essence: the number of exalts depends on the trial; use the
-                // expected count (slots left after the earlier steps), roughly.
-                let open_here = match s {
-                    Step::FillExalts(_) if data.item.rarity != "RARE" => 4,
-                    _ => open,
-                };
-                let (l, c) = step_label_cost(s, &opts.rates, &data.essences, &ess_idx, open_here);
-                labels.push(l);
-                cost += c;
-            }
-            Plan { id, title, steps, labels, cost }
-        })
-        .collect();
-
     let eps = 0.05 * span.max(0.2) / 10.0;
-    let base_level = data.item.base_level_req.max(data.item.level_req);
+    let base_level = data.item.base_level_req.max(data.item.rune_level_req);
+    let base_price = opts.rates.get(&format!(
+        "base:{}:{}:{}", data.item.rarity.to_ascii_lowercase(), item_slug(&data.item.base), data.item.item_level
+    )).copied().filter(|price| price.is_finite() && *price >= 0.0);
     let mut strategies = Vec::new();
-    for (pi, plan) in plans.iter().enumerate() {
+    for (pi, (id, title, steps)) in plans.into_iter().enumerate() {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ ((pi as u64 + 1) * 0x1000_0000_01B3));
         let mut scores = Vec::with_capacity(opts.trials as usize);
         let (mut improve, mut upgrade, mut exc, mut worse, mut risk) = (0u32, 0u32, 0u32, 0u32, 0u32);
         let mut max_req = 0;
+        let (mut min_exalts, mut max_exalts, mut sum_exalts) = (u32::MAX, 0, 0.0);
         for _ in 0..opts.trials {
             let mut st = state.clone();
-            for step in &plan.steps {
+            for step in &steps {
+                let before = st.slots.len();
                 model.apply(&mut st, step, &mut rng);
+                if matches!(step, Step::FillExalts(_)) {
+                    let used = (st.slots.len() - before) as u32;
+                    min_exalts = min_exalts.min(used);
+                    max_exalts = max_exalts.max(used);
+                    sum_exalts += f64::from(used);
+                }
             }
             let s = st.score(empty);
             let req = base_level.max((st.max_level() as f64 * 0.8).floor() as u32);
@@ -1013,14 +1023,21 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
         scores.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let n = opts.trials as f64;
         let mean = scores.iter().sum::<f64>() / n;
-        let (cost_to_finish_ex, tries_for_90) = finish_odds(plan.cost, exc as f64 / n);
+        let fill = (min_exalts.min(max_exalts), max_exalts, sum_exalts / n);
+        let (labels, costs): (Vec<_>, Vec<_>) = steps.iter()
+            .map(|s| step_label_cost(s, &opts.rates, &data.essences, &ess_idx, fill))
+            .unzip();
+        let cost_ex = costs.into_iter().sum();
+        let replacement = if steps == [Step::Divine] { Some(0.0) } else { base_price };
+        let (cost_to_finish_ex, total_to_finish_ex, tries_for_90) = finish_odds(cost_ex, exc as f64 / n, replacement);
         strategies.push(Strategy {
             cost_to_finish_ex,
+            total_to_finish_ex,
             tries_for_90,
-            id: plan.id.clone(),
-            title: plan.title.clone(),
-            steps: plan.labels.clone(),
-            cost_ex: plan.cost,
+            id,
+            title,
+            steps: labels,
+            cost_ex,
             p_improve: improve as f64 / n,
             p_upgrade: data.build_loaded.then_some(upgrade as f64 / n),
             p_excellent: exc as f64 / n,
@@ -1035,7 +1052,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
     }
 
     // Targets: the most valuable mods that can still roll, with the odds of one currency.
-    let targets = targets(&data.pool, &state, &model, &groups_of(&data.pool));
+    let targets = if blocked { Vec::new() } else { targets(&data.pool, &state, &model, &groups_of(&data.pool)) };
 
     let promising = !blocked
         && (current_score >= excellent
@@ -1073,7 +1090,7 @@ fn groups_of(pool: &[PoolMod]) -> HashMap<String, Vec<usize>> {
 
 /// Exact chance that one exalt of each kind lands a given family at a tier at least as good.
 fn targets(pool: &[PoolMod], state: &State, model: &Model, families: &HashMap<String, Vec<usize>>) -> Vec<Target> {
-    if state.full() || state.max_side == 0 {
+    if !state.rare || state.full() {
         return Vec::new();
     }
     let prob = |floor: u32, want: &[usize]| -> f64 {
@@ -1106,6 +1123,10 @@ fn targets(pool: &[PoolMod], state: &State, model: &Model, families: &HashMap<St
         }
         // Count as a hit any tier of the family worth at least half of the best tier.
         let want: Vec<usize> = idx.iter().copied().filter(|&i| pool[i].value.unwrap_or(0.0) >= 0.5 * v).collect();
+        let (p_exalt, p_greater, p_perfect) = (prob(0, &want), prob(35, &want), prob(50, &want));
+        if p_exalt == 0.0 && p_greater == 0.0 && p_perfect == 0.0 {
+            continue;
+        }
         let weakest = want.iter().map(|&i| &pool[i]).min_by_key(|p| p.level).unwrap();
         out.push(Target {
             or_better: want.len() > 1,
@@ -1116,9 +1137,9 @@ fn targets(pool: &[PoolMod], state: &State, model: &Model, families: &HashMap<St
             tier_count: weakest.tier_count,
             level: weakest.level,
             value: v,
-            p_exalt: prob(0, &want),
-            p_greater: prob(35, &want),
-            p_perfect: prob(50, &want),
+            p_exalt,
+            p_greater,
+            p_perfect,
         });
     }
     out.sort_by(|a, b| b.value.partial_cmp(&a.value).unwrap());
@@ -1141,6 +1162,9 @@ fn verdict(
     strategies: &[Strategy],
 ) -> (String, String) {
     if blocked {
+        if data.item.unidentified {
+            return ("Identifique o item para ver as vagas e opções de craft.".into(), "neutral".into());
+        }
         let why = if data.item.corrupted {
             "corrompido"
         } else if data.item.mirrored {
@@ -1324,11 +1348,12 @@ mod tests {
     #[test]
     fn says_what_finishing_the_item_takes() {
         // 20 ex a try, 25% chance: 80 ex on average; 9 tries for 90% (0.75^8 = 10.0% > 10%).
-        let (cost, tries) = finish_odds(20.0, 0.25);
+        let (cost, total, tries) = finish_odds(20.0, 0.25, Some(5.0));
         assert!((cost.unwrap() - 80.0).abs() < 1e-9);
+        assert_eq!(total, Some(100.0));
         assert_eq!(tries, Some(9));
-        assert_eq!(finish_odds(5.0, 1.0), (Some(5.0), Some(1)));
-        assert_eq!(finish_odds(5.0, 0.0), (None, None));
+        assert_eq!(finish_odds(5.0, 1.0, None), (Some(5.0), None, Some(1)));
+        assert_eq!(finish_odds(5.0, 0.0, Some(5.0)), (None, None, None));
     }
 
     /// Omens are priced by side (Sinistral and Dextral can differ a lot), the Chaos Orb's
@@ -1389,6 +1414,130 @@ mod tests {
         let d = sample("RARE", json!({}));
         assert!(d.affixes.is_empty());
         assert!(d.essences.is_empty());
+    }
+
+    #[test]
+    fn jewels_use_two_affixes_per_side_at_rare_rarity() {
+        let mut d = sample("NORMAL", json!([]));
+        d.item.item_type = "Jewel".into();
+        d.pool.push(serde_json::from_value(pool_mod("Armour", "Prefix", "Armour", 1, 30, 5.0)).unwrap());
+        let r = analyze(&d, &Options::default());
+        assert_eq!((r.open_prefixes, r.open_suffixes), (0, 0));
+        assert_eq!(r.ideal_score - r.empty_score, 19.0);
+        let plan = &r.strategies[0];
+        assert!(plan.steps.last().unwrap().starts_with("1× Orbe Exaltado"));
+        assert!(plan.cost_ex < 4.0);
+        assert!(plan.p90 <= r.ideal_score);
+
+        let mut d = sample("RARE", json!([
+            { "type": "Prefix", "group": "MS" }, { "type": "Prefix", "group": "Life" },
+            { "type": "Suffix", "group": "Fire" }, { "type": "Suffix", "group": "Cold" }
+        ]));
+        d.item.item_type = "Jewel".into();
+        let r = analyze(&d, &Options::default());
+        assert_eq!((r.open_prefixes, r.open_suffixes), (0, 0));
+        assert!(r.strategies.iter().all(|s| !s.id.starts_with("exalt") && !s.id.starts_with("fill")));
+    }
+
+    #[test]
+    fn essence_routes_follow_currency_ids() {
+        let mut d = sample("MAGIC", json!([{ "type": "Suffix", "group": "Fire" }]));
+        d.essences = serde_json::from_value(json!([
+            { "name": "Essence of Hysteria", "currencyId": "Metadata/Items/Currency/CurrencyCorruptedEssenceHysteria",
+              "modId": "Hysteria", "type": "Prefix", "group": "Hysteria", "value": 10.0 },
+            { "name": "Nome traduzido", "currencyId": "Metadata/Items/Currency/CurrencyGreaterEssenceLife",
+              "modId": "Life3", "type": "Prefix", "group": "Life", "value": 4.0 }
+        ])).unwrap();
+        for rarity in ["NORMAL", "MAGIC", "RARE"] {
+            d.item.rarity = rarity.into();
+            let r = analyze(&d, &Options::default());
+            let essence = r.strategies.iter().find(|s| s.id.starts_with(if rarity == "RARE" { "pess-" } else { "ess-" })).unwrap();
+            let expected = if rarity == "RARE" { "Essence of Hysteria" } else { "Nome traduzido" };
+            assert!(essence.steps.iter().any(|s| s == expected));
+            assert_eq!(r.strategies.iter().filter(|s| s.id.contains("ess-")).count(), 1);
+        }
+    }
+
+    #[test]
+    fn unidentified_items_need_identification_before_crafting() {
+        let mut d = sample("RARE", json!([]));
+        d.item.unidentified = true;
+        let r = analyze(&d, &Options::default());
+        assert_eq!((r.open_prefixes, r.open_suffixes), (0, 0));
+        assert!(r.strategies.is_empty() && r.targets.is_empty() && !r.promising);
+        assert!(r.verdict.starts_with("Identifique"));
+    }
+
+    #[test]
+    fn regal_fill_charges_for_actual_exalts_after_regal() {
+        let mut d = sample("NORMAL", json!([]));
+        d.pool.push(serde_json::from_value(pool_mod("Armour", "Prefix", "Armour", 1, 30, 5.0)).unwrap());
+        let opts = Options::default();
+        let r = analyze(&d, &opts);
+        let plan = &r.strategies[0];
+        assert!(plan.steps.last().unwrap().starts_with("3× Orbe Exaltado"));
+        let expected = opts.rates["transmute"] + opts.rates["aug"] + opts.rates["regal"] + 3.0 * opts.rates["exalted"];
+        assert!((plan.cost_ex - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn chaos_level_requirement_follows_remaining_affixes() {
+        let mut d = sample("RARE", json!([{ "type": "Prefix", "group": "MS", "level": 75 }]));
+        d.item.level_req = 60;
+        d.item.rune_level_req = 25;
+        d.pool.retain(|m| m.level <= 10);
+        let r = analyze(&d, &Options::default());
+        let chaos = r.strategies.iter().find(|s| s.id == "chaos").unwrap();
+        assert_eq!((chaos.max_level_req, chaos.p_level_risk), (25, Some(0.0)));
+
+        d.affixes[0].fractured = true;
+        let r = analyze(&d, &Options::default());
+        let chaos = r.strategies.iter().find(|s| s.id == "chaos").unwrap();
+        assert_eq!((chaos.max_level_req, chaos.p_level_risk), (60, Some(1.0)));
+    }
+
+    #[test]
+    fn exalt_targets_require_an_applicable_currency_and_positive_odds() {
+        let mut d = sample("RARE", json!([
+            { "type": "Prefix", "group": "Existing1" }, { "type": "Prefix", "group": "Existing2" },
+            { "type": "Prefix", "group": "Existing3" }
+        ]));
+        d.pool.iter_mut().find(|m| m.mod_id == "Fire").unwrap().weight = 0.0;
+        let r = analyze(&d, &Options::default());
+        assert_eq!(r.targets.len(), 1);
+        assert_eq!(r.targets[0].mod_id, "Cold");
+        assert!(r.tips.iter().any(|tip| tip.kind == "target" && tip.title.ends_with("Cold")));
+
+        for (corrupted, mirrored, sanctified) in [(true, false, false), (false, true, false), (false, false, true)] {
+            d.item.corrupted = corrupted;
+            d.item.mirrored = mirrored;
+            d.item.sanctified = sanctified;
+            assert!(analyze(&d, &Options::default()).targets.is_empty());
+        }
+        d.item.sanctified = false;
+        d.item.rarity = "MAGIC".into();
+        d.affixes.truncate(1);
+        assert!(analyze(&d, &Options::default()).targets.is_empty());
+    }
+
+    #[test]
+    fn finish_cost_adds_priced_bases_only_for_independent_attempts() {
+        let d = sample("RARE", json!([{
+            "type": "Prefix", "group": "Life", "value": 1.0, "roll": 0.1, "perfectRollValue": 10.0
+        }]));
+        let mut opts = Options::default();
+        opts.excellent_fraction = 0.5;
+        let r = analyze(&d, &opts);
+        let exalt = r.strategies.iter().find(|s| s.id == "exalt-Normal").unwrap();
+        assert!(exalt.cost_to_finish_ex.is_some() && exalt.total_to_finish_ex.is_none());
+
+        opts.rates.insert("base:rare:lizardscale-boots:80".into(), 12.0);
+        let r = analyze(&d, &opts);
+        let exalt = r.strategies.iter().find(|s| s.id == "exalt-Normal").unwrap();
+        assert_eq!(exalt.total_to_finish_ex, Some((exalt.cost_ex + 12.0) / exalt.p_excellent));
+        let divine = r.strategies.iter().find(|s| s.id == "divine").unwrap();
+        assert!(divine.cost_to_finish_ex.is_some());
+        assert_eq!(divine.cost_to_finish_ex, divine.total_to_finish_ex);
     }
 
     #[test]

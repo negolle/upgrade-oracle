@@ -404,7 +404,8 @@ function M.analyze(p)
 	if item.rarity ~= "NORMAL" and item.rarity ~= "MAGIC" and item.rarity ~= "RARE" then
 		error("só itens normais, mágicos ou raros podem ser melhorados com moedas")
 	end
-	local pool = basePool(item, p.weights)
+	local unidentified = ("\n" .. text .. "\n"):find("\nUnidentified\n", 1, true) ~= nil
+	local pool = unidentified and {} or basePool(item, p.weights)
 	local index = templateIndex(pool)
 	local affixes, advanced = readAffixes(item, text, pool, index)
 
@@ -419,7 +420,9 @@ function M.analyze(p)
 		if a.entry then usedGroups[a.entry.type .. "|" .. a.entry.group] = true end
 		if a.type == "Prefix" then nPrefix = nPrefix + 1 elseif a.type == "Suffix" then nSuffix = nSuffix + 1 end
 	end
-	local maxPerSide = item.rarity == "RARE" and 3 or item.rarity == "MAGIC" and 1 or 0
+	local abyssJewel = item.type == "Jewel" and item.base.subType == "Abyss"
+	local rareMaxPerSide = item.type == "Jewel" and not (abyssJewel and item.corrupted) and 2 or 3
+	local maxPerSide = unidentified and 0 or item.rarity == "RARE" and rareMaxPerSide or item.rarity == "MAGIC" and 1 or 0
 
 	-- Item level gates which tiers can roll at all.
 	local rollable = {}
@@ -485,8 +488,10 @@ function M.analyze(p)
 			name = name, base = item.baseName, type = item.type, rarity = item.rarity,
 			itemLevel = ilvl, levelReq = item.requirements and item.requirements.level or 0,
 			baseLevelReq = item.base.req and item.base.req.level or 0,
+			runeLevelReq = item.requirements and item.requirements.runeLevel or 0,
 			corrupted = item.corrupted or false, mirrored = item.mirrored or false,
 			sanctified = item.sanctified or false, quality = item.quality or 0,
+			unidentified = unidentified, abyssJewel = abyssJewel,
 			advancedCopy = advanced,
 		},
 		charLevel = charLevel,
@@ -495,6 +500,7 @@ function M.analyze(p)
 		buildLoaded = buildLoaded and true or false,
 		affixes = {}, pool = {},
 	}
+	if unidentified then return result end
 
 	local calcFunc, baseOut, base, slot, dpsKey
 	local function gainOf(stats)
@@ -610,16 +616,15 @@ function M.analyze(p)
 
 	-- Essences that guarantee a mod on this item class.
 	result.essences = {}
-	for _, ess in pairs(data.essences or {}) do
+	for currencyId, ess in pairs(data.essences or {}) do
 		local modId = ess.mods and ess.mods[item.type]
 		if modId then
 			local mod = data.itemMods.Item[modId] or data.itemMods.Exclusive[modId]
 			if mod and (mod.type == "Prefix" or mod.type == "Suffix") then
 				local e = { id = modId, mod = mod, type = mod.type, group = mod.group or modId, level = mod.level }
 				local out = {
-					name = ess.name, modId = modId, type = mod.type, group = e.group, level = mod.level or 0,
-					text = table.concat(mod, " / "), perfect = ess.name:find("^Perfect") ~= nil,
-					greater = ess.name:find("^Greater") ~= nil, lesser = ess.name:find("^Lesser") ~= nil,
+					name = ess.name, currencyId = currencyId, modId = modId, type = mod.type,
+					group = e.group, level = mod.level or 0, text = table.concat(mod, " / "),
 					blocked = usedGroups[mod.type .. "|" .. e.group] or false,
 				}
 				if current and not out.blocked then

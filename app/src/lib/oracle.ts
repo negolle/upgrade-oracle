@@ -55,6 +55,7 @@ export interface OracleEngine {
     corrupted: boolean;
     mirrored: boolean;
     sanctified: boolean;
+    unidentified?: boolean;
     quality: number;
     advancedCopy: boolean;
   };
@@ -91,8 +92,10 @@ export interface Strategy {
   p10: number;
   p50: number;
   p90: number;
-  /** Average currency until a try reaches "excellent" (plus a base per try). */
+  /** Average currency until a try reaches "excellent". */
   costToFinishEx: number | null;
+  /** Average total including the replacement base when priced. */
+  totalToFinishEx: number | null;
   /** Tries for a 90% chance of one excellent. */
   triesFor90: number | null;
 }

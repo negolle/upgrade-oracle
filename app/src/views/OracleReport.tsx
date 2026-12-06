@@ -43,11 +43,13 @@ export function OracleReport({ result, compact, hideCompare }: { result: OracleR
   return (
     <div className={`oracle-report ${compact ? "compact" : ""}`}>
       <header className={verdictCls}>
-        <GradeRing grade={report.grade} kind={report.verdictKind} />
+        {!engine.item.unidentified && <GradeRing grade={report.grade} kind={report.verdictKind} />}
         <div className="verdict-text">
-          <span className="eyebrow">
-            {engine.buildLoaded ? <>Para a sua build{engine.slot ? <> · {SLOT_PT[engine.slot] ?? engine.slot}</> : null}</> : "Sem build importada: avaliação por tier"}
-          </span>
+          {!engine.item.unidentified && (
+            <span className="eyebrow">
+              {engine.buildLoaded ? <>Para a sua build{engine.slot ? <> · {SLOT_PT[engine.slot] ?? engine.slot}</> : null}</> : "Sem build importada: avaliação por tier"}
+            </span>
+          )}
           <h2>{report.verdict}</h2>
           {!hideCompare && engine.buildLoaded && engine.current && (
             <div className="vs-equipped">
@@ -84,11 +86,13 @@ export function OracleReport({ result, compact, hideCompare }: { result: OracleR
 
       {report.strategies.length > 0 && <Strategies strategies={report.strategies} buildLoaded={engine.buildLoaded} />}
 
-      <p className="fine-print muted">
-        {report.trials.toLocaleString("pt-BR")} simulações por caminho, com os mods que podem cair no nível do item {engine.item.itemLevel}.{" "}
-        {report.weightsEstimated && "A GGG não publica a chance de cada mod no PoE2: os pesos são estimados (tiers altos são mais raros). "}
-        Custos em exalts pela cotação do poe.ninja da liga (ou a tabela aproximada, sem conexão).
-      </p>
+      {report.strategies.length > 0 && (
+        <p className="fine-print muted">
+          {report.trials.toLocaleString("pt-BR")} simulações por caminho, com os mods que podem cair no nível do item {engine.item.itemLevel}.{" "}
+          {report.weightsEstimated && "A GGG não publica a chance de cada mod no PoE2: os pesos são estimados (tiers altos são mais raros). "}
+          Custos em exalts pela cotação do poe.ninja da liga (ou a tabela aproximada, sem conexão).
+        </p>
+      )}
     </div>
   );
 }
@@ -158,21 +162,25 @@ function AnnotatedItem({ result, maxValue }: { result: OracleResult; maxValue: n
               Requer nível <b className={engine.buildLoaded && engine.charLevel && engine.charLevel > 1 && it.levelReq > engine.charLevel ? "bad" : ""}>{it.levelReq}</b>
               {engine.buildLoaded && engine.charLevel && engine.charLevel > 1 ? <span className="muted"> (você: {engine.charLevel})</span> : null}
             </div>
-            <div className="muted small">
-              {(engine.maxPrefixes - report.openPrefixes)}/{engine.maxPrefixes} prefixos · {(engine.maxSuffixes - report.openSuffixes)}/{engine.maxSuffixes} sufixos
-            </div>
+            {it.unidentified ? <div className="flag">Não identificado</div> : (
+              <div className="muted small">
+                {(engine.maxPrefixes - report.openPrefixes)}/{engine.maxPrefixes} prefixos · {(engine.maxSuffixes - report.openSuffixes)}/{engine.maxSuffixes} sufixos
+              </div>
+            )}
             {(it.corrupted || it.mirrored || it.sanctified) && (
               <div className="flag">{it.corrupted ? "Corrompido" : it.mirrored ? "Espelhado" : "Santificado"}</div>
             )}
           </div>
         </div>
-        <section className="affixes">
-          {rows("Prefix", report.openPrefixes)}
-          <div className="affix-sep" />
-          {rows("Suffix", report.openSuffixes)}
-          {unknown.map((a, i) => <AffixRow key={`u${i}`} a={a} maxValue={maxValue} />)}
-        </section>
-        {!it.advancedCopy && (
+        {!it.unidentified && (
+          <section className="affixes">
+            {rows("Prefix", report.openPrefixes)}
+            <div className="affix-sep" />
+            {rows("Suffix", report.openSuffixes)}
+            {unknown.map((a, i) => <AffixRow key={`u${i}`} a={a} maxValue={maxValue} />)}
+          </section>
+        )}
+        {!it.unidentified && !it.advancedCopy && (
           <section className="foot">Cópia simples: prefixos e sufixos foram deduzidos pelo texto. Com Ctrl+Alt+C a leitura é exata.</section>
         )}
       </div>
@@ -263,6 +271,8 @@ function Chance({ p }: { p: number }) {
   return <span className={`chance ${hot}`}>{pct(p)}</span>;
 }
 
+const formatExalts = (cost: number) => cost.toFixed(cost < 10 ? 1 : 0);
+
 function Strategies({ strategies, buildLoaded }: { strategies: Strategy[]; buildLoaded: boolean }) {
   const [sort, setSort] = useState<"excellent" | "value" | "improve">("value");
   const sorted = useMemo(() => {
@@ -310,13 +320,17 @@ function Strategies({ strategies, buildLoaded }: { strategies: Strategy[]; build
               <span className="mid" style={{ left: `${pos(s.p50)}%` }} />
             </div>
             <div className="strat-cost">
-              <Currency id="exalted" /> <b>{s.costEx < 10 ? s.costEx.toFixed(1) : s.costEx.toFixed(0)}</b>
-              {s.costToFinishEx != null && s.triesFor90 != null && s.triesFor90 > 1 && (
+              <Currency id="exalted" /> <b>{formatExalts(s.costEx)}</b>
+              {s.costToFinishEx != null && s.triesFor90 != null && (
                 <span
                   className="finish muted small"
-                  title={`Cada tentativa que falha gasta o item: some uma base nova por tentativa. ${s.triesFor90} tentativas dão 90% de chance de pelo menos um excelente.`}
+                  title={`Custos médios. ${s.triesFor90 === 1 ? "Uma tentativa já dá pelo menos 90% de chance." : `${s.triesFor90} tentativas dão pelo menos 90% de chance de um excelente.`}`}
                 >
-                  até excelente ≈ {s.costToFinishEx < 10 ? s.costToFinishEx.toFixed(1) : s.costToFinishEx.toFixed(0)} ex em média · {s.triesFor90} tentativas p/ 90%
+                  até excelente ≈ {formatExalts(s.costToFinishEx)} ex em orbes
+                  {s.totalToFinishEx == null ? " (base sem cotação)" : s.totalToFinishEx !== s.costToFinishEx && (
+                    <> · {formatExalts(s.totalToFinishEx)} ex com a base</>
+                  )}
+                  {" · "}{s.triesFor90} {s.triesFor90 === 1 ? "tentativa" : "tentativas"} p/ 90%
                 </span>
               )}
               {s.pLevelRisk != null && s.pLevelRisk >= 0.01 && (
