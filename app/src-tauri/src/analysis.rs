@@ -282,6 +282,10 @@ impl Analysis {
             if let Err(e) = result {
                 // Stopped by the player: not an error of the slot.
                 if e.downcast_ref::<trade::Cancelled>().is_some() {
+                    // O slot parou na metade: marca como interrompido (nunca como concluído).
+                    for slot in &group {
+                        emit(Progress::SlotError { slot: slot.clone(), message: "busca cancelada".into() });
+                    }
                     break;
                 }
                 let stop = e.downcast_ref::<trade::StopAll>().is_some();
@@ -435,8 +439,9 @@ impl Analysis {
         let mut good: HashMap<&str, usize> = HashMap::new();
         let mut seen = std::collections::HashSet::new();
         for &tier in tiers {
+            // Cancelado no meio do slot: o slot fica incompleto, sem SlotDone.
             if self.cancel.load(Ordering::Relaxed) {
-                break;
+                return Err(trade::Cancelled.into());
             }
             say(&format!("buscando {} no trade", tier.label()));
             let Some(found) = self.search_tier(&generated, &need, tier, opts, on_wait).await? else {
@@ -451,7 +456,7 @@ impl Analysis {
             say(&format!("{} anúncios de {}; baixando {}", found.total, tier.label(), wanted.len()));
             for chunk in wanted.chunks(10) {
                 if self.cancel.load(Ordering::Relaxed) {
-                    break;
+                    return Err(trade::Cancelled.into());
                 }
                 let raw = trade::until_cancelled(&self.cancel, async {
                     if opts.tiers > 1 {
