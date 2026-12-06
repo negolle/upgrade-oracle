@@ -85,7 +85,8 @@ pub struct Engine {
     stdin: Mutex<ChildStdin>,
     pending: Pending,
     next_id: AtomicU64,
-    _child: Child,
+    /// Killed when PoB is given up on, so it doesn't live on while a call still holds this engine.
+    child: std::sync::Mutex<Child>,
     pub pob_version: String,
     /// Cleared when PoB exits or stops answering: the app starts a new one on the next use.
     alive: Arc<AtomicBool>,
@@ -189,7 +190,7 @@ impl Engine {
             });
         }
 
-        Ok(Self { stdin: Mutex::new(stdin), pending, next_id: AtomicU64::new(1), _child: child, pob_version, alive })
+        Ok(Self { stdin: Mutex::new(stdin), pending, next_id: AtomicU64::new(1), child: std::sync::Mutex::new(child), pob_version, alive })
     }
 
     /// False once PoB has exited or a call timed out; such an engine is replaced.
@@ -209,24 +210,42 @@ impl Engine {
         }
         let mut line = serde_json::to_string(&json!({ "id": id, "method": method, "params": params }))?;
         line.push('\n');
-        let sent = async {
-            let mut stdin = self.stdin.lock().await;
-            stdin.write_all(line.as_bytes()).await?;
-            stdin.flush().await
+        // One deadline for writing and answering: a PoB that stopped reading fills the pipe,
+        // and a write stuck there used to wait with no limit at all.
+        // Outer error: the pipe broke (PoB is gone). Inner result: PoB's own answer.
+        let call = async {
+            let sent = async {
+                let mut stdin = self.stdin.lock().await;
+                stdin.write_all(line.as_bytes()).await?;
+                stdin.flush().await
+            };
+            if let Err(e) = sent.await {
+                return Err(anyhow!("o Path of Building parou de responder ({e})"));
+            }
+            rx.await.map_err(|_| anyhow!("o Path of Building parou de responder"))
         };
-        if let Err(e) = sent.await {
-            self.pending.lock().await.remove(&id);
-            self.alive.store(false, Ordering::SeqCst);
-            return Err(anyhow!("o Path of Building parou de responder ({e})"));
-        }
-        match tokio::time::timeout(CALL_TIMEOUT, rx).await {
-            Ok(res) => res.map_err(|_| anyhow!("o Path of Building parou de responder"))?,
+        match tokio::time::timeout(CALL_TIMEOUT, call).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(e)) => {
+                self.pending.lock().await.remove(&id);
+                self.give_up();
+                Err(e)
+            }
             Err(_) => {
                 // Calls are answered in order, so everything after this one would wait too.
                 self.pending.lock().await.remove(&id);
-                self.alive.store(false, Ordering::SeqCst);
+                self.give_up();
                 bail!("o Path of Building travou ({method} sem resposta em {} s)", CALL_TIMEOUT.as_secs())
             }
+        }
+    }
+
+    /// Marks this PoB dead and ends its process: calls still holding the engine fail at once
+    /// (the reader sees the pipe close) instead of keeping a hung PoB alive.
+    fn give_up(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.start_kill();
         }
     }
 }
