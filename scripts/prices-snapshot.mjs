@@ -54,6 +54,9 @@ async function snapshot(league) {
     if (v.core?.primary === "divine" && v.core.rates) {
       divineInExalted = v.core.rates.exalted ?? divineInExalted;
       divineInChaos = v.core.rates.chaos ?? divineInChaos;
+    } else if (v.core?.primary === "exalted" && !(divineInExalted > 0) && v.core.rates?.divine > 0) {
+      // Como em prices.rs: cotação em exalted, o divine vale 1 / taxa.
+      divineInExalted = 1 / v.core.rates.divine;
     }
     // primaryValue is in the overview's primary currency; core.rates.divine converts it.
     const k = toDivine(v);

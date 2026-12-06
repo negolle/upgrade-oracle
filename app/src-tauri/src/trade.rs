@@ -457,12 +457,13 @@ impl TradeClient {
                 let lim = limiters.get_mut(policy).unwrap();
                 let now = Instant::now();
                 let w = lim.wait_time(now);
-                if deadline.is_some_and(|end| now > end || w > end.saturating_duration_since(now)) {
-                    return Err(StopAll("limite do trade".into(), None).into());
-                }
+                // Espera já cumprida: registra e segue, mesmo que o relógio tenha passado do prazo.
                 if w.is_zero() {
                     lim.record(now);
                     return Ok(());
+                }
+                if deadline.is_some_and(|end| now > end || w > end.saturating_duration_since(now)) {
+                    return Err(StopAll("limite do trade".into(), None).into());
                 }
                 w
             };
