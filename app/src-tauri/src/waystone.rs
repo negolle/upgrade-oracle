@@ -60,6 +60,9 @@ pub struct WaystoneCheck {
     pub verdict_detail: String,
     /// Build the marks were made for (absent: no build imported, generic marks).
     pub build: Option<String>,
+    /// Identifica o perfil usado (rótulo + hash dos números): muda quando o perfil muda, mesmo
+    /// com o mesmo rótulo. A triagem compara este, não `build`, que é só para mostrar.
+    pub build_id: Option<String>,
     /// Search text that highlights, in a stash or the map device, the waystones that have none of
     /// the mods marked grave or dangerous for this build (game's own search box).
     pub avoid_search: Option<String>,
@@ -128,7 +131,11 @@ pub fn judge(en: &str, p: Option<&BuildProfile>) -> Option<(Level, String)> {
             Some(p) if p.stat("LifeLeechRate") > 0.0 || p.stat("EnergyShieldLeechRate") > 0.0 => {
                 generic(Grave, "sua build se cura com roubo de vida e aqui não rouba")
             }
-            Some(p) if p.stat("ManaLeechRate") > 0.0 && p.stat("ManaPerSecondCost") > p.stat("ManaRegenRecovery") => {
+            // O mana ganho por acerto (ManaOnHitRate) também paga o custo e o mod não toca nele.
+            Some(p)
+                if p.stat("ManaLeechRate") > 0.0
+                    && p.stat("ManaPerSecondCost") > p.stat("ManaRegenRecovery") + p.stat("ManaOnHitRate") =>
+            {
                 generic(Grave, "sua mana se paga com roubo de mana e aqui não rouba")
             }
             Some(p) if p.stat("ManaLeechRate") > 0.0 => generic(Atencao, "sem roubo de mana, mas sua regeneração cobre o custo"),
@@ -152,7 +159,13 @@ pub fn judge(en: &str, p: Option<&BuildProfile>) -> Option<(Level, String)> {
         // above the cap does not help: it is capped again at the new maximum).
         return match (p, v.map(f64::abs)) {
             (Some(p), Some(cut)) => {
-                let worst = ELEMENTS.iter().map(|(e, _)| (cut - p.missing_res_in_maps(e)).max(0.0)).fold(0.0, f64::max);
+                // "Todas as resistências máximas" inclui caos (sem a penalidade de ato, que é só elemental).
+                let chaos_missing = (p.missing_res("Chaos") - p.overcap("Chaos")).max(0.0);
+                let worst = ELEMENTS
+                    .iter()
+                    .map(|(e, _)| (cut - p.missing_res_in_maps(e)).max(0.0))
+                    .chain(std::iter::once((cut - chaos_missing).max(0.0)))
+                    .fold(0.0, f64::max);
                 if worst > 0.0 {
                     Some((Perigo, format!("o teto cai {} e suas resistências caem até {}: todo dano elemental dói mais", pct(cut), pct(worst))))
                 } else {
@@ -486,6 +499,7 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
         verdict_title: title,
         verdict_detail: if p.is_none() { format!("{detail} (sem build importada: avaliação geral)") } else { detail },
         build: p.map(|p| p.label()),
+        build_id: p.map(|p| p.fingerprint()),
         avoid_search: None,
         avoid_left_out: Vec::new(),
     };
@@ -678,6 +692,10 @@ Corrupted";
             p.stats.insert(format!("{e}ResistOverCap"), 0.0);
         }
         assert_eq!(judge(line, Some(&p)).unwrap().0, Level::Leve);
+        // Caos no teto: o mod também derruba a resistência a caos.
+        p.stats.insert("MissingChaosResist".into(), 0.0);
+        p.stats.insert("ChaosResistOverCap".into(), 5.0);
+        assert_eq!(judge(line, Some(&p)).unwrap().0, Level::Perigo);
     }
 
     #[test]
@@ -691,6 +709,10 @@ Corrupted";
         p.stats.insert("ManaPerSecondCost".into(), 25.0);
         p.stats.insert("ManaRegenRecovery".into(), 10.0);
         assert_eq!(judge("Monsters cannot be Leeched from", Some(&p)).unwrap().0, Level::Grave);
+        // Mana ganho por acerto (30/s) + regeneração (10/s) cobrem o custo de 25/s: não é grave.
+        p.stats.insert("ManaOnHitRate".into(), 30.0);
+        assert_eq!(judge("Monsters cannot be Leeched from", Some(&p)).unwrap().0, Level::Atencao);
+        p.stats.insert("ManaOnHitRate".into(), 0.0);
         // Mana "on hit" is not leech: the mod does not touch it.
         p.stats.insert("ManaLeechRate".into(), 0.0);
         p.stats.insert("ManaLeechGainRate".into(), 30.0);

@@ -209,6 +209,8 @@ export interface WaystoneCheck {
   verdictTitle: string;
   verdictDetail: string;
   build: string | null;
+  /** Rótulo mais hash do perfil: identifica a build da triagem (`build` é só para mostrar). */
+  buildId: string | null;
   avoidSearch: string | null;
   /** Grave or dangerous mods that did not fit in the search: check those by eye. */
   avoidLeftOut: string[];

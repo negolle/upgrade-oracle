@@ -8,7 +8,7 @@ function ws(name: string, tier: number, verdict: WaystoneCheck["verdict"], level
   return {
     name, tier, itemLevel: null, corrupted: false, unidentified: false, properties: [],
     mods: levels.map((level, i) => ({ text: `${name} mod ${i}`, en: "", level, reason: "" })),
-    verdict, verdictTitle: verdict, verdictDetail: "", build: null, avoidSearch: null, avoidLeftOut: [],
+    verdict, verdictTitle: verdict, verdictDetail: "", build: null, buildId: null, avoidSearch: null, avoidLeftOut: [],
   };
 }
 
@@ -38,7 +38,11 @@ test("the triage keeps the latest readings of the current build", () => {
   assert.ok(list.some((e) => e.name === "Bad"));
   assert.ok(!list.some((e) => e.name === "S0"));
   // Another build: the verdicts made for the first one no longer apply.
-  const other = { ...ws("X", 15, "ok", []), build: "Monk" };
+  const other = { ...ws("X", 15, "ok", []), build: "Monk", buildId: "Monk#1" };
   list = addToTriage(list, entryOf(other, now + 31), now + 31);
   assert.deepEqual(list.map((e) => e.name), ["X"]);
+  // Same label, another profile: also another build.
+  const sameLabel = { ...ws("Y", 15, "ok", []), build: "Monk", buildId: "Monk#2" };
+  list = addToTriage(list, entryOf(sameLabel, now + 32), now + 32);
+  assert.deepEqual(list.map((e) => e.name), ["Y"]);
 });

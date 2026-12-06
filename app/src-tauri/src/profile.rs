@@ -158,6 +158,35 @@ impl BuildProfile {
         self.stat("ManaPerSecondCost") > self.stat("ManaRegenRecovery") * 1.5
     }
 
+    /// Identificador da build para a triagem: o rótulo mais um hash curto (FNV-1a) do que os
+    /// vereditos leem (números do PoB arredondados, tipos e dano da habilidade, penalidade).
+    /// Duas builds com o mesmo rótulo mas perfis diferentes não se misturam.
+    pub fn fingerprint(&self) -> String {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut feed = |s: &str| {
+            for b in s.bytes().chain(std::iter::once(0u8)) {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        let mut stats: Vec<_> = self.stats.iter().collect();
+        stats.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, v) in stats {
+            feed(&format!("{k}={:.1}", v));
+        }
+        let mut damage: Vec<_> = self.damage.iter().collect();
+        damage.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, v) in damage {
+            feed(&format!("d:{k}={:.0}", v));
+        }
+        let mut types = self.skill_types.clone();
+        types.sort();
+        feed(&types.join(","));
+        feed(&format!("curses={}", self.uses_curses));
+        feed(&format!("pen={:?}", self.resistance_penalty));
+        format!("{}#{:08x}", self.label(), h & 0xffff_ffff)
+    }
+
     /// Short description for screens: "Lightning Arrow (ataque, raio)".
     pub fn label(&self) -> String {
         let mut tags = Vec::new();
@@ -222,6 +251,16 @@ mod tests {
         assert_eq!(p.missing_res_in_maps("Cold"), 65.0);
         // The vendor search (still leveling) keeps the numbers as they are.
         assert_eq!(p.missing_res("Cold"), 25.0);
+    }
+
+    #[test]
+    fn same_label_with_another_profile_gets_another_id() {
+        let a = ranger();
+        let mut b = ranger();
+        assert_eq!(a.fingerprint(), b.fingerprint());
+        b.stats.insert("LifeLeechRate".into(), 120.0);
+        assert_eq!(a.label(), b.label());
+        assert_ne!(a.fingerprint(), b.fingerprint());
     }
 
     #[test]

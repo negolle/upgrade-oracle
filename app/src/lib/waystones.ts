@@ -19,6 +19,8 @@ export interface TriageEntry {
   corrupted: boolean;
   /** Build the verdict was made for (null: no build imported). */
   build?: string | null;
+  /** Identifier of the profile used (label + hash): the triage compares this one. */
+  buildId?: string | null;
   at: number;
 }
 
@@ -40,6 +42,7 @@ export function entryOf(c: WaystoneCheck, at: number): TriageEntry {
     good: c.mods.filter((m) => m.level === "bom").length,
     corrupted: c.corrupted,
     build: c.build,
+    buildId: c.buildId,
     at,
   };
 }
@@ -50,7 +53,7 @@ export function entryOf(c: WaystoneCheck, at: number): TriageEntry {
  * most recent readings (keeping the first 30 in triage order dropped the newest dangerous one).
  */
 export function addToTriage(list: TriageEntry[], e: TriageEntry, now: number): TriageEntry[] {
-  const fresh = list.filter((x) => x.key !== e.key && now - x.at < TRIAGE_TTL_MS && (x.build ?? null) === (e.build ?? null));
+  const fresh = list.filter((x) => x.key !== e.key && now - x.at < TRIAGE_TTL_MS && (x.buildId ?? null) === (e.buildId ?? null));
   const recent = [e, ...fresh].sort((a, b) => b.at - a.at).slice(0, KEEP);
   return sortTriage(recent);
 }
@@ -77,7 +80,7 @@ export function loadTriage(now = Date.now()): TriageEntry[] {
 
 export function rememberWaystone(c: WaystoneCheck, now = Date.now()): TriageEntry[] {
   // An unidentified waystone tells nothing yet: not worth a line.
-  if (c.unidentified) return loadTriage(now).filter((x) => (x.build ?? null) === (c.build ?? null));
+  if (c.unidentified) return loadTriage(now).filter((x) => (x.buildId ?? null) === (c.buildId ?? null));
   const list = addToTriage(loadTriage(now), entryOf(c, now), now);
   localStorage.setItem(KEY, JSON.stringify(list));
   return list;
