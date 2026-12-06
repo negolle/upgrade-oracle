@@ -1,0 +1,33 @@
+{
+ "updatedAt": 1796543801,
+ "leagues": [
+  {
+   "id": "Forbidden Rites",
+   "name": "Forbidden Rites",
+   "file": "forbiddenrites.json",
+   "currency": 585,
+   "uniques": 734
+  },
+  {
+   "id": "Runes of Aldur",
+   "name": "Runes of Aldur",
+   "file": "runesofaldur.json",
+   "currency": 443,
+   "uniques": 735
+  },
+  {
+   "id": "HC Forbidden Rites",
+   "name": "HC Forbidden Rites",
+   "file": "hcforbiddenrites.json",
+   "currency": 61,
+   "uniques": 660
+  },
+  {
+   "id": "Standard",
+   "name": "Standard",
+   "file": "standard.json",
+   "currency": 350,
+   "uniques": 0
+  }
+ ]
+}
