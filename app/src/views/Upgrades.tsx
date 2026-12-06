@@ -1,5 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { useState } from "react";
 import type { Upgrade } from "../lib/types";
+import type { Plan, Ranked, SortMode } from "../lib/rank";
 import { CURRENCY_LABELS, SLOT_LABELS } from "../lib/format";
 import { RARITY_COLOR, parseItemText } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
@@ -38,22 +40,66 @@ function gains(u: Upgrade): Gain[] {
   return out;
 }
 
+const SORTS: { id: SortMode; label: string; title: string }[] = [
+  { id: "value", label: "Custo-benefício", title: "Ganho ÷ (preço + custo fixo de 10% do orçamento por compra)" },
+  { id: "gain", label: "Maior ganho", title: "O maior ganho primeiro, qualquer preço dentro do orçamento" },
+  { id: "price", label: "Menor preço", title: "O mais barato primeiro" },
+];
+
+const TIER_LABEL: Record<Upgrade["tier"], string | null> = { cheap: null, strong: "forte", top: "excelente" };
+
+/** "0,4", "12", "1,25" */
+function fmtNum(v: number, max = 2) {
+  const d = v >= 100 ? 0 : v >= 10 ? 1 : max;
+  return v.toFixed(d).replace(/\.?0+$/, "").replace(".", ",");
+}
+
+function fmtDiv(div: number, divineEx: number) {
+  return div >= 1 ? `${fmtNum(div)} div` : `${fmtNum(div * divineEx, 0)} ex`;
+}
+
 export function UpgradeList({
-  upgrades, best, filter, setFilter, slots, liveRates,
+  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, minGain, divineEx,
 }: {
   liveRates?: boolean;
-  upgrades: Upgrade[];
-  best: number;
+  upgrades: Ranked[];
   filter: string;
   setFilter: (s: string) => void;
   slots: string[];
+  sort: SortMode;
+  setSort: (s: SortMode) => void;
+  plan: Plan | null;
+  budgetDiv: number;
+  minGain: number;
+  divineEx: number;
 }) {
+  const [showHidden, setShowHidden] = useState(false);
+  const visible = upgrades.filter((u) => !u.hidden);
+  const hidden = upgrades.filter((u) => u.hidden);
+  const bestValue = Math.max(0, ...visible.map((u) => u.value));
+  // Badges only go to items that work as they are: one that breaks an attribute requirement needs another change first.
+  const usable = visible.filter((u) => !u.unusable);
+  const topValue = usable.reduce<Ranked | null>((a, u) => (!a || u.value > a.value ? u : a), null);
+  const topGain = usable.reduce<Ranked | null>((a, u) => (!a || u.gain > a.gain ? u : a), null);
+  const count = (h: string) => hidden.filter((u) => u.hidden === h).length;
+  const reasons = [
+    count("small") && `${count("small")} com ganho abaixo de ${fmtNum(minGain)}%`,
+    count("dominated") && `${count("dominated")} superados por um mais barato e melhor`,
+    count("budget") && `${count("budget")} acima do orçamento`,
+  ].filter(Boolean);
   return (
     <section className="upgrades panel">
       <header className="panel-head">
         <h3>Melhores upgrades</h3>
-        <span className="muted">ordenados por custo-benefício</span>
+        <nav className="sort-modes" role="tablist" aria-label="Ordenar por">
+          {SORTS.map((m) => (
+            <button key={m.id} role="tab" title={m.title} aria-selected={sort === m.id} className={sort === m.id ? "on" : ""} onClick={() => setSort(m.id)}>
+              {m.label}
+            </button>
+          ))}
+        </nav>
       </header>
+      {plan && plan.picks.length > 0 && <PlanCard plan={plan} budgetDiv={budgetDiv} divineEx={divineEx} />}
       <nav className="subtabs" role="tablist">
         <button role="tab" aria-selected={filter === "all"} className={filter === "all" ? "on" : ""} onClick={() => setFilter("all")}>
           Todos
@@ -64,30 +110,102 @@ export function UpgradeList({
           </button>
         ))}
       </nav>
+      {visible.length === 0 && (
+        <p className="muted small empty-list">
+          Nenhum anúncio ganha pelo menos {fmtNum(minGain)}% dentro do orçamento. Baixe o ganho mínimo ou aumente o orçamento.
+        </p>
+      )}
       <ol className="results">
-        {upgrades.map((u, i) => (
-          <UpgradeRow key={`${u.tradeUrl}-${i}`} u={u} rank={i} best={best} />
+        {visible.map((u, i) => (
+          <UpgradeRow
+            key={`${u.slot}-${u.listingId}-${i}`}
+            u={u}
+            rank={i}
+            share={bestValue > 0 ? u.value / bestValue : 0}
+            badge={u === topValue ? "Melhor custo-benefício" : u === topGain ? "Maior ganho" : null}
+            divineEx={divineEx}
+          />
         ))}
       </ol>
+      {hidden.length > 0 && (
+        <div className="hidden-ups">
+          <button className="link" onClick={() => setShowHidden((v) => !v)}>
+            {showHidden ? "Esconder" : "Mostrar"} {hidden.length} fora da lista
+          </button>
+          <span className="muted small">{reasons.join(" · ")}</span>
+          {showHidden && (
+            <ol className="results dim">
+              {hidden.map((u, i) => (
+                <UpgradeRow key={`h-${u.slot}-${u.listingId}-${i}`} u={u} rank={-1} share={0} badge={null} divineEx={divineEx} why={whyHidden(u, minGain, divineEx)} />
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
       <p className="muted small hint">
-        Passe o mouse para ver o item inteiro e clique para abrir a busca no trade. Preços convertidos para exalt{" "}
-        {liveRates ? "pela cotação do poe.ninja" : "com cotação aproximada"}.
+        Ganhos simulados na sua build pelo próprio Path of Building. Custo-benefício = ganho ÷ (preço + {fmtNum(budgetDiv > 0 ? Math.max(0.1, budgetDiv * 0.1) : 1)} div
+        por compra), assim um ganho minúsculo quase de graça não passa na frente de um upgrade de verdade. Passe o mouse para ver o item e clique
+        para abrir a busca no trade. Preços convertidos {liveRates ? "pela cotação do poe.ninja" : "com cotação aproximada"} (1 div = {Math.round(divineEx)} ex).
       </p>
     </section>
   );
 }
 
-function UpgradeRow({ u, rank, best }: { u: Upgrade; rank: number; best: number }) {
+function whyHidden(u: Ranked, minGain: number, divineEx: number): string {
+  switch (u.hidden) {
+    case "small":
+      return `ganho de ${fmtNum(u.gain, 1)}%, abaixo do mínimo de ${fmtNum(minGain)}%`;
+    case "budget":
+      return "acima do orçamento";
+    case "dominated": {
+      const b = u.beatenBy;
+      return b
+        ? `${parseItemText(b.itemText, b.name).title || b.name} ganha ${fmtNum(b.gain, 1)}% por ${b.priceDiv != null ? fmtDiv(b.priceDiv, divineEx) : "menos"}`
+        : "outro item do mesmo espaço é melhor e mais barato";
+    }
+    default:
+      return "";
+  }
+}
+
+function PlanCard({ plan, budgetDiv, divineEx }: { plan: Plan; budgetDiv: number; divineEx: number }) {
+  return (
+    <div className="plan">
+      <span className="plan-title">
+        Melhor compra com até {fmtNum(budgetDiv)} div
+        <b>
+          ≈ +{fmtNum(plan.gain, 1)}% por {fmtDiv(plan.costDiv, divineEx)}
+        </b>
+      </span>
+      <span className="plan-items">
+        {plan.picks.map((u) => (
+          <span key={`${u.slot}-${u.listingId}`} className="plan-item" onClick={() => openUrl(u.tradeUrl)} title="Abrir a busca no trade">
+            <em>{SLOT_LABELS[u.slot] ?? u.slot}</em> {parseItemText(u.itemText, u.name).title || u.name}{" "}
+            <b>+{fmtNum(u.gain, 1)}%</b> <i>{u.priceDiv != null ? fmtDiv(u.priceDiv, divineEx) : "?"}</i>
+          </span>
+        ))}
+      </span>
+      <span className="muted small">
+        DPS +{fmtNum(plan.dpsPct, 1)}% · vida efetiva +{fmtNum(plan.ehpPct, 1)}%
+        {plan.picks.length > 1 ? ", somando os itens (juntos rendem um pouco mais, porque os multiplicadores se acumulam)." : "."}
+      </span>
+    </div>
+  );
+}
+
+function UpgradeRow({
+  u, rank, share, badge, why,
+}: { u: Ranked; rank: number; share: number; badge: string | null; divineEx: number; why?: string }) {
   const parsed = parseItemText(u.itemText, u.name);
   const color = RARITY_COLOR[parsed.rarity];
   const art = useArt({ name: parsed.title, base: parsed.base || u.name, rarity: parsed.rarity });
   const kind = SLOT_KIND[u.slot] ?? weaponKind("", parsed.base || u.name);
-  const share = best > 0 ? Math.max(0.03, Math.min(1, u.score / best)) : 0;
   const cur = CURRENCY_LABELS[u.priceCurrency] ?? u.priceCurrency;
   const curArt = currencyArt(u.priceCurrency);
   const amount = Number.isInteger(u.priceAmount) ? u.priceAmount : u.priceAmount.toFixed(1).replace(".", ",");
   const tip = useTooltip(() => <ItemCard raw={u.itemText} name={u.name} footer={<span className="tip-hint">Clique para abrir a busca no trade</span>} />);
   const top = rank === 0;
+  const tier = TIER_LABEL[u.tier];
   return (
     <li
       className={`up r-${parsed.rarity} ${top ? "top" : ""}`}
@@ -97,19 +215,23 @@ function UpgradeRow({ u, rank, best }: { u: Upgrade; rank: number; best: number 
       onKeyDown={(e) => e.key === "Enter" && openUrl(u.tradeUrl)}
       {...tip}
     >
-      <span className="rank">{ROMAN[rank] ?? rank + 1}</span>
+      <span className="rank">{rank >= 0 ? ROMAN[rank] ?? rank + 1 : "·"}</span>
       <span className="up-art">
         {art ? <img src={art} alt="" draggable={false} /> : <Silhouette kind={kind} empty />}
       </span>
       <span className="up-id">
         <span className="up-slot">
           {SLOT_LABELS[u.slot] ?? u.slot}
-          {top && <em className="crown">Melhor custo-benefício</em>}
+          {tier && <em className="tier">{tier}</em>}
+          {badge && <em className="crown">{badge}</em>}
         </span>
         <span className="up-name">{parsed.title || u.name}</span>
         {parsed.base && <span className="up-base">{parsed.base}</span>}
       </span>
       <span className="up-gains">
+        <span className="gain total good" title="DPS × peso do dano + vida efetiva × peso da defesa">
+          <b>+{fmtNum(u.gain, 1)}%</b> no total
+        </span>
         {gains(u).map((g) => (
           <span key={g.key} className={`gain ${g.cls} ${g.good ? "good" : "bad"}`}>
             <b>{g.value}</b> {g.label}
@@ -118,6 +240,13 @@ function UpgradeRow({ u, rank, best }: { u: Upgrade; rank: number; best: number 
         {u.warnings.length > 0 && (
           <span className="up-warn"><Glyph.Warning />{u.warnings.join(" · ")}</span>
         )}
+        {u.unsupported.length > 0 && (
+          <span className="up-warn soft" title={u.unsupported.join("\n")}>
+            <Glyph.Warning />
+            {u.unsupported.length === 1 ? "1 mod que o PoB não calcula" : `${u.unsupported.length} mods que o PoB não calcula`}: o ganho real pode ser maior
+          </span>
+        )}
+        {why && <span className="up-why">{why}</span>}
       </span>
       <span className="up-price">
         <span className="pv">
@@ -125,9 +254,15 @@ function UpgradeRow({ u, rank, best }: { u: Upgrade; rank: number; best: number 
           {curArt ? <img className="cur" src={curArt} alt="" /> : null}
           <span className="pc">{cur}</span>
         </span>
-        <span className="value" title="Custo-benefício em relação ao melhor da lista">
-          <i style={{ width: `${share * 100}%` }} />
-        </span>
+        {u.priceDiv != null && u.priceCurrency !== "divine" && u.priceDiv >= 0.05 && (
+          <span className="pdiv">≈ {fmtNum(u.priceDiv)} div</span>
+        )}
+        {u.perDiv != null && !u.unusable && <span className="perdiv">+{fmtNum(u.perDiv, 1)}% por div</span>}
+        {rank >= 0 && !u.unusable && (
+          <span className="value" title="Custo-benefício em relação ao melhor da lista">
+            <i style={{ width: `${Math.max(0.03, Math.min(1, share)) * 100}%` }} />
+          </span>
+        )}
         <span className="open"><Glyph.External /> abrir no trade</span>
       </span>
     </li>

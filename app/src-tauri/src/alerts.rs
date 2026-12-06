@@ -73,7 +73,7 @@ const MAX_ALERTS: usize = 12;
 /// Is this listing worth an alert?
 pub fn qualifies(u: &Upgrade, o: &AlertOptions) -> bool {
     match u.price_ex {
-        Some(p) => u.gain >= o.min_gain && p <= o.max_price_ex && u.warnings.iter().all(|w| !w.starts_with("falta")),
+        Some(p) => u.gain >= o.min_gain && p <= o.max_price_ex && !u.unusable && !crate::analysis::breaks_requirements(&u.warnings),
         None => false,
     }
 }
@@ -176,6 +176,9 @@ mod tests {
             lightning_res: 0.0,
             chaos_res: 0.0,
             warnings: vec![],
+            unusable: false,
+            unsupported: vec![],
+            tier: crate::trade::Tier::Cheap,
             score: price.map(|p| gain / p).unwrap_or(0.0),
             gain,
             trade_url: String::new(),

@@ -207,6 +207,40 @@ function handlers.set_level(p)
 	return { stats = currentStats() }
 end
 
+-- Mod lines PoB could not read: their effect is missing from the simulation, so the gain
+-- shown for that item is a lower bound. Returns the lines themselves.
+function unsupportedLines(item)
+	local out = {}
+	for _, list in ipairs({ item.enchantModLines, item.runeModLines, item.implicitModLines, item.explicitModLines }) do
+		for _, modLine in ipairs(list or {}) do
+			if modLine.extra and not modLine.custom then out[#out + 1] = modLine.line end
+		end
+	end
+	return out
+end
+
+-- How much of each attribute the item in this slot must give so every other item and gem
+-- keeps its requirements met. In PoE2 an item or gem whose requirement is no longer met
+-- stops working, but PoB still counts it, so a swap that drops below must be caught here.
+-- params: { slot }  returns: { Str, Dex, Int } (0 when nothing is needed)
+function handlers.slot_needs(p)
+	local slot = build.itemsTab.slots[p.slot]
+	assert(slot, "unknown slot " .. tostring(p.slot))
+	local current = slot.selItemId and build.itemsTab.items[slot.selItemId]
+	local need = { Str = 0, Dex = 0, Int = 0 }
+	if not current or not current.baseName then return need end
+	local calcFunc = build.calcsTab:GetMiscCalculator()
+	-- The same base with no mods: what the build has without this item's attributes.
+	local blank = new("Item"):Item("Rarity: NORMAL\n" .. current.baseName)
+	if not blank.base then return need end
+	local o = calcFunc({ repSlotName = p.slot, repItem = blank })
+	for _, a in ipairs({ "Str", "Dex", "Int" }) do
+		local have, req = tonumber(o[a]) or 0, tonumber(o["Req" .. a]) or 0
+		if req > have then need[a] = math.ceil(req - have) end
+	end
+	return need
+end
+
 -- Simulate swapping one or more candidate items into a slot without changing the build.
 -- params: { slot = "Boots", items = { "Rarity: RARE\n...", ... } }
 -- returns: { base = stats, results = [ { ok, name, stats, diff, error } ] }
@@ -222,7 +256,7 @@ function handlers.compare(p)
 			if not item.base then error("PoB could not read this item") end
 			local output = calcFunc({ repSlotName = p.slot, repItem = item })
 			local stats = pickStats(output)
-			return { ok = true, name = item.name, stats = stats, diff = diffStats(base, stats) }
+			return { ok = true, name = item.name, stats = stats, diff = diffStats(base, stats), unsupported = unsupportedLines(item) }
 		end)
 		results[i] = ok and res or { ok = false, error = tostring(res) }
 	end

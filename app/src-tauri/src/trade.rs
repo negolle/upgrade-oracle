@@ -161,6 +161,84 @@ impl Limiter {
 /// current item is worth), capped at the typical roll so it can still be found. Without
 /// it any roll counts, and the cheapest listings tend to be worse than what the build wears.
 pub fn weighted_to_count(pob_query: &Value, max_mods: usize, min_count: u32, mods: Option<&Value>) -> Value {
+    count_query(pob_query, max_mods, min_count, mods, None)
+}
+
+/// How demanding one search of a slot is. The trade site without login can only sort by
+/// price, so the cheapest listings of a loose search are always small upgrades. Searching
+/// again with stricter mods, still cheapest first, finds the cheapest strong item and the
+/// cheapest excellent one too: the price of each level of upgrade.
+///
+/// Asking for more mods (4 or 5 of the 8) found nothing on the real site (Dec 2026,
+/// helmets of a level 87 Shaman: 0 listings even at 70% of the typical rolls), because
+/// some of the 8 rarely come together. Raising the rolls of 3 does spread the prices: 296
+/// listings for the cheap tier, 93 strong, 22 excellent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tier {
+    /// At least 3 of the 8 best mods, each pulling its share of what the current item is worth.
+    Cheap,
+    /// At least 3 of them, each at a typical roll or better (the middle of the mod's range).
+    Strong,
+    /// At least 3 of them, each a quarter above the typical roll.
+    Top,
+}
+
+impl Tier {
+    pub const ALL: [Tier; 3] = [Tier::Cheap, Tier::Strong, Tier::Top];
+    pub fn label(self) -> &'static str {
+        match self {
+            Tier::Cheap => "upgrades baratos",
+            Tier::Strong => "itens fortes",
+            Tier::Top => "itens excelentes",
+        }
+    }
+}
+
+/// The count search for one tier (see `Tier`).
+pub fn tier_query(pob_query: &Value, mods: &Value, tier: Tier) -> Value {
+    match tier {
+        Tier::Cheap => count_query(pob_query, 8, 3, Some(mods), None),
+        Tier::Strong => count_query(pob_query, 8, 3, Some(mods), Some(1.0)),
+        Tier::Top => count_query(pob_query, 8, 3, Some(mods), Some(1.25)),
+    }
+}
+
+/// Adds a price ceiling in exalted-orb equivalent (the trade site converts other currencies).
+pub fn with_max_price(query: &Value, max_ex: Option<f64>) -> Value {
+    let mut q = query.clone();
+    if let Some(max) = max_ex.filter(|m| *m > 0.0) {
+        q["filters"]["trade_filters"]["filters"]["price"] = json!({ "max": max.ceil() });
+    }
+    q
+}
+
+/// Asks for enough of each attribute (`{"Str": 28, ...}`) that the build keeps meeting the
+/// requirements of its other items and gems. Pseudo totals include runes, which also count
+/// in the game.
+pub fn with_attributes(query: &Value, need: &Value) -> Value {
+    let mut q = query.clone();
+    let mut filters = Vec::new();
+    for (key, id) in [("Str", "pseudo.pseudo_total_strength"), ("Dex", "pseudo.pseudo_total_dexterity"), ("Int", "pseudo.pseudo_total_intelligence")] {
+        if let Some(n) = need[key].as_f64().filter(|n| *n > 0.0) {
+            filters.push(json!({ "id": id, "value": { "min": n.ceil() } }));
+        }
+    }
+    if filters.is_empty() {
+        return q;
+    }
+    let stats = q["stats"].as_array_mut();
+    match stats {
+        Some(stats) => stats.push(json!({ "type": "and", "filters": filters })),
+        None => q["stats"] = json!([{ "type": "and", "filters": filters }]),
+    }
+    q
+}
+
+/// `typical_min`: every mod asks for at least this multiple of its typical roll (stricter
+/// tiers); otherwise each asks for its share of the current item's worth, capped at the
+/// typical roll.
+fn count_query(pob_query: &Value, max_mods: usize, min_count: u32, mods: Option<&Value>, typical_min: Option<f64>) -> Value {
     let mut query = pob_query.clone();
     let stats = query["stats"].as_array().cloned().unwrap_or_default();
     let mut min_weight = 0.0;
@@ -189,6 +267,10 @@ pub fn weighted_to_count(pob_query: &Value, max_mods: usize, min_count: u32, mod
         .iter()
         .map(|(id, weight)| {
             let wanted = match (mods, typical(id)) {
+                (Some(_), Some(mean)) if typical_min.is_some() => {
+                    let v = mean * typical_min.unwrap_or(1.0);
+                    if v >= 10.0 { v.floor() } else { (v * 10.0).floor() / 10.0 }
+                }
                 (Some(_), Some(mean)) if min_weight > 0.0 => {
                     let share = min_weight / (min as f64 * weight);
                     // Whole numbers for big values, one decimal for small ones (regeneration...).
@@ -219,7 +301,7 @@ pub fn weighted_to_count(pob_query: &Value, max_mods: usize, min_count: u32, mod
 /// no connection, or the trade site's rate limit. Retrying other slots would only make
 /// the penalty worse.
 #[derive(Debug)]
-pub struct StopAll(pub String);
+pub struct StopAll(pub String, pub Option<u64>);
 
 impl std::fmt::Display for StopAll {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -228,6 +310,8 @@ impl std::fmt::Display for StopAll {
 }
 
 impl std::error::Error for StopAll {}
+
+
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -332,6 +416,40 @@ impl TradeClient {
         req: reqwest::RequestBuilder,
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<String> {
+        self.send_with_retry(policy, req, on_wait, false).await
+    }
+
+    /// Like `send`, but when the site answers 429 with a short penalty (up to 5 minutes, as
+    /// in its own `Retry-After`), waits it out once and tries again instead of stopping. The
+    /// browser shares the IP (every "abrir no trade" is a search), so the app can't always
+    /// see the limit coming. A second 429 stops everything.
+    async fn send_with_retry(
+        &self,
+        policy: &'static str,
+        req: reqwest::RequestBuilder,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+        retry: bool,
+    ) -> Result<String> {
+        if retry {
+            if let Some(again) = req.try_clone() {
+                match self.send_once(policy, req, on_wait).await {
+                    Err(e) if e.downcast_ref::<StopAll>().and_then(|s| s.1).is_some_and(|secs| secs <= 300) => {
+                        // The limiter is already blocked for Retry-After; acquire waits it out.
+                        return self.send_once(policy, again, on_wait).await;
+                    }
+                    other => return other,
+                }
+            }
+        }
+        self.send_once(policy, req, on_wait).await
+    }
+
+    async fn send_once(
+        &self,
+        policy: &'static str,
+        req: reqwest::RequestBuilder,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+    ) -> Result<String> {
         self.acquire(policy, on_wait).await;
         let session = self.session.read().unwrap().clone();
         let req = match session {
@@ -341,12 +459,19 @@ impl TradeClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| StopAll(format!("sem conexão com o site de trade ({e})")))?;
+            .map_err(|e| StopAll(format!("sem conexão com o site de trade ({e})"), None))?;
         self.sync(policy, &resp).await;
         let status = resp.status();
+        let retry_after: u64 = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(60);
         let body = resp.text().await?;
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(StopAll("limite do trade atingido; tente de novo em alguns minutos".into()).into());
+            let wait = if retry_after >= 120 { format!("{} min", retry_after.div_ceil(60)) } else { format!("{retry_after} s") };
+            return Err(StopAll(format!("limite do trade atingido; tente de novo em {wait}"), Some(retry_after)).into());
         }
         if !status.is_success() {
             let msg = serde_json::from_str::<Value>(&body)
@@ -402,6 +527,27 @@ impl TradeClient {
         body: &Value,
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<SearchResult> {
+        self.search_inner(league, body, on_wait, false).await
+    }
+
+    /// `search` that waits out one short rate-limit penalty instead of failing (see
+    /// `send_with_retry`). For the upgrade search, which the user is watching.
+    pub async fn search_patient(
+        &self,
+        league: &str,
+        body: &Value,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+    ) -> Result<SearchResult> {
+        self.search_inner(league, body, on_wait, true).await
+    }
+
+    async fn search_inner(
+        &self,
+        league: &str,
+        body: &Value,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+        patient: bool,
+    ) -> Result<SearchResult> {
         if let Some(raw) = &self.offline_fetch {
             let v: Value = serde_json::from_str(raw)?;
             let ids: Vec<String> = v["result"].as_array().into_iter().flatten()
@@ -409,7 +555,7 @@ impl TradeClient {
             return Ok(SearchResult { id: "offline".into(), total: ids.len() as u64, ids });
         }
         let url = format!("{HOST}/api/trade2/search/poe2/{}", urlencoding::encode(league));
-        let text = self.send("search", self.http.post(url).json(body), on_wait).await?;
+        let text = self.send_with_retry("search", self.http.post(url).json(body), on_wait, patient).await?;
         let v: Value = serde_json::from_str(&text)?;
         Ok(SearchResult {
             id: v["id"].as_str().unwrap_or_default().to_string(),
@@ -476,6 +622,23 @@ impl TradeClient {
         }
         let url = format!("{HOST}/api/trade2/fetch/{}?query={}", ids.join(","), query_id);
         self.send("fetch", self.http.get(url), on_wait).await
+    }
+
+    /// `fetch` that waits out one short rate-limit penalty (see `send_with_retry`).
+    pub async fn fetch_patient(
+        &self,
+        ids: &[String],
+        query_id: &str,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+    ) -> Result<String> {
+        if ids.is_empty() || ids.len() > 10 {
+            bail!("fetch aceita de 1 a 10 itens");
+        }
+        if let Some(raw) = &self.offline_fetch {
+            return Ok(raw.clone());
+        }
+        let url = format!("{HOST}/api/trade2/fetch/{}?query={}", ids.join(","), query_id);
+        self.send_with_retry("fetch", self.http.get(url), on_wait, true).await
     }
 }
 
@@ -605,6 +768,56 @@ mod tests {
         // Without the typical rolls (or a minimum), any roll counts as before.
         let q = weighted_to_count(&pob, 8, 3, None);
         assert!(q["stats"][0]["filters"].as_array().unwrap().iter().all(|f| f.get("value").is_none()));
+    }
+
+    #[test]
+    fn stricter_tiers_ask_for_better_rolls() {
+        let pob = json!({
+            "stats": [
+                { "type": "weight", "value": { "min": 60.0 }, "filters": [
+                    { "id": "explicit.life", "value": { "weight": 0.5 } },
+                    { "id": "explicit.fire", "value": { "weight": 1.0 } },
+                    { "id": "explicit.regen", "value": { "weight": 4.0 } },
+                    { "id": "explicit.a", "value": { "weight": 1.0 } },
+                    { "id": "explicit.b", "value": { "weight": 1.0 } },
+                    { "id": "explicit.c", "value": { "weight": 1.0 } }
+                ]}
+            ]
+        });
+        let mods = json!([
+            { "id": "explicit.life", "weight": 0.5, "mean": 80.0 },
+            { "id": "explicit.fire", "weight": 1.0, "mean": 15.0 },
+            { "id": "explicit.regen", "weight": 4.0, "mean": 7.25 }
+        ]);
+        let cheap = tier_query(&pob, &mods, Tier::Cheap);
+        assert_eq!(cheap["stats"][0]["value"]["min"], 3);
+        assert_eq!(cheap["stats"][0]["filters"][0]["value"]["min"], 40.0);
+        let strong = tier_query(&pob, &mods, Tier::Strong);
+        assert_eq!(strong["stats"][0]["value"]["min"], 3);
+        let f = &strong["stats"][0]["filters"];
+        assert_eq!(f[0]["value"]["min"], 80.0);
+        assert_eq!(f[1]["value"]["min"], 15.0);
+        assert_eq!(f[2]["value"]["min"], 7.2);
+        assert!(f[3].get("value").is_none());
+        let top = tier_query(&pob, &mods, Tier::Top);
+        assert_eq!(top["stats"][0]["filters"][0]["value"]["min"], 100.0);
+        assert_eq!(top["stats"][0]["filters"][2]["value"]["min"], 9.0);
+    }
+
+    #[test]
+    fn adds_budget_and_attributes_the_build_needs() {
+        let q = json!({ "stats": [{ "type": "count", "value": { "min": 3 }, "filters": [] }], "filters": {} });
+        let q = with_attributes(&q, &json!({ "Str": 28, "Dex": 0, "Int": 9.2 }));
+        assert_eq!(q["stats"][1], json!({ "type": "and", "filters": [
+            { "id": "pseudo.pseudo_total_strength", "value": { "min": 28.0 } },
+            { "id": "pseudo.pseudo_total_intelligence", "value": { "min": 10.0 } }
+        ]}));
+        // Nothing needed: the query is left alone.
+        let same = with_attributes(&q, &json!({ "Str": 0 }));
+        assert_eq!(same, q);
+        let priced = with_max_price(&q, Some(5500.4));
+        assert_eq!(priced["filters"]["trade_filters"]["filters"]["price"], json!({ "max": 5501.0 }));
+        assert_eq!(with_max_price(&q, None), q);
     }
 
     #[test]
