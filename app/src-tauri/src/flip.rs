@@ -581,23 +581,32 @@ pub fn bulk_opportunities(
             return None;
         }
         let (so, bo) = (sell.offer, buy.offer);
-        let mut units = (so.lots() * so.give_amount).min(bo.lots() * bo.take_amount);
-        if opts.budget_ex > 0.0 {
-            units = units.min((opts.budget_ex / sell.unit_ex).floor());
+        // Whole lots on both sides: for each number of the buyer's lots, the seller's lots that
+        // cover it (units left over are worth nothing here), within the seller's stock and the
+        // budget; the count that makes the most wins. Rounding the purchase down first once
+        // sold 6 of 18 when buying 20 and selling 18 paid far more.
+        let mut best: Option<(f64, f64, f64, f64)> = None; // (sell lots, buy lots, cost, profit)
+        let max_sell = bo.lots().min(10_000.0) as u64;
+        for k in 1..=max_sell {
+            let units = k as f64 * bo.take_amount;
+            let buy_lots = (units / so.give_amount - 1e-9).ceil();
+            if buy_lots > so.lots() + 1e-9 {
+                break;
+            }
+            let cost = sell.unit_ex * buy_lots * so.give_amount;
+            if opts.budget_ex > 0.0 && cost > opts.budget_ex * 1.0001 {
+                break;
+            }
+            let profit = buy.unit_ex * units - cost;
+            if best.is_none_or(|b| profit > b.3) {
+                best = Some((k as f64, buy_lots, cost, profit));
+            }
         }
-        // Whole lots on both sides.
-        let buy_lots = (units / so.give_amount).floor();
-        let sell_lots = (buy_lots * so.give_amount / bo.take_amount).floor();
+        let (sell_lots, buy_lots, cost, profit) = best?;
         let units = sell_lots * bo.take_amount;
-        let buy_lots = (units / so.give_amount).ceil();
         if units < 1.0 || buy_lots < 1.0 {
             return None;
         }
-        let cost = sell.unit_ex * buy_lots * so.give_amount;
-        if opts.budget_ex > 0.0 && cost > opts.budget_ex * 1.0001 {
-            return None;
-        }
-        let profit = buy.unit_ex * units - cost;
         let margin = profit / cost;
         if profit < opts.min_profit_ex || margin < min_margin {
             return None;
@@ -1173,6 +1182,23 @@ mod tests {
         // 15 essences (3 divines' worth): 15 × 100 − 15 × 45.
         assert_eq!(cross[0].units, 15.0);
         assert!((cross[0].profit_ex - 825.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_cross_buys_enough_lots_to_fill_the_buyer() {
+        let mut r = reference();
+        r.bulk.clear();
+        let item = BulkItem { id: "omen-x".into(), name: "Presságio X".into(), name_en: "Omen X".into(), category: "Ritual".into(), art: None };
+        // Seller: lots of 10 for 10 ex (1 ex each). Buyer: 3 ex each, 6 at a time, up to 18.
+        let sellers = vec![offer("s1", "omen-x", 10.0, 100.0, "exalted", 10.0, "online")];
+        let buyers = vec![offer("b1", "exalted", 18.0, 54.0, "omen-x", 6.0, "online")];
+        let o = FlipOptions { budget_ex: 20.0, min_profit_ex: 10.0, ..opts() };
+        let opps = bulk_opportunities(&item, &sellers, &buyers, &r, &o, "u1", "u2");
+        let cross = opps.iter().find(|o| o.kind == Kind::Cross).expect("a cross");
+        // Buy 2 lots (20 for 20 ex), sell 3 lots (18 for 54 ex): 34 ex, not 6 sold for 8 ex.
+        assert_eq!(cross.units, 18.0);
+        assert!((cross.cost_ex - 20.0).abs() < 1e-6);
+        assert!((cross.profit_ex - 34.0).abs() < 1e-6, "{cross:?}");
     }
 
     #[test]
