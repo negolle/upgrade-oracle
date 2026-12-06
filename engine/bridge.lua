@@ -327,21 +327,14 @@ function unsupportedLines(item)
 	return out
 end
 
--- How much of each attribute the item in this slot must give so every other item and gem
--- keeps its requirements met. In PoE2 an item or gem whose requirement is no longer met
--- stops working, but PoB still counts it, so a swap that drops below must be caught here.
--- params: { slot }  returns: { Str, Dex, Int } (0 when nothing is needed)
+-- Estima os atributos que o item precisa fornecer para as outras peças e gemas.
+-- A simulação da troca confere os requisitos com todos os mods do novo item.
 function handlers.slot_needs(p)
-	local slot = build.itemsTab.slots[p.slot]
-	assert(slot, "unknown slot " .. tostring(p.slot))
-	local current = slot.selItemId and build.itemsTab.items[slot.selItemId]
+	assert(build.itemsTab.slots[p.slot], "unknown slot " .. tostring(p.slot))
 	local need = { Str = 0, Dex = 0, Int = 0 }
-	if not current or not current.baseName then return need end
 	local calcFunc = build.calcsTab:GetMiscCalculator()
-	-- The same base with no mods: what the build has without this item's attributes.
-	local blank = new("Item"):Item("Rarity: NORMAL\n" .. current.baseName)
-	if not blank.base then return need end
-	local o = calcFunc({ repSlotName = p.slot, repItem = blank })
+	-- O CalcSetup usa nil como substituto, removendo também os requisitos da base antiga.
+	local o = calcFunc({ repSlotName = p.slot })
 	for _, a in ipairs({ "Str", "Dex", "Int" }) do
 		local have, req = tonumber(o[a]) or 0, tonumber(o["Req" .. a]) or 0
 		if req > have then need[a] = math.ceil(req - have) end
@@ -531,18 +524,6 @@ local function defaultStatWeights(dpsWeight, ehpWeight)
 end
 
 local queryGen
-local function equippedWeaponDps(slot, item)
-	local env = build.calcsTab.mainEnv
-	if not env or not item or not item.weaponData or slot.weaponSet ~= env.weaponSet then return end
-	local hand = slot.slotName:match("^Weapon ([12])")
-	local player = env.player
-	local flags = player.mainSkill and player.mainSkill.skillFlags
-	if not hand or not flags or not flags.attack or not flags["weapon" .. hand .. "Attack"]
-		or flags.disable or player.itemList["Weapon " .. hand] ~= item then return end
-	local weapon = item.weaponData[tonumber(hand)]
-	return weapon and weapon.TotalDPS
-end
-
 function handlers.trade_query(p)
 	local slot = build.itemsTab.slots[p.slot]
 	assert(slot, "unknown slot " .. tostring(p.slot))
@@ -557,8 +538,6 @@ function handlers.trade_query(p)
 	local statWeights = p.statWeights or defaultStatWeights(p.dpsWeight, p.ehpWeight)
 	local equipped = build.itemsTab.items[slot.selItemId]
 	local maxLevel = p.maxLevel or characterLevel()
-	local output = build.calcsTab.mainOutput
-	local weaponDps = (tonumber(p.dpsWeight) or 1) > 0 and equippedWeaponDps(slot, equipped) or nil
 	queryGen:StartQuery(slot, {
 		statWeights = statWeights,
 		maxPrice = p.maxPrice,
@@ -581,8 +560,6 @@ function handlers.trade_query(p)
 	result.maxLevel = maxLevel
 	result.statWeights = statWeights
 	result.equipped = equipped ~= nil
-	result.weaponDps = weaponDps
-	result.attributes = { Str = output.Str, Dex = output.Dex, Int = output.Int }
 	-- Typical roll of each mod (the generator's mean stat diff over its weight), so a search
 	-- without login can ask for values that matter instead of any roll of the mod.
 	result.mods = {}

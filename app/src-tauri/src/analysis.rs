@@ -183,18 +183,52 @@ fn attribute_deficits(base: &Value, stats: &Value) -> [f64; 3] {
     })
 }
 
-/// Começa pelo maior conjunto de candidatos. Se estiver vazio, a segunda busca já
-/// pode usar o piso mais baixo, sem gastar cota nos níveis mais restritos.
 fn search_tiers(opts: &AnalysisOptions, logged_in: bool) -> Vec<(trade::Tier, Option<f64>)> {
     use trade::Tier;
     let count = opts.tiers.clamp(1, 3);
     let max = opts.max_price_ex.filter(|m| *m > 0.0);
-    match (logged_in, count, max) {
-        (true, 3, Some(max)) => vec![(Tier::Top, Some(max)), (Tier::Cheap, Some(max / 5.0)), (Tier::Strong, Some(max / 2.0))],
-        (true, 2, Some(max)) => vec![(Tier::Strong, Some(max)), (Tier::Cheap, Some(max / 5.0))],
-        (true, _, _) => vec![(Tier::Cheap, max)],
-        (false, _, _) => Tier::ALL[..count].iter().map(|&tier| (tier, max)).collect(),
+    if logged_in {
+        [(Tier::Top, max), (Tier::Cheap, max.map(|m| m / 5.0)), (Tier::Strong, max.map(|m| m / 2.0))][..count].to_vec()
+    } else {
+        Tier::ALL[..count].iter().map(|&tier| (tier, max)).collect()
     }
+}
+
+async fn run_tiers<T, F>(
+    generated: &Value, need: &Value, opts: &AnalysisOptions, logged_in: bool,
+    mut state: T, mut run: impl FnMut(T, trade::Tier, Value, bool) -> F + Send,
+) -> Result<(T, bool)>
+where
+    T: Send,
+    F: std::future::Future<Output = Result<(T, bool)>> + Send,
+{
+    let tiers = search_tiers(opts, logged_in);
+    let mut sent = Vec::new();
+    let mut all_found = false;
+    let mut relaxed = false;
+    for (i, &(tier, max)) in tiers.iter().enumerate() {
+        let mut body = trade::upgrade_query(generated, need, tier, max, logged_in, false);
+        // Reserva a última tentativa manual para os espaços ainda sem ganho confirmado.
+        if i > 0 && i + 1 == tiers.len() && !all_found {
+            let retry = trade::upgrade_query(generated, need, tier, tiers[0].1, logged_in, true);
+            if retry != body && !sent.contains(&retry) {
+                body = retry;
+                relaxed = true;
+            }
+        }
+        if !sent.contains(&body) {
+            sent.push(body.clone());
+            (state, all_found) = run(state, tier, body, relaxed).await?;
+        }
+    }
+    Ok((state, relaxed))
+}
+
+#[derive(Default)]
+struct ListingProgress<'a> {
+    checked: HashMap<&'a str, usize>,
+    good: HashMap<&'a str, usize>,
+    seen: std::collections::HashSet<String>,
 }
 
 /// A swap goes to the app when it gains with the current weights, or when it improves damage
@@ -466,50 +500,22 @@ impl Analysis {
         let (_, generated) = easiest_to_beat(queries);
         let per_tier = opts.listings_per_slot.min(10).max(1);
         let logged_in = self.trade.logged_in();
-        let mut searches = Vec::new();
-        let mut sent = Vec::new();
-        let mut relaxed = false;
-        for (tier, max) in search_tiers(opts, logged_in) {
-            let body = trade::upgrade_query(&generated, &need, tier, max, opts.min_gain, logged_in, false);
-            if sent.contains(&body) {
-                continue;
-            }
-            say(&format!("buscando {} no trade", tier.label()));
-            let mut found = self.search_tier(&body, opts, on_wait).await?;
-            if sent.is_empty() && found.total == 0 {
-                let retry = trade::upgrade_query(&generated, &need, tier, max, opts.min_gain, logged_in, true);
-                if opts.tiers > 1 && retry != body {
-                    say("nenhum anúncio supera o seu nesses filtros. Tentando um piso menor");
-                    relaxed = true;
-                    found = self.search_tier(&retry, opts, on_wait).await?;
-                }
-                if found.total > 0 {
-                    searches.push((tier, found));
-                }
-                break;
-            }
-            sent.push(body);
-            if found.total > 0 {
-                searches.push((tier, found));
-            }
-        }
-        // Dá prioridade aos níveis de menor orçamento quando o mesmo ID aparece em vários.
-        searches.sort_by_key(|(tier, _)| *tier as u8);
-
-        let mut checked: HashMap<&str, usize> = HashMap::new();
-        let mut good: HashMap<&str, usize> = HashMap::new();
-        let mut seen = std::collections::HashSet::new();
-        for (tier, found) in searches {
-            // Cancelado no meio do slot: o slot fica incompleto, sem SlotDone.
+        let say = &say;
+        let (listings, relaxed) = run_tiers(&generated, &need, opts, logged_in, ListingProgress::default(), |mut progress, tier, body, relaxed| async move {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(trade::Cancelled.into());
             }
-            let trade_url = trade::search_url(&opts.league, &found.id);
-            let wanted: Vec<String> = found.ids.iter().filter(|id| seen.insert((*id).clone())).take(per_tier).cloned().collect();
-            if wanted.is_empty() {
-                continue;
+            if relaxed {
+                say("tentando filtros mais leves para encontrar upgrades");
+            } else {
+                say(&format!("buscando {} no trade", tier.label()));
             }
-            say(&format!("{} anúncios de {}; baixando {}", found.total, tier.label(), wanted.len()));
+            let found = self.search_tier(&body, opts, on_wait).await?;
+            let trade_url = trade::search_url(&opts.league, &found.id);
+            let wanted: Vec<String> = found.ids.into_iter().filter(|id| progress.seen.insert(id.clone())).take(per_tier).collect();
+            if !wanted.is_empty() {
+                say(&format!("{} anúncios no trade, baixando {}", found.total, wanted.len()));
+            }
             for chunk in wanted.chunks(10) {
                 if self.cancel.load(Ordering::Relaxed) {
                     return Err(trade::Cancelled.into());
@@ -537,23 +543,25 @@ impl Analysis {
                     let cmp = self.pob().call("compare", json!({ "slot": slot, "items": texts })).await?;
                     let base = &cmp["base"];
                     for ((listing, _), result) in listings.iter().zip(cmp["results"].as_array().into_iter().flatten()) {
-                        *checked.entry(slot.as_str()).or_default() += 1;
+                        *progress.checked.entry(slot.as_str()).or_default() += 1;
                         if result["ok"] != true {
                             continue;
                         }
                         let Some(upgrade) = upgrade_of(slot, listing, base, result, opts, tier, &trade_url) else { continue };
                         if !upgrade.unusable && upgrade.gain > 0.0 && upgrade.gain >= opts.min_gain {
-                            *good.entry(slot.as_str()).or_default() += 1;
+                            *progress.good.entry(slot.as_str()).or_default() += 1;
                         }
                         emit(Progress::Result { upgrade: Box::new(upgrade) });
                     }
                 }
             }
-        }
+            let all_found = slots.iter().all(|slot| progress.good.contains_key(slot.as_str()));
+            Ok((progress, all_found))
+        }).await?;
         for slot in slots {
             let s = slot.as_str();
-            let found = good.get(s).copied().unwrap_or(0);
-            let checked = checked.get(s).copied().unwrap_or(0);
+            let found = listings.good.get(s).copied().unwrap_or(0);
+            let checked = listings.checked.get(s).copied().unwrap_or(0);
             emit(Progress::SlotDone {
                 slot: slot.clone(),
                 found,
@@ -580,15 +588,17 @@ fn slot_outcome(found: usize, checked: usize, relaxed: bool, opts: &AnalysisOpti
         return String::new();
     }
     let budget = match (opts.max_price_ex.filter(|m| *m > 0.0), opts.rates.get("divine").filter(|r| **r > 0.0)) {
-        (Some(max), Some(rate)) => format!(" até {} div", format!("{:.2}", max / rate).trim_end_matches('0').trim_end_matches('.').replace('.', ",")),
-        (Some(max), None) => format!(" até {max} ex"),
-        _ => String::new(),
+        (Some(max), Some(rate)) => format!("teto de {} div", format!("{:.2}", max / rate).trim_end_matches('0').trim_end_matches('.').replace('.', ",")),
+        (Some(max), None) => format!("teto de {max} ex"),
+        _ => "sem teto de preço".into(),
     };
-    let attempt = if relaxed { ", mesmo com o piso reduzido" } else { "" };
+    let min_gain = opts.min_gain.to_string().replace('.', ",");
+    let setup = format!("busca com {budget} e ganho mínimo de {min_gain}%");
+    let attempt = if relaxed { ", mesmo com filtros mais leves" } else { "" };
     if checked == 0 {
-        format!("nenhum anúncio atende aos filtros da build{budget}{attempt}")
+        format!("{setup} encontrou zero anúncios para simular{attempt}")
     } else {
-        format!("entre {checked} anúncios, nenhum item superou o seu pelo ganho mínimo{budget}{attempt}")
+        format!("{setup} encontrou zero upgrades em {checked} anúncios simulados{attempt}")
     }
 }
 
@@ -792,13 +802,74 @@ mod tests {
     fn buscas_com_login_usam_tetos_distintos_e_comecam_pelo_orcamento_total() {
         use trade::Tier;
         let mut opts = opts();
-        assert_eq!(search_tiers(&opts, true), vec![(Tier::Cheap, None)]);
+        assert_eq!(search_tiers(&opts, true), vec![(Tier::Top, None), (Tier::Cheap, None), (Tier::Strong, None)]);
         opts.max_price_ex = Some(1000.0);
         assert_eq!(search_tiers(&opts, true), vec![
             (Tier::Top, Some(1000.0)), (Tier::Cheap, Some(200.0)), (Tier::Strong, Some(500.0)),
         ]);
         opts.tiers = 1;
-        assert_eq!(search_tiers(&opts, true), vec![(Tier::Cheap, Some(1000.0))]);
+        assert_eq!(search_tiers(&opts, true), vec![(Tier::Top, Some(1000.0))]);
+    }
+
+    #[tokio::test]
+    async fn ultima_busca_relaxa_quando_os_anuncios_simulados_nao_atingem_o_minimo() {
+        let mut opts = opts();
+        opts.max_price_ex = Some(1000.0);
+        let generated = json!({ "equipped": true, "mods": [
+            { "id": "explicit.a", "mean": 100 }, { "id": "explicit.b", "mean": 100 }
+        ], "query": { "stats": [{
+            "type": "weight", "value": { "min": 100 }, "filters": [
+                { "id": "explicit.a", "value": { "weight": 1 } },
+                { "id": "explicit.b", "value": { "weight": 2 } }
+            ]
+        }] } });
+        for logged_in in [false, true] {
+            let (attempts, relaxed) = run_tiers(&generated, &Value::Null, &opts, logged_in, Vec::new(), |mut attempts, tier, body, relaxed| async move {
+                attempts.push((tier, body, relaxed));
+                // As duas primeiras amostras foram simuladas e ficaram abaixo do mínimo.
+                Ok((attempts, relaxed))
+            }).await.unwrap();
+            assert!(relaxed);
+            assert_eq!(attempts.len(), 3);
+            let (_, retry, _) = &attempts[2];
+            assert_eq!(retry["query"]["filters"]["trade_filters"]["filters"]["price"]["max"], 1000.0);
+            assert_eq!(retry["query"]["stats"][0]["value"]["min"], if logged_in { json!(100.0) } else { json!(1) });
+            if logged_in {
+                let (tier, cheap, _) = &attempts[1];
+                assert_eq!(*tier, trade::Tier::Cheap);
+                assert_eq!(cheap["sort"], json!({ "price": "asc" }));
+                assert_eq!(cheap["query"]["stats"][0]["value"]["min"], 150.0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn falha_na_segunda_busca_preserva_resultado_emitido_e_interrompe_a_terceira() {
+        let mut opts = opts();
+        opts.max_price_ex = Some(1000.0);
+        let generated = json!({ "query": { "stats": [{ "type": "weight", "filters": [] }] } });
+        let mut published = Vec::new();
+        let mut attempts = 0;
+        let result = run_tiers(&generated, &Value::Null, &opts, true, (), |(), _, _, _| {
+            attempts += 1;
+            if attempts == 2 {
+                return std::future::ready(Err(trade::StopAll("limite do trade".into(), None).into()));
+            }
+            published.push("upgrade da primeira busca");
+            std::future::ready(Ok(((), true)))
+        }).await;
+        assert!(result.unwrap_err().is::<trade::StopAll>());
+        assert_eq!(attempts, 2);
+        assert_eq!(published, ["upgrade da primeira busca"]);
+    }
+
+    #[test]
+    fn resumo_identifica_os_filtros_da_busca_original() {
+        let mut opts = opts();
+        opts.max_price_ex = Some(766.0);
+        opts.min_gain = 3.5;
+        assert_eq!(slot_outcome(0, 20, true, &opts),
+            "busca com teto de 2 div e ganho mínimo de 3,5% encontrou zero upgrades em 20 anúncios simulados, mesmo com filtros mais leves");
     }
 
     #[test]

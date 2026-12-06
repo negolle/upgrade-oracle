@@ -382,11 +382,11 @@ function App() {
   }, [ranked]);
   const resultSlots = SLOT_ORDER.filter((s) => found[s]);
   const visibleCount = ranked.filter((u) => !u.hidden).length;
-  // Counted from the list as it stands: new weights or filters change it without a new search.
+  // A lista é reclassificada quando os pesos ou filtros mudam.
   const upgradesIn = (slot: string) => ranked.filter((u) => u.slot === slot && !u.hidden).length;
-  const slotOutcome = (checked: number, found: number, message: string) =>
+  const slotOutcome = (checked: number, found: number) =>
     found === 0
-      ? message || `nenhum dos ${checked} anúncios entra na lista com os filtros de agora`
+      ? `nenhum dos ${checked} anúncios aparece com os filtros atuais`
       : `${found} upgrade${found === 1 ? "" : "s"} em ${checked} anúncios`;
 
   const searchable = build?.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)) ?? [];
@@ -626,7 +626,8 @@ function App() {
                         .filter(([, v]) => v.state === "done" || v.state === "error")
                         .map(([slot, v]) => (
                           <li key={slot} className={v.state}>
-                            <b>{SLOT_LABELS[slot] ?? slot}:</b> {v.checked ? slotOutcome(v.checked, upgradesIn(slot), v.message) : v.message}
+                            <b>{SLOT_LABELS[slot] ?? slot}:</b> {v.checked ? slotOutcome(v.checked, upgradesIn(slot)) : v.message}
+                            {!!v.checked && !!v.message && <>. {v.message}</>}
                           </li>
                         ))}
                     </ul>
