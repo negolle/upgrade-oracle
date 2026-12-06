@@ -19,24 +19,21 @@ export function walletDiv(w: Wallet, rates: Record<string, number>, divineEx: nu
 }
 
 export interface Shortfall {
-  currency: keyof Wallet;
+  currency: string;
   need: number;
   have: number;
 }
 
 /**
  * Currencies the purchase asks for beyond what the wallet holds of each, even when the wallet is
- * worth enough in total: those must be bought on the Currency Exchange first.
+ * worth enough in total: those must be bought on the Currency Exchange first. A currency the
+ * wallet has no field for (regal, alch...) counts as none held.
  */
 export function shortfalls(picks: { priceAmount: number; priceCurrency: string }[], w: Wallet): Shortfall[] {
-  const need: Partial<Record<keyof Wallet, number>> = {};
-  for (const p of picks) {
-    if (p.priceCurrency in w) {
-      const c = p.priceCurrency as keyof Wallet;
-      need[c] = (need[c] ?? 0) + p.priceAmount;
-    }
-  }
-  return (Object.keys(need) as (keyof Wallet)[])
-    .filter((c) => (need[c] ?? 0) > w[c] + 1e-9)
-    .map((c) => ({ currency: c, need: need[c] ?? 0, have: w[c] }));
+  const need = new Map<string, number>();
+  for (const p of picks) need.set(p.priceCurrency, (need.get(p.priceCurrency) ?? 0) + p.priceAmount);
+  const held = (c: string) => (c in w ? w[c as keyof Wallet] : 0);
+  return [...need]
+    .filter(([c, n]) => n > held(c) + 1e-9)
+    .map(([c, n]) => ({ currency: c, need: n, have: held(c) }));
 }

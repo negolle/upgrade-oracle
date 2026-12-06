@@ -25,6 +25,14 @@ test("a budget above 200 div is used whole", () => {
   assert.equal(plan.costDiv, 300);
 });
 
+test("a wallet of a few exalts still buys what it can pay", () => {
+  const divineEx = 400;
+  // 10 ex of budget (0.025 div) and a 5 ex upgrade.
+  const ranked = rankUpgrades([up("Boots", "cheap", 3, 5)], { divineEx, budgetDiv: 0, minGain: 0, sort: "value" });
+  const plan = bestPlan(ranked, 10 / divineEx);
+  assert.deepEqual(plan?.picks.map((p) => p.listingId), ["cheap"]);
+});
+
 test("a listing found for both rings is listed once, in the ring where it gains more", () => {
   // The same ring (listing "r") comes back for both ring searches: it gains more replacing
   // the weaker ring 2. Listing "s" only came back for ring 1.

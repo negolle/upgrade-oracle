@@ -197,9 +197,9 @@ const RINGS = ["Ring 1", "Ring 2"];
 
 export function bestPlan(ranked: Ranked[], totalDiv: number): Plan | null {
   if (!(totalDiv > 0)) return null;
-  // 1/20 div steps, coarser for budgets over 200 div so the table stays at 4000 cells (a
-  // fixed 4000-cell cap silently cut every budget above 200 div down to 200).
-  const step = Math.max(0.05, totalDiv / 4000);
+  // 4000 steps whatever the budget: a fixed 4000-cell cap once cut every budget above 200 div
+  // down to 200, and a fixed 1/20 div step left a wallet of a few exalts with no room at all.
+  const step = totalDiv / 4000;
   const cap = Math.floor(totalDiv / step + 1e-9);
   const bySlot = new Map<string, Ranked[]>();
   for (const u of ranked) {

@@ -15,4 +15,6 @@ test("the wallet sets the purchase budget and says what to exchange", () => {
     { priceAmount: 150, priceCurrency: "exalted" },
   ], w);
   assert.deepEqual(s, [{ currency: "divine", need: 3, have: 2 }]);
+  // A seller asking for regals: the wallet holds none of them.
+  assert.deepEqual(shortfalls([{ priceAmount: 20, priceCurrency: "regal" }], w), [{ currency: "regal", need: 20, have: 0 }]);
 });
