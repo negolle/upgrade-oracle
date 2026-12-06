@@ -82,6 +82,7 @@ export interface Strategy {
   title: string;
   steps: string[];
   costEx: number;
+  unpricedOmen: boolean;
   /** Zero for repeatable crafts, null when a replacement base has no quote. */
   replacementBaseEx: number | null;
   pImprove: number;

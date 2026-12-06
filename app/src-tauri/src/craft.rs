@@ -205,6 +205,7 @@ pub struct Strategy {
     /// The currencies to use, in order, for the UI.
     pub steps: Vec<String>,
     pub cost_ex: f64,
+    pub unpriced_omen: bool,
     /// Zero for repeatable crafts, absent when a replacement is needed but unpriced.
     pub replacement_base_ex: Option<f64>,
     /// Chance the item ends better than it is now.
@@ -403,6 +404,26 @@ enum Step {
     Divine,
 }
 
+impl Step {
+    fn omen_ids(self) -> [Option<&'static str>; 2] {
+        let omen = match self {
+            Self::Exalt { side: Some(Side::Prefix), .. } => Some("omen-of-sinistral-exaltation"),
+            Self::Exalt { side: Some(Side::Suffix), .. } => Some("omen-of-dextral-exaltation"),
+            Self::Annul { side: Some(Side::Prefix) } => Some("omen-of-sinistral-annulment"),
+            Self::Annul { side: Some(Side::Suffix) } => Some("omen-of-dextral-annulment"),
+            Self::Chaos { side: Some(Side::Prefix), .. } => Some("omen-of-sinistral-erasure"),
+            Self::Chaos { side: Some(Side::Suffix), .. } => Some("omen-of-dextral-erasure"),
+            _ => None,
+        };
+        let extra = match self {
+            Self::Exalt { greater_omen: true, .. } => Some("omen-of-greater-exaltation"),
+            Self::Chaos { whittling: true, .. } => Some("omen-of-whittling"),
+            _ => None,
+        };
+        [omen, extra]
+    }
+}
+
 fn min_level(step: &Step) -> u32 {
     match step {
         Step::Transmute(t) | Step::Augment(t) => match t {
@@ -585,11 +606,6 @@ pub fn default_craft_rates() -> HashMap<String, f64> {
         ("essence", 3.0),
         ("greater_essence", 25.0),
         ("perfect_essence", 60.0),
-        ("omen_side_exalt", 22.0),
-        ("omen_greater_exalt", 14.0),
-        ("omen_whittling", 8000.0),
-        ("omen_side_annul", 10000.0),
-        ("omen_side_erasure", 10900.0),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
@@ -616,16 +632,6 @@ fn rate(rates: &HashMap<String, f64>, key: &str) -> f64 {
     rates.get(key).copied().or_else(|| default_craft_rates().get(key).copied()).unwrap_or(1.0)
 }
 
-/// Price of the omen of one side ("exalt", "annul", "erasure"): that side's own price, else
-/// the average of the two.
-fn side_rate(rates: &HashMap<String, f64>, side: Side, kind: &str) -> f64 {
-    let name = match side {
-        Side::Prefix => "sinistral",
-        Side::Suffix => "dextral",
-    };
-    rates.get(&format!("omen_{name}_{kind}")).copied().unwrap_or_else(|| rate(rates, &format!("omen_side_{kind}")))
-}
-
 /// poe.ninja/trade id of an item name: "Greater Essence of the Body" -> "greater-essence-of-the-body".
 fn item_slug(name: &str) -> String {
     name.to_lowercase().replace('\'', "").split_whitespace().collect::<Vec<_>>().join("-")
@@ -644,20 +650,17 @@ fn step_label_cost(
         Step::Regal(t) => (format!("Orbe Régio{}", tier_pt(t)), rate(rates, &tier_key(t, "regal"))),
         Step::Exalt { tier, side, greater_omen } => {
             let mut label = String::new();
-            let mut cost = rate(rates, &tier_key(tier, "exalted"));
             if let Some(s) = side {
                 label.push_str(match s {
                     Side::Prefix => "Presságio da Exaltação Sinistra + ",
                     Side::Suffix => "Presságio da Exaltação Destra + ",
                 });
-                cost += side_rate(rates, s, "exalt");
             }
             if greater_omen {
                 label.push_str("Presságio da Exaltação Maior + ");
-                cost += rate(rates, "omen_greater_exalt");
             }
             label.push_str(&format!("Orbe Exaltado{}", tier_pt(tier)));
-            (label, cost)
+            (label, rate(rates, &tier_key(tier, "exalted")))
         }
         Step::FillExalts(t) => {
             let (min, max, mean) = fill;
@@ -666,33 +669,28 @@ fn step_label_cost(
         }
         Step::Chaos { tier, whittling, side } => {
             let mut label = String::new();
-            let mut cost = rate(rates, &tier_key(tier, "chaos"));
             if whittling {
                 label.push_str("Presságio do Desbaste + ");
-                cost += rate(rates, "omen_whittling");
             }
             if let Some(s) = side {
                 label.push_str(match s {
                     Side::Prefix => "Presságio da Erosão Sinistra + ",
                     Side::Suffix => "Presságio da Erosão Destra + ",
                 });
-                cost += side_rate(rates, s, "erasure");
             }
             label.push_str(&format!("Orbe do Caos{}", tier_pt(tier)));
-            (label, cost)
+            (label, rate(rates, &tier_key(tier, "chaos")))
         }
         Step::Annul { side } => {
             let mut label = String::new();
-            let mut cost = rate(rates, "annul");
             if let Some(s) = side {
                 label.push_str(match s {
                     Side::Prefix => "Presságio da Anulação Sinistra + ",
                     Side::Suffix => "Presságio da Anulação Destra + ",
                 });
-                cost += side_rate(rates, s, "annul");
             }
             label.push_str("Orbe de Anulação");
-            (label, cost)
+            (label, rate(rates, "annul"))
         }
         Step::Essence(i) | Step::ReplaceEssence(i) => {
             let e = &essences[ess_idx[i]];
@@ -713,7 +711,7 @@ fn step_label_cost(
 
 pub struct Options {
     pub trials: u32,
-    /// Currency rates and explicitly supplied replacement prices, in exalts.
+    /// Currency rates (omens use poe.ninja IDs) and replacement prices, in exalts.
     /// Replacement keys are `base:<rarity>:<base slug>:<item level>`.
     pub rates: HashMap<String, f64>,
     /// Fraction of the way from empty to ideal that counts as "excellent".
@@ -859,29 +857,23 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
     let open_p = max_side.saturating_sub(state.count(Side::Prefix));
     let open_s = max_side.saturating_sub(state.count(Side::Suffix));
 
-    // Which side holds more value for the build (for the side omens).
-    let side_ev = |side: Side| -> f64 {
+    let sides = [Side::Prefix, Side::Suffix];
+    let available = |side| model.pool.iter().filter(move |c| c.side == side && c.weight > 0.0)
+        .filter(|c| !state.slots.iter().any(|s| s.group == c.group));
+    let side_ev = |side| {
         let mut tw = 0.0;
         let mut tv = 0.0;
-        for c in model.pool.iter().filter(|c| c.side == side && !state.slots.iter().any(|s| s.group == c.group)) {
+        for c in available(side) {
             tw += c.weight;
             tv += c.weight * c.value;
         }
-        if tw > 0.0 { tv / tw } else { f64::MIN }
+        (tw > 0.0).then(|| tv / tw)
     };
-    let best_open_side = match (open_p > 0, open_s > 0) {
-        (true, true) => Some(if side_ev(Side::Prefix) >= side_ev(Side::Suffix) { Side::Prefix } else { Side::Suffix }),
-        (true, false) => Some(Side::Prefix),
-        (false, true) => Some(Side::Suffix),
+    let best_open_side = match (open_p > 0 && open_s > 0, side_ev(Side::Prefix), side_ev(Side::Suffix)) {
+        (true, Some(p), Some(s)) if p > s && p > 0.0 => Some(Side::Prefix),
+        (true, Some(p), Some(s)) if s > p && s > 0.0 => Some(Side::Suffix),
         _ => None,
     };
-    // The weakest removable mod, for annul omens.
-    let weakest_side = state
-        .slots
-        .iter()
-        .filter(|s| !s.locked)
-        .min_by(|a, b| a.value.partial_cmp(&b.value).unwrap())
-        .map(|s| s.side);
 
     // Plans that apply to this item.
     let mut plans: Vec<(String, String, Vec<Step>)> = Vec::new();
@@ -934,7 +926,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
                             vec![Step::Exalt { tier, side: None, greater_omen: false }],
                         ));
                     }
-                    if let Some(side) = best_open_side.filter(|_| open_p > 0 && open_s > 0) {
+                    if let Some(side) = best_open_side {
                         plans.push((
                             "exalt-side".into(),
                             format!(
@@ -948,7 +940,11 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
                             vec![Step::Exalt { tier: Tier::Normal, side: Some(side), greater_omen: false }],
                         ));
                     }
-                    if open_p + open_s >= 2 {
+                    let rollable_slots: usize = sides.iter().zip([open_p, open_s]).map(|(&side, open)| {
+                        let families: std::collections::HashSet<_> = available(side).map(|c| c.group).collect();
+                        families.len().min(open as usize)
+                    }).sum();
+                    if rollable_slots >= 2 {
                         plans.push((
                             "exalt-greater-omen".into(),
                             "Exaltado com Presságio da Exaltação Maior (2 mods)".into(),
@@ -959,25 +955,38 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
                     plans.push(("fill-greater".into(), "Exaltar Maior até fechar".into(), vec![Step::FillExalts(Tier::Greater)]));
                 }
                 if !state.slots.is_empty() {
+                    let exalt = Step::Exalt { tier: Tier::Normal, side: None, greater_omen: false };
+                    let removable: Vec<_> = state.slots.iter().filter(|s| !s.locked).collect();
+                    let known_sides = data.affixes.iter().filter(|a| !a.fractured).count() == removable.len();
                     plans.push((
                         "chaos".into(),
                         "1 Orbe do Caos".into(),
                         vec![Step::Chaos { tier: Tier::Normal, whittling: false, side: None }],
                     ));
-                    plans.push((
-                        "chaos-whittling".into(),
-                        "Caos com Presságio do Desbaste".into(),
-                        vec![Step::Chaos { tier: Tier::Normal, whittling: true, side: None }],
-                    ));
-                    if state.full() {
+                    if known_sides && removable.iter().all(|s| s.level.is_some())
+                        && removable.windows(2).any(|pair| pair[0].level != pair[1].level)
+                    {
+                        plans.push((
+                            "chaos-whittling".into(),
+                            "Caos com Presságio do Desbaste".into(),
+                            vec![Step::Chaos { tier: Tier::Normal, whittling: true, side: None }],
+                        ));
+                    }
+                    if state.full() && !removable.is_empty() {
                         plans.push((
                             "annul-exalt".into(),
-                            match weakest_side {
-                                Some(s) => format!("Anular um {} (lado do mod mais fraco) e exaltar", s.pt()),
-                                None => "Anular e exaltar".into(),
-                            },
-                            vec![Step::Annul { side: weakest_side }, Step::Exalt { tier: Tier::Normal, side: None, greater_omen: false }],
+                            "Anular e exaltar".into(),
+                            vec![Step::Annul { side: None }, exalt],
                         ));
+                    }
+                    if known_sides && sides.iter().all(|&side| removable.iter().any(|s| s.side == side)) {
+                        for side in sides {
+                            plans.push((
+                                format!("annul-exalt-{}", side.pt()),
+                                format!("Anular um {} e exaltar", side.pt()),
+                                vec![Step::Annul { side: Some(side) }, exalt],
+                            ));
+                        }
                     }
                     for i in (0..model.essences.len()).filter(|&i| data.essences[ess_idx[i]].replaces_rare()).take(2) {
                         plans.push((format!("pess-{i}"), data.essences[ess_idx[i]].name.clone(), vec![Step::ReplaceEssence(i)]));
@@ -996,6 +1005,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
         "base:{}:{}:{}", data.item.rarity.to_ascii_lowercase(), item_slug(&data.item.base), data.item.item_level
     )).copied().filter(|price| price.is_finite() && *price >= 0.0);
     let mut strategies = Vec::new();
+    let mut omen_strategies = Vec::new();
     for (pi, (id, title, steps)) in plans.into_iter().enumerate() {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ ((pi as u64 + 1) * 0x1000_0000_01B3));
         let mut scores = Vec::with_capacity(opts.trials as usize);
@@ -1041,10 +1051,24 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
         let (labels, costs): (Vec<_>, Vec<_>) = steps.iter()
             .map(|s| step_label_cost(s, &opts.rates, &data.essences, &ess_idx, fill))
             .unzip();
-        let cost_ex = costs.into_iter().sum();
+        let mut cost_ex: f64 = costs.into_iter().sum();
+        let mut uses_omen = false;
+        let mut unpriced_omen = false;
+        for id in steps.iter().flat_map(|step| step.omen_ids()).flatten() {
+            uses_omen = true;
+            if let Some(price) = opts.rates.get(id).filter(|price| price.is_finite() && **price > 0.0) {
+                cost_ex += price;
+            } else {
+                unpriced_omen = true;
+            }
+        }
         let replacement = if steps == [Step::Divine] { Some(0.0) } else { base_price };
-        let (cost_to_finish_ex, total_to_finish_ex, tries_for_90) = finish_odds(cost_ex, exc as f64 / n, replacement);
-        strategies.push(Strategy {
+        let (cost_to_finish_ex, total_to_finish_ex, tries_for_90) = if unpriced_omen {
+            (None, None, None)
+        } else {
+            finish_odds(cost_ex, exc as f64 / n, replacement)
+        };
+        let strategy = Strategy {
             cost_to_finish_ex,
             total_to_finish_ex,
             tries_for_90,
@@ -1052,6 +1076,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
             title,
             steps: labels,
             cost_ex,
+            unpriced_omen,
             replacement_base_ex: replacement,
             p_improve: improve as f64 / n,
             p_upgrade: data.build_loaded.then_some(upgrade as f64 / n),
@@ -1063,8 +1088,16 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
             p10: quantile(&scores, 0.1),
             p50: quantile(&scores, 0.5),
             p90: quantile(&scores, 0.9),
-        });
+        };
+        if !uses_omen {
+            strategies.push(strategy);
+        } else if strategy.expected_delta > eps && improve > 0 {
+            omen_strategies.push(strategy);
+        }
     }
+    let value = |s: &Strategy| s.expected_delta / s.cost_ex.max(0.1);
+    omen_strategies.sort_by(|a, b| value(b).total_cmp(&value(a)));
+    strategies.extend(omen_strategies.into_iter().take(3));
 
     // Targets: the most valuable mods that can still roll, with the odds of one currency.
     let targets = if blocked { Vec::new() } else { targets(&data.pool, &state, &model, &groups_of(&data.pool)) };
@@ -1244,7 +1277,7 @@ fn tips(
     // Best value for money among plans that make the item better on average.
     let best = strategies
         .iter()
-        .filter(|s| s.expected_delta > 0.0 && s.cost_ex > 0.0)
+        .filter(|s| !s.unpriced_omen && s.expected_delta > 0.0 && s.cost_ex > 0.0)
         .max_by(|a, b| (a.expected_delta / a.cost_ex).partial_cmp(&(b.expected_delta / b.cost_ex)).unwrap());
     if let Some(s) = best.filter(|_| promising) {
         tips.push(Tip {
@@ -1271,7 +1304,11 @@ fn tips(
         tips.push(Tip {
             kind: "max".into(),
             title: format!("Maior chance de item excelente: {}", s.title),
-            detail: format!("{}. {} de chance, por cerca de {:.1} ex.", s.steps.join(" → "), pct(s.p_excellent), s.cost_ex),
+            detail: format!(
+                "{}. {} de chance, por cerca de {:.1} ex{}.",
+                s.steps.join(" → "), pct(s.p_excellent), s.cost_ex,
+                if s.unpriced_omen { " sem o presságio" } else { "" }
+            ),
         });
     }
     // Side omen when one side clearly holds the value.
@@ -1377,23 +1414,7 @@ mod tests {
     /// Omens are priced by side (Sinistral and Dextral can differ a lot), the Chaos Orb's
     /// omens are Erasure, and each essence has its own price.
     #[test]
-    fn crafting_costs_use_each_items_own_price() {
-        let rates: HashMap<String, f64> = [
-            ("omen_sinistral_exalt", 28.0),
-            ("omen_dextral_exalt", 16.0),
-            ("omen_side_annul", 10000.0),
-            ("omen_sinistral_erasure", 10100.0),
-            ("omen_dextral_erasure", 11600.0),
-            ("ess:greater-essence-of-the-body", 9.3),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
-        assert_eq!(side_rate(&rates, Side::Prefix, "exalt"), 28.0);
-        assert_eq!(side_rate(&rates, Side::Suffix, "exalt"), 16.0);
-        assert_eq!(side_rate(&rates, Side::Suffix, "erasure"), 11600.0);
-        // No side price: the average of both.
-        assert_eq!(side_rate(&rates, Side::Prefix, "annul"), 10000.0);
+    fn item_names_map_to_market_ids() {
         assert_eq!(item_slug("Greater Essence of the Body"), "greater-essence-of-the-body");
         assert_eq!(item_slug("Omen of Dextral Erasure"), "omen-of-dextral-erasure");
     }
@@ -1425,6 +1446,130 @@ mod tests {
             "essences": {}
         }))
         .unwrap()
+    }
+
+    fn omen_fixture() -> (Model, State) {
+        let model = Model {
+            pool: [Side::Prefix, Side::Suffix].into_iter().enumerate().map(|(i, side)| Cand {
+                side, group: i + 4, weight: 1.0, value: 3.0, level: 30, family_top: 30,
+            }).collect(),
+            essences: Vec::new(),
+            rare_max_side: 3,
+            divine: Vec::new(),
+        };
+        let state = State {
+            slots: [
+                (Side::Prefix, 20, false),
+                (Side::Suffix, 50, false),
+                (Side::Prefix, 1, true),
+                (Side::Suffix, 60, true),
+            ].into_iter().enumerate().map(|(group, (side, level, locked))| Slot {
+                side, group, value: 1.0, level: Some(level), locked,
+            }).collect(),
+            max_side: 3,
+            rare: true,
+        };
+        (model, state)
+    }
+
+    #[test]
+    fn sinistral_and_dextral_exaltation_add_one_mod_on_the_named_side() {
+        let (model, state) = omen_fixture();
+        let mut rng = Rng(71);
+        for (side, id) in [
+            (Side::Prefix, "omen-of-sinistral-exaltation"),
+            (Side::Suffix, "omen-of-dextral-exaltation"),
+        ] {
+            for _ in 0..16 {
+                let mut rolled = state.clone();
+                let step = Step::Exalt { tier: Tier::Normal, side: Some(side), greater_omen: false };
+                assert_eq!(step.omen_ids(), [Some(id), None]);
+                model.apply(&mut rolled, &step, &mut rng);
+                assert_eq!(rolled.slots.len(), 5);
+                assert_eq!(rolled.slots.last().unwrap().side, side);
+            }
+        }
+    }
+
+    #[test]
+    fn greater_exaltation_adds_two_mods_respecting_slots_and_families() {
+        let (mut model, state) = omen_fixture();
+        let mut extra_tier = model.pool[0].clone();
+        extra_tier.level = 10;
+        model.pool.push(extra_tier);
+        let step = Step::Exalt { tier: Tier::Normal, side: None, greater_omen: true };
+        assert_eq!(step.omen_ids(), [None, Some("omen-of-greater-exaltation")]);
+        let mut rng = Rng(72);
+        for _ in 0..16 {
+            let mut rolled = state.clone();
+            model.apply(&mut rolled, &step, &mut rng);
+            assert!(rolled.full());
+            assert_eq!(rolled.slots.len(), 6);
+            assert_ne!(rolled.slots[4].group, rolled.slots[5].group);
+        }
+    }
+
+    #[test]
+    fn sinistral_and_dextral_annulment_remove_one_unfractured_mod_on_the_named_side() {
+        let (model, state) = omen_fixture();
+        let mut rng = Rng(73);
+        for (side, id, removed) in [
+            (Side::Prefix, "omen-of-sinistral-annulment", 0),
+            (Side::Suffix, "omen-of-dextral-annulment", 1),
+        ] {
+            for _ in 0..16 {
+                let mut rolled = state.clone();
+                let step = Step::Annul { side: Some(side) };
+                assert_eq!(step.omen_ids(), [Some(id), None]);
+                model.apply(&mut rolled, &step, &mut rng);
+                let groups: Vec<_> = rolled.slots.iter().map(|s| s.group).collect();
+                assert_eq!(groups, (0..4).filter(|&group| group != removed).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn whittling_chaos_replaces_the_lowest_level_unfractured_mod() {
+        let (model, state) = omen_fixture();
+        let mut rng = Rng(74);
+        for _ in 0..16 {
+            let mut rolled = state.clone();
+            let step = Step::Chaos { tier: Tier::Normal, whittling: true, side: None };
+            assert_eq!(step.omen_ids(), [None, Some("omen-of-whittling")]);
+            model.apply(&mut rolled, &step, &mut rng);
+            assert_eq!(rolled.slots.len(), 4);
+            assert!(rolled.slots.iter().map(|s| s.group).take(3).eq([1, 2, 3]));
+            assert!(rolled.slots[3].group >= 4);
+        }
+    }
+
+    #[test]
+    fn omen_report_limits_strategies_and_uses_only_the_named_quote() {
+        let mut d = sample("RARE", json!([
+            { "type": "Prefix", "group": "WeakPrefix", "level": 10, "value": -10.0 },
+            { "type": "Suffix", "group": "WeakSuffix", "level": 20, "value": -10.0 }
+        ]));
+        let mut opts = Options::default();
+        opts.rates.extend([
+            ("chaos".into(), 1.0),
+            ("annul".into(), 1.0),
+            ("omen-of-dextral-exaltation".into(), 30.0),
+            ("omen-of-sinistral-annulment".into(), 2.0),
+            ("omen-of-dextral-annulment".into(), 100.0),
+            ("omen-of-greater-exaltation".into(), 100.0),
+        ]);
+        let r = analyze(&d, &opts);
+        let omens: Vec<_> = r.strategies.iter().filter(|s| s.steps[0].starts_with("Presságio")).collect();
+        assert_eq!(omens.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["chaos-whittling", "exalt-side", "annul-exalt-prefixo"]);
+        assert_eq!((omens[1].cost_ex, omens[1].unpriced_omen), (1.0, true));
+        assert!(omens[1].cost_to_finish_ex.is_none());
+        assert_eq!((omens[2].cost_ex, omens[2].unpriced_omen), (4.0, false));
+
+        // Three open slots still cannot accommodate the greater omen if only one family can roll.
+        d.pool.retain(|m| m.group == "MS");
+        let r = analyze(&d, &opts);
+        assert!(r.strategies.iter().all(|s| !matches!(s.id.as_str(), "exalt-greater-omen" | "exalt-side")));
     }
 
     #[test]

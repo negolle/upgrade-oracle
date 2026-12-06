@@ -312,9 +312,12 @@ function Strategies({ strategies, rates, buildLoaded, alreadyExcellent }: {
   }, []);
   const walletEx = craftWalletEx(wallet, rates);
   const sorted = useMemo(() => {
-    const rows = strategies.map((strategy) => ({ strategy, budget: craftBudget(walletEx, strategy) }));
+    const rows = strategies.map((strategy) => ({
+      strategy,
+      budget: strategy.unpricedOmen ? null : craftBudget(walletEx, strategy),
+    }));
     const value = (s: Strategy) => s.expectedDelta / Math.max(0.1, s.costEx);
-    if (sort === "wallet") rows.sort((a, b) => b.budget.chance - a.budget.chance);
+    if (sort === "wallet") rows.sort((a, b) => (b.budget?.chance ?? -1) - (a.budget?.chance ?? -1));
     else if (sort === "excellent") rows.sort((a, b) => b.strategy.pExcellent - a.strategy.pExcellent);
     else if (sort === "improve") rows.sort((a, b) => b.strategy.pImprove - a.strategy.pImprove);
     else rows.sort((a, b) => value(b.strategy) - value(a.strategy));
@@ -361,6 +364,7 @@ function Strategies({ strategies, rates, buildLoaded, alreadyExcellent }: {
             </div>
             <div className="strat-cost">
               <Currency id="exalted" /> <b>{formatExalts(s.costEx)}</b>
+              {s.unpricedOmen && <span className="muted small">Presságio sem cotação, fora do custo.</span>}
               {!alreadyExcellent && s.pExcellent < 1 && s.costToFinishEx != null && s.triesFor90 != null && (
                 <span
                   className="finish muted small"
@@ -379,7 +383,7 @@ function Strategies({ strategies, rates, buildLoaded, alreadyExcellent }: {
                 </span>
               )}
             </div>
-            {walletEx > 0 && (
+            {walletEx > 0 && budget && (
               <span className="muted small" style={{ gridColumn: "1 / -1" }}>
                 Com sua carteira: {budget.attempts.toLocaleString("pt-BR")} {budget.attempts === 1 ? "tentativa" : "tentativas"}, {pct(budget.chance)} de chance
                 {budget.unpricedBase && " (só moedas, base sem cotação)"}

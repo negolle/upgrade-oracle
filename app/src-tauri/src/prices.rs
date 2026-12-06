@@ -257,14 +257,10 @@ impl PriceSnapshot {
         out
     }
 
-    /// Crafting costs in exalts with the keys `craft::default_craft_rates` uses.
+    /// Crafting costs in exalts, including individual market IDs for omens.
     pub fn craft_rates(&self) -> HashMap<String, f64> {
         let one = |id: &str| self.exalted(id);
-        let avg = |a: &str, b: &str| match (one(a), one(b)) {
-            (Some(x), Some(y)) => Some((x + y) / 2.0),
-            (x, y) => x.or(y),
-        };
-        let pairs: [(&str, Option<f64>); 30] = [
+        let pairs = [
             ("transmute", one("transmute")),
             ("greater_transmute", one("greater-orb-of-transmutation")),
             ("perfect_transmute", one("perfect-orb-of-transmutation")),
@@ -282,19 +278,6 @@ impl PriceSnapshot {
             ("perfect_chaos", one("perfect-chaos-orb")),
             ("annul", one("annul")),
             ("divine", Some(self.divine_in_exalted)),
-            ("omen_side_exalt", avg("omen-of-sinistral-exaltation", "omen-of-dextral-exaltation")),
-            ("omen_greater_exalt", one("omen-of-greater-exaltation")),
-            ("omen_whittling", one("omen-of-whittling")),
-            ("omen_side_annul", avg("omen-of-sinistral-annulment", "omen-of-dextral-annulment")),
-            // Each side has its own price (one can cost twice the other), and the Chaos Orb
-            // omens are Erasure, not Annulment.
-            ("omen_sinistral_exalt", one("omen-of-sinistral-exaltation")),
-            ("omen_dextral_exalt", one("omen-of-dextral-exaltation")),
-            ("omen_sinistral_annul", one("omen-of-sinistral-annulment")),
-            ("omen_dextral_annul", one("omen-of-dextral-annulment")),
-            ("omen_side_erasure", avg("omen-of-sinistral-erasure", "omen-of-dextral-erasure")),
-            ("omen_sinistral_erasure", one("omen-of-sinistral-erasure")),
-            ("omen_dextral_erasure", one("omen-of-dextral-erasure")),
             ("vaal", one("vaal")),
             ("alch", one("alch")),
         ];
@@ -305,6 +288,9 @@ impl PriceSnapshot {
         for c in &self.currency {
             if c.id.contains("essence-of-") && c.exalted > 0.0 {
                 out.insert(format!("ess:{}", c.id), c.exalted);
+            }
+            if c.id.starts_with("omen-of-") && c.exalted.is_finite() && c.exalted > 0.0 {
+                out.insert(c.id.clone(), c.exalted);
             }
         }
         out
@@ -522,8 +508,10 @@ mod tests {
     #[test]
     fn maps_crafting_costs() {
         let r = sample().craft_rates();
-        assert!((r["omen_side_exalt"] - 0.3 * 550.0).abs() < 1e-9);
-        assert!((r["omen_whittling"] - 15.0 * 550.0).abs() < 1e-9);
+        assert!((r["omen-of-sinistral-exaltation"] - 0.2 * 550.0).abs() < 1e-9);
+        assert!((r["omen-of-dextral-exaltation"] - 0.4 * 550.0).abs() < 1e-9);
+        assert!((r["omen-of-whittling"] - 15.0 * 550.0).abs() < 1e-9);
+        assert!(!r.contains_key("omen-of-dextral-annulment"));
         assert_eq!(r["exalted"], 1.0);
         assert!(!r.contains_key("greater_chaos"), "absent prices fall back to the table");
     }

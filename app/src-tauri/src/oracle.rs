@@ -20,7 +20,7 @@ pub struct OracleOptions {
     pub ehp_weight: f64,
     /// Weight of 1% movement speed (PoB gives it no DPS or EHP value).
     pub move_weight: f64,
-    /// Currency values in exalted orbs; missing keys use `craft::default_craft_rates`.
+    /// Currency values in exalted orbs. Orbs use default rates when unpriced.
     pub rates: HashMap<String, f64>,
     pub hotkey: String,
     /// Trade league for prices and searches; the first league the trade site lists when empty.
@@ -254,7 +254,7 @@ mod tests {
         let oracle = Oracle::new(None);
         let trade = TradeClient::new("test").unwrap();
         let opts = OracleOptions::default();
-        let rates = HashMap::from([("omen_whittling".to_string(), 8000.0)]);
+        let rates = HashMap::from([("omen-of-whittling".to_string(), 8000.0)]);
 
         let rare = include_str!("../../../fixtures/items/boots-advanced.txt");
         let r = oracle.analyze(&engine, &trade, rare, &opts, true, Some(rates.clone())).await.unwrap();
