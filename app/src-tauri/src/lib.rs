@@ -70,6 +70,9 @@ struct AppState {
     /// Enemy chosen by a preset (campaign/maps: "None", bossing: "Pinnacle"); None keeps the
     /// build's own setting. Applied again to every build loaded and after a restart.
     enemy: std::sync::Mutex<Option<String>>,
+    /// Held while a build or an enemy is being loaded into PoB. A search starting meanwhile
+    /// waits for it, so it never runs half on the old build and half on the new one.
+    build_change: Mutex<()>,
 }
 
 impl AppState {
@@ -163,8 +166,15 @@ async fn import_pob_file(app: AppHandle, state: State<'_, AppState>, path: Strin
 }
 
 async fn load_build_xml(app: &AppHandle, state: &AppState, xml: String) -> Result<Value, String> {
+    let _change = state.build_change.lock().await;
+    load_build_locked(app, state, xml).await
+}
+
+/// Loads a build; the caller holds `build_change`.
+async fn load_build_locked(app: &AppHandle, state: &AppState, xml: String) -> Result<Value, String> {
     // The search simulates every listing in the build loaded in PoB: loading another one in
     // the middle would score the rest of the first build's listings against the new build.
+    // Checked under the lock: a search that starts now waits for this load to end.
     if state.running.load(Ordering::SeqCst) {
         return Err("pare a busca de upgrades antes de trocar a build".into());
     }
@@ -201,18 +211,25 @@ async fn load_build_xml(app: &AppHandle, state: &AppState, xml: String) -> Resul
 /// what the build itself says. Returns the build as it now calculates (stats and assumptions).
 #[tauri::command]
 async fn set_enemy(app: AppHandle, state: State<'_, AppState>, enemy: Option<String>) -> Result<Value, String> {
-    if state.running.load(Ordering::SeqCst) {
-        return Err("pare a busca de upgrades antes de trocar o foco".into());
-    }
     if let Some(e) = &enemy {
         if !matches!(e.as_str(), "None" | "Boss" | "Pinnacle" | "Uber") {
             return Err(format!("inimigo desconhecido: {e}"));
         }
     }
-    *state.enemy.lock().unwrap() = enemy;
+    let _change = state.build_change.lock().await;
+    if state.running.load(Ordering::SeqCst) {
+        return Err("pare a busca de upgrades antes de trocar o foco".into());
+    }
     let xml = state.last_build.lock().unwrap().clone().ok_or("importe a build primeiro")?;
     // Loading the build again starts from its own settings; the preset's enemy goes on top.
-    load_build_xml(&app, &state, xml).await
+    // The new enemy only stays if it took: a failed change must not come back at the next
+    // PoB restart while the app still shows the old focus.
+    let before = std::mem::replace(&mut *state.enemy.lock().unwrap(), enemy);
+    let result = load_build_locked(&app, &state, xml).await;
+    if result.is_err() {
+        *state.enemy.lock().unwrap() = before;
+    }
+    result
 }
 
 #[derive(serde::Deserialize)]
@@ -326,6 +343,8 @@ async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: Ana
         return Err("uma análise já está rodando".into());
     }
     state.cancel.store(false, Ordering::SeqCst);
+    // A build or an enemy still loading finishes first; any later change is refused (running).
+    drop(state.build_change.lock().await);
     let engine = match state.engine(&app).await {
         Ok(e) => e,
         Err(e) => {
@@ -1073,6 +1092,7 @@ pub fn run() {
                 watch_round: Arc::new(AtomicU64::new(0)),
                 last_build: std::sync::Mutex::new(None),
                 enemy: std::sync::Mutex::new(None),
+                build_change: Mutex::new(()),
             });
             if let Err(e) = register_hotkeys(&handle, &opts.hotkey, &opts.regex_hotkey) {
                 eprintln!("{e}");
