@@ -27,3 +27,18 @@ test("waystones read one after another come out safest first", () => {
   list = addToTriage(list, entryOf(ws("E", 1, "ok", []), now + TRIAGE_TTL_MS + 10), now + TRIAGE_TTL_MS + 10);
   assert.deepEqual(list.map((e) => e.name), ["E"]);
 });
+
+test("the triage keeps the latest readings of the current build", () => {
+  const now = 1_000_000;
+  let list: TriageEntry[] = [];
+  // 30 safe waystones, then a dangerous one: the newest reading stays, the oldest goes.
+  for (let i = 0; i < 30; i++) list = addToTriage(list, entryOf(ws(`S${i}`, 15, "ok", []), now + i), now + i);
+  list = addToTriage(list, entryOf(ws("Bad", 15, "nao", ["grave"]), now + 30), now + 30);
+  assert.equal(list.length, 30);
+  assert.ok(list.some((e) => e.name === "Bad"));
+  assert.ok(!list.some((e) => e.name === "S0"));
+  // Another build: the verdicts made for the first one no longer apply.
+  const other = { ...ws("X", 15, "ok", []), build: "Monk" };
+  list = addToTriage(list, entryOf(other, now + 31), now + 31);
+  assert.deepEqual(list.map((e) => e.name), ["X"]);
+});

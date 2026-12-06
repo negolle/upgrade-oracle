@@ -17,6 +17,8 @@ export interface TriageEntry {
   /** Mods good for the player (more rarity, more waystones...). */
   good: number;
   corrupted: boolean;
+  /** Build the verdict was made for (null: no build imported). */
+  build?: string | null;
   at: number;
 }
 
@@ -37,14 +39,20 @@ export function entryOf(c: WaystoneCheck, at: number): TriageEntry {
     bad: c.mods.filter((m) => m.level === "grave" || m.level === "perigo").length,
     good: c.mods.filter((m) => m.level === "bom").length,
     corrupted: c.corrupted,
+    build: c.build,
     at,
   };
 }
 
-/** Adds a reading and returns the list in triage order: safe first, then higher tier, more good mods. */
+/**
+ * Adds a reading and returns the list in triage order: safe first, then higher tier, more good mods.
+ * Verdicts depend on the build, so readings made for another build go away. The list keeps the
+ * most recent readings (keeping the first 30 in triage order dropped the newest dangerous one).
+ */
 export function addToTriage(list: TriageEntry[], e: TriageEntry, now: number): TriageEntry[] {
-  const fresh = list.filter((x) => x.key !== e.key && now - x.at < TRIAGE_TTL_MS);
-  return sortTriage([e, ...fresh].slice(0, KEEP));
+  const fresh = list.filter((x) => x.key !== e.key && now - x.at < TRIAGE_TTL_MS && (x.build ?? null) === (e.build ?? null));
+  const recent = [e, ...fresh].sort((a, b) => b.at - a.at).slice(0, KEEP);
+  return sortTriage(recent);
 }
 
 export function sortTriage(list: TriageEntry[]): TriageEntry[] {
