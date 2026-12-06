@@ -196,7 +196,7 @@ local PROFILE_KEYS = {
 	"MissingFireResist", "MissingColdResist", "MissingLightningResist", "MissingChaosResist",
 	"CritChance", "HitChance", "Speed", "CombinedDPS", "FullDPS", "TotalDot",
 	"IgniteDPS", "PoisonDPS", "BleedDPS", "LifeRegenRecovery", "LifeLeechGainRate", "EnergyShieldRecharge",
-	"ManaRegenRecovery", "ManaPerSecondCost", "MovementSpeedMod", "TotalEHP",
+	"ManaRegenRecovery", "ManaPerSecondCost", "ManaLeechGainRate", "MovementSpeedMod", "TotalEHP",
 }
 function handlers.build_profile()
 	local o = build.calcsTab.mainOutput

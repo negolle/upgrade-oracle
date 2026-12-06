@@ -804,6 +804,9 @@ async fn waystone_check(state: &AppState, text: &str) -> Option<waystone::Waysto
     let profile = state.profile.lock().unwrap().clone();
     let local = if lang == i18n::Lang::En { None } else { translator.as_deref() };
     let mut check = waystone::check(text, local, profile.as_ref());
+    if lang != i18n::Lang::En && translator.is_none() {
+        waystone::mark_all_unread(&mut check);
+    }
     if let Some(t) = &translator {
         let bad = waystone::dangerous_templates(t.templates().map(|(en, _)| en), profile.as_ref());
         let (s, left_out) = vendor::avoid_with_left_out(&bad, t);

@@ -121,11 +121,16 @@ pub fn judge(en: &str, p: Option<&BuildProfile>) -> Option<(Level, String)> {
             _ => generic(Perigo, "sem regeneração de vida, mana e escudo"),
         };
     }
-    if has("cannot leech") {
+    // "Monsters cannot be Leeched from" is how PoB and the game word it; life and mana both.
+    if has("cannot leech") || has("cannot be leeched") {
         return match p {
             Some(p) if p.stat("LifeLeechGainRate") > 0.0 => generic(Grave, "sua build se cura com roubo de vida e aqui não rouba"),
-            Some(_) => generic(Leve, "sua build não depende de roubo de vida"),
-            None => generic(Atencao, "sem roubo de vida"),
+            Some(p) if p.stat("ManaLeechGainRate") > 0.0 && p.stat("ManaPerSecondCost") > p.stat("ManaRegenRecovery") => {
+                generic(Grave, "sua mana se paga com roubo de mana e aqui não rouba")
+            }
+            Some(p) if p.stat("ManaLeechGainRate") > 0.0 => generic(Atencao, "sem roubo de mana, mas sua regeneração cobre o custo"),
+            Some(_) => generic(Leve, "sua build não depende de roubo de vida nem de mana"),
+            None => generic(Atencao, "sem roubo de vida e de mana"),
         };
     }
     if has("less recovery") || (has("recovery rate") && has("less")) {
@@ -139,11 +144,19 @@ pub fn judge(en: &str, p: Option<&BuildProfile>) -> Option<(Level, String)> {
         };
     }
     if has("maximum") && has("resistance") && (has("players") || has("player") || l.starts_with('-')) {
-        let worst = p.map(|p| ELEMENTS.iter().map(|(e, _)| p.missing_res_in_maps(e)).fold(0.0, f64::max)).unwrap_or(0.0);
-        return if worst > 0.0 {
-            Some((Grave, format!("suas resistências já estão até {} abaixo do teto e o teto ainda cai", pct(worst))))
-        } else {
-            generic(Perigo, "o teto das suas resistências cai: todo dano elemental dói mais")
+        // A lower cap costs what the build has above the new cap: a resistance already further
+        // below the cap than the cut loses nothing, a capped one loses the whole cut (resistance
+        // above the cap does not help: it is capped again at the new maximum).
+        return match (p, v.map(f64::abs)) {
+            (Some(p), Some(cut)) => {
+                let worst = ELEMENTS.iter().map(|(e, _)| (cut - p.missing_res_in_maps(e)).max(0.0)).fold(0.0, f64::max);
+                if worst > 0.0 {
+                    Some((Perigo, format!("o teto cai {} e suas resistências caem até {}: todo dano elemental dói mais", pct(cut), pct(worst))))
+                } else {
+                    Some((Leve, "suas resistências já estão abaixo do novo teto: este mod não muda nada".to_string()))
+                }
+            }
+            _ => generic(Perigo, "o teto das suas resistências cai: todo dano elemental dói mais"),
         };
     }
     if has("penetrat") && has("resistance") {
@@ -393,8 +406,16 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
             }
             continue;
         }
-        let en = translator.and_then(|t| t.line_to_en(line)).unwrap_or_else(|| line.to_string());
-        let (level, reason) = judge(&en, p).unwrap_or((Level::Neutro, String::new()));
+        let translated = translator.and_then(|t| t.line_to_en(line));
+        // A localised line the stat list lacks (a new mod) can't be judged: it must not pass for
+        // harmless. The second line of a two-line mod (lowercase) is folded below instead.
+        let unread = translator.is_some() && translated.is_none() && !line.chars().next().is_some_and(char::is_lowercase);
+        let en = translated.unwrap_or_else(|| line.to_string());
+        let (level, reason) = match judge(&en, p) {
+            Some(j) => j,
+            None if unread => (Level::Atencao, UNREAD.to_string()),
+            None => (Level::Neutro, String::new()),
+        };
         mods.push(WaystoneMod { text: line.to_string(), en, level, reason });
     }
     // Two-line mods ("Players are Marked for Death for 10 seconds" / "after killing a Rare..."):
@@ -445,7 +466,7 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
         ),
     };
     let name = name_lines.iter().skip_while(|l| l.contains(':')).cloned().collect::<Vec<_>>().join(", ");
-    WaystoneCheck {
+    let mut check = WaystoneCheck {
         name: if name.is_empty() { "Waystone".into() } else { name },
         tier,
         item_level,
@@ -459,7 +480,31 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
         build: p.map(|p| p.label()),
         avoid_search: None,
         avoid_left_out: Vec::new(),
+    };
+    no_green_light_on_unread(&mut check);
+    check
+}
+
+const UNREAD: &str = "o app não reconheceu este mod: leia antes de rodar";
+
+/// With mods the app could not read, "Pode rodar" would be a guess.
+fn no_green_light_on_unread(c: &mut WaystoneCheck) {
+    let n = c.mods.iter().filter(|m| m.reason == UNREAD).count();
+    if n > 0 && c.verdict == "ok" {
+        c.verdict = "cuidado".into();
+        c.verdict_title = "Confira os mods antes de rodar".into();
+        c.verdict_detail = plural(n, "mod que o app não reconheceu", "mods que o app não reconheceu");
     }
+}
+
+/// A waystone copied in another language while the trade's stat list is out of reach: none of
+/// its mods could be read, so none can count as harmless.
+pub fn mark_all_unread(c: &mut WaystoneCheck) {
+    for m in c.mods.iter_mut().filter(|m| m.level == Level::Neutro) {
+        m.level = Level::Atencao;
+        m.reason = UNREAD.to_string();
+    }
+    no_green_light_on_unread(c);
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -473,8 +518,10 @@ pub fn dangerous_templates<'a>(english_templates: impl Iterator<Item = &'a str>,
         .filter(|t| {
             let l = t.to_lowercase();
             // Waystone mods talk about the area, its monsters or the players in it.
+            // Minion lines are player gear, except the map's "Players and their Minions deal no
+            // damage..." (dropping every minion line left that grave mod out of the search).
             (l.contains("monster") || l.contains("players") || l.contains("area has") || l.contains("cursed with"))
-                && !l.contains("minion")
+                && (!l.contains("minion") || l.starts_with("players"))
         })
         .filter(|t| matches!(judge(&t.replace('#', "20"), p), Some((Level::Grave | Level::Perigo, _))))
         .map(str::to_string)
@@ -605,6 +652,65 @@ Corrupted";
         assert_eq!(judge("Players and their Minions deal no damage for 3 out of every 10 seconds", Some(&p)).unwrap().0, Level::Grave);
         // Unknown mods are left unmarked.
         assert!(judge("Area is inhabited by ghosts", Some(&p)).is_none());
+    }
+
+    #[test]
+    fn a_lower_resistance_cap_hurts_capped_builds() {
+        let mut p = ranger();
+        let line = "Players have -10% to all maximum Resistances";
+        // Every resistance capped (resistance above the cap does not help: it is capped again).
+        for e in ["Fire", "Cold", "Lightning"] {
+            p.stats.insert(format!("Missing{e}Resist"), 0.0);
+            p.stats.insert(format!("{e}ResistOverCap"), 30.0);
+        }
+        assert_eq!(judge(line, Some(&p)).unwrap().0, Level::Perigo);
+        // Every resistance already 25 below the cap: a 10 point lower cap changes nothing.
+        for e in ["Fire", "Cold", "Lightning"] {
+            p.stats.insert(format!("Missing{e}Resist"), 25.0);
+            p.stats.insert(format!("{e}ResistOverCap"), 0.0);
+        }
+        assert_eq!(judge(line, Some(&p)).unwrap().0, Level::Leve);
+    }
+
+    #[test]
+    fn no_leech_maps_in_the_games_words() {
+        let mut p = ranger();
+        p.stats.insert("LifeLeechGainRate".into(), 120.0);
+        assert_eq!(judge("Monsters cannot be Leeched from", Some(&p)).unwrap().0, Level::Grave);
+        // Mana paid by leech alone.
+        p.stats.insert("LifeLeechGainRate".into(), 0.0);
+        p.stats.insert("ManaLeechGainRate".into(), 30.0);
+        p.stats.insert("ManaPerSecondCost".into(), 25.0);
+        p.stats.insert("ManaRegenRecovery".into(), 10.0);
+        assert_eq!(judge("Monsters cannot be Leeched from", Some(&p)).unwrap().0, Level::Grave);
+    }
+
+    #[test]
+    fn mods_the_app_cannot_read_take_the_green_light_away() {
+        use crate::i18n::Translator;
+        use serde_json::json;
+        let en = json!({ "result": [{ "id": "explicit", "entries": [
+            { "id": "explicit.r", "text": "#% increased Rarity of Items found in this Area" },
+        ]}]});
+        let pt = json!({ "result": [{ "id": "explicit", "entries": [
+            { "id": "explicit.r", "text": "#% de aumento de Raridade de Itens encontrados nesta Área" },
+        ]}]});
+        let t = Translator::from_trade(&pt, &en, &json!({ "result": [] }), &json!({ "result": [] }));
+        let ws = "Classe do Item: Pedras-Guia\nRaridade: Raro\nAbismo Sombrio\nPedra-Guia (Grau 15)\n--------\nGrau da Pedra-Guia: 15\n--------\nItem Level: 79\n--------\n25% de aumento de Raridade de Itens encontrados nesta Área\nUm mod novo que a lista do trade ainda não tem";
+        let c = check(ws, Some(&t), Some(&ranger()));
+        assert_eq!(c.verdict, "cuidado", "{c:?}");
+        assert_eq!(c.verdict_detail, "1 mod que o app não reconheceu");
+        // No stat list at all: nothing read, nothing safe.
+        let mut c = check(ws, None, Some(&ranger()));
+        mark_all_unread(&mut c);
+        assert_eq!(c.verdict, "cuidado");
+    }
+
+    #[test]
+    fn the_no_damage_map_mod_is_in_the_avoid_search() {
+        let t = ["Players and their Minions deal no damage for # out of every 10 seconds", "Minions have #% increased Life"];
+        let bad = dangerous_templates(t.into_iter(), Some(&ranger()));
+        assert_eq!(bad, vec!["Players and their Minions deal no damage for # out of every 10 seconds".to_string()]);
     }
 
     #[test]
