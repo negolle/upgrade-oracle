@@ -598,6 +598,11 @@ pub fn bulk_opportunities(
                 break;
             }
             let profit = buy.unit_ex * units - cost;
+            // Os limites valem para cada quantidade: uma que não passa na margem não pode
+            // esconder outra, menor, que passa.
+            if cost <= 0.0 || profit < opts.min_profit_ex || profit / cost < min_margin {
+                continue;
+            }
             if best.is_none_or(|b| profit > b.3) {
                 best = Some((k as f64, buy_lots, cost, profit));
             }
@@ -1209,6 +1214,23 @@ mod tests {
         assert_eq!(cross.units, 18.0);
         assert!((cross.cost_ex - 20.0).abs() < 1e-6);
         assert!((cross.profit_ex - 34.0).abs() < 1e-6, "{cross:?}");
+    }
+
+    #[test]
+    fn a_cross_with_a_failing_margin_does_not_hide_a_smaller_one_that_passes() {
+        let mut r = reference();
+        r.bulk.clear();
+        let item = BulkItem { id: "omen-x".into(), name: "Presságio X".into(), name_en: "Omen X".into(), category: "Ritual".into(), art: None };
+        // Vendedor: lotes de 10 por 10 ex. Comprador: 11 ex por lote de 6, até 4 lotes.
+        // 4 lotes vendidos: lucro 14 ex, margem 46,7%. 3 lotes: lucro 13 ex, margem 65%.
+        let sellers = vec![offer("s1", "omen-x", 10.0, 100.0, "exalted", 10.0, "online")];
+        let buyers = vec![offer("b1", "exalted", 11.0, 44.0, "omen-x", 6.0, "online")];
+        let o = FlipOptions { min_profit_ex: 5.0, min_margin_pct: 50.0, ..opts() };
+        let opps = bulk_opportunities(&item, &sellers, &buyers, &r, &o, "u1", "u2");
+        let cross = opps.iter().find(|o| o.kind == Kind::Cross).expect("a cross");
+        assert_eq!(cross.units, 18.0, "{cross:?}");
+        assert!((cross.profit_ex - 13.0).abs() < 1e-6, "{cross:?}");
+        assert!(cross.margin_pct >= 50.0);
     }
 
     #[test]
