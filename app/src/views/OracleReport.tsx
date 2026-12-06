@@ -84,7 +84,13 @@ export function OracleReport({ result, compact, hideCompare }: { result: OracleR
         </div>
       </div>
 
-      {report.strategies.length > 0 && <Strategies strategies={report.strategies} buildLoaded={engine.buildLoaded} />}
+      {report.strategies.length > 0 && (
+        <Strategies
+          strategies={report.strategies}
+          buildLoaded={engine.buildLoaded}
+          alreadyExcellent={report.currentScore >= report.excellentScore}
+        />
+      )}
 
       {report.strategies.length > 0 && (
         <p className="fine-print muted">
@@ -273,7 +279,7 @@ function Chance({ p }: { p: number }) {
 
 const formatExalts = (cost: number) => cost.toFixed(cost < 10 ? 1 : 0);
 
-function Strategies({ strategies, buildLoaded }: { strategies: Strategy[]; buildLoaded: boolean }) {
+function Strategies({ strategies, buildLoaded, alreadyExcellent }: { strategies: Strategy[]; buildLoaded: boolean; alreadyExcellent: boolean }) {
   const [sort, setSort] = useState<"excellent" | "value" | "improve">("value");
   const sorted = useMemo(() => {
     const s = [...strategies];
@@ -321,14 +327,14 @@ function Strategies({ strategies, buildLoaded }: { strategies: Strategy[]; build
             </div>
             <div className="strat-cost">
               <Currency id="exalted" /> <b>{formatExalts(s.costEx)}</b>
-              {s.costToFinishEx != null && s.triesFor90 != null && (
+              {!alreadyExcellent && s.pExcellent < 1 && s.costToFinishEx != null && s.triesFor90 != null && (
                 <span
                   className="finish muted small"
                   title={`Custos médios. ${s.triesFor90 === 1 ? "Uma tentativa já dá pelo menos 90% de chance." : `${s.triesFor90} tentativas dão pelo menos 90% de chance de um excelente.`}`}
                 >
                   até excelente ≈ {formatExalts(s.costToFinishEx)} ex em orbes
-                  {s.totalToFinishEx == null ? " (base sem cotação)" : s.totalToFinishEx !== s.costToFinishEx && (
-                    <> · {formatExalts(s.totalToFinishEx)} ex com a base</>
+                  {s.totalToFinishEx == null ? " (sem incluir a base)" : s.totalToFinishEx !== s.costToFinishEx && (
+                    <> · {formatExalts(s.totalToFinishEx)} ex com reposições</>
                   )}
                   {" · "}{s.triesFor90} {s.triesFor90 === 1 ? "tentativa" : "tentativas"} p/ 90%
                 </span>

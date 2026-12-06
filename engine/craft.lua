@@ -121,10 +121,28 @@ local function basePool(item, weightOverride)
 	return pool
 end
 
--- Index of templates → pool entries, for matching copied lines.
-local function templateIndex(pool)
-	local index = {}
+-- Índice para reconhecer afixos copiados, incluindo os que não saem em moedas comuns.
+local function affixIndex(item, pool)
+	local entries, indexed = {}, {}
 	for _, e in ipairs(pool) do
+		t_insert(entries, e)
+		indexed[e.id] = true
+	end
+	for id, mod in pairs(item.affixes or {}) do
+		if not indexed[id] and (mod.type == "Prefix" or mod.type == "Suffix") then
+			t_insert(entries, { id = id, mod = mod, type = mod.type, group = mod.group or id,
+				level = mod.level, desecrated = isDesecratedOnly(mod) })
+			indexed[id] = true
+		end
+	end
+	for id, mod in pairs(data.itemMods.Desecrated) do
+		if not indexed[id] and isDesecratedOnly(mod) and item:GetModSpawnWeight(mod) > 0 then
+			t_insert(entries, { id = id, mod = mod, type = mod.type or "Suffix", group = mod.group or id,
+				level = mod.level, desecrated = true })
+		end
+	end
+	local index = {}
+	for _, e in ipairs(entries) do
 		e.templates = {}
 		for i, line in ipairs(e.mod) do
 			local tpl, _, ranges = templateOf(line)
@@ -152,6 +170,8 @@ local function fitScore(entry, lines)
 				local lo, hi = m_min(r[1], r[2]), m_max(r[1], r[2])
 				if v >= lo - 1e-6 and v <= hi + 1e-6 then
 					score = score + 2
+				elseif not entry.tier then
+					return nil
 				else
 					score = score - 1
 				end
@@ -214,7 +234,7 @@ end
 local function bestEntry(candidates, lines, want)
 	local best, bestScore
 	for _, e in ipairs(candidates or {}) do
-		if not want.type or e.type == want.type then
+		if (not want.type or e.type == want.type) and (not e.desecrated or want.desecrated ~= false) then
 			local s = fitScore(e, lines)
 			if s then
 				if want.affix and e.mod.affix == want.affix then s = s + 3 end
@@ -228,7 +248,7 @@ end
 
 --- Works out the explicit affixes of the item.
 -- returns list of { entry (pool entry or nil), type, lines = {text...}, fractured, desecrated, crafted, roll }
-local function readAffixes(item, text, pool, index)
+local function readAffixes(item, text, index)
 	local affixes = {}
 	local blocks = parseBlocks(text)
 	local advanced = false
@@ -237,7 +257,7 @@ local function readAffixes(item, text, pool, index)
 			advanced = true
 			local info = linesInfo(b.lines)
 			local entry = info[1] and bestEntry(index[info[1].tpl], info, {
-				type = b.prefix and "Prefix" or "Suffix", affix = b.affix, tier = b.tier,
+				type = b.prefix and "Prefix" or "Suffix", affix = b.affix, tier = b.tier, desecrated = b.desecrated,
 			})
 			t_insert(affixes, {
 				entry = entry, type = b.prefix and "Prefix" or "Suffix", lines = b.lines, info = info,
@@ -263,9 +283,9 @@ local function readAffixes(item, text, pool, index)
 					local texts = {}
 					for k = i, i + span - 1 do t_insert(texts, lines[k].text) end
 					local info = linesInfo(texts)
-					local entry = bestEntry(index[info[1].tpl], info, {})
+					local raw = lines[i].raw
+					local entry = bestEntry(index[info[1].tpl], info, { desecrated = raw.desecrated })
 					if entry then
-						local raw = lines[i].raw
 						t_insert(affixes, {
 							entry = entry, type = entry.type, lines = texts, info = info,
 							fractured = raw.fractured, desecrated = raw.desecrated, crafted = raw.crafted,
@@ -406,8 +426,8 @@ function M.analyze(p)
 	end
 	local unidentified = ("\n" .. text .. "\n"):find("\nUnidentified\n", 1, true) ~= nil
 	local pool = unidentified and {} or basePool(item, p.weights)
-	local index = templateIndex(pool)
-	local affixes, advanced = readAffixes(item, text, pool, index)
+	local index = unidentified and {} or affixIndex(item, pool)
+	local affixes, advanced = readAffixes(item, text, index)
 
 	local ilvl = item.itemLevel or 1
 	local charLevel = build and build.characterLevel
@@ -552,7 +572,7 @@ function M.analyze(p)
 	end
 
 	local function tierQuality(e)
-		return e.tierCount > 1 and (e.tierCount - e.tier) / (e.tierCount - 1) or 1
+		return e.tierCount and e.tierCount > 1 and (e.tierCount - e.tier) / (e.tierCount - 1) or 1
 	end
 
 	for ai, a in ipairs(affixes) do

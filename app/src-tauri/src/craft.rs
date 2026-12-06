@@ -224,22 +224,24 @@ pub struct Strategy {
     pub p90: f64,
     /// Average currency spent until one try reaches "excellent".
     pub cost_to_finish_ex: Option<f64>,
-    /// Average cost including the starting item for each independent attempt, when priced.
-    /// For repeatable strategies, equals the currency cost.
+    /// Custo médio das moedas e das bases de reposição, quando cotadas.
+    /// Para estratégias repetíveis, equivale ao custo das moedas.
     pub total_to_finish_ex: Option<f64>,
     /// Tries for a 90% chance that at least one reaches "excellent".
     pub tries_for_90: Option<u32>,
 }
 
-/// Expected currency cost, expected total with a priced replacement, and tries for 90%.
-/// A repeatable strategy has a replacement cost of zero.
+/// Custo médio das moedas, total com reposições cotadas e tentativas para 90%.
+/// Estratégias repetíveis têm custo de reposição zero.
 fn finish_odds(cost_ex: f64, p: f64, base_price_ex: Option<f64>) -> (Option<f64>, Option<f64>, Option<u32>) {
     if !(p > 0.0) {
         return (None, None, None);
     }
     let p = p.min(1.0);
     let tries = ((1.0 - 0.9f64).ln() / (-p).ln_1p()).ceil().max(1.0) as u32;
-    (Some(cost_ex / p), base_price_ex.map(|base| (cost_ex + base) / p), Some(tries))
+    let currency = cost_ex / p;
+    let total = base_price_ex.map(|base| currency + base * (1.0 / p - 1.0));
+    (Some(currency), total, Some(tries))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -331,7 +333,7 @@ struct Slot {
     side: Side,
     group: usize,
     value: f64,
-    level: u32,
+    level: Option<u32>,
     locked: bool,
 }
 
@@ -355,8 +357,10 @@ impl State {
     fn score(&self, empty: f64) -> f64 {
         empty + self.slots.iter().map(|s| s.value).sum::<f64>()
     }
-    fn max_level(&self) -> u32 {
-        self.slots.iter().map(|s| s.level).max().unwrap_or(0)
+    fn level_req(&self, unknown_level_req: u32) -> u32 {
+        self.slots.iter().map(|s| {
+            s.level.map_or(unknown_level_req, |level| (f64::from(level) * 0.8).floor() as u32)
+        }).max().unwrap_or(0)
     }
 }
 
@@ -452,7 +456,7 @@ impl Model {
         match self.pick(st, floor, side, rng) {
             Some(i) => {
                 let c = &self.pool[i];
-                st.slots.push(Slot { side: c.side, group: c.group, value: c.value, level: c.level, locked: false });
+                st.slots.push(Slot { side: c.side, group: c.group, value: c.value, level: Some(c.level), locked: false });
                 true
             }
             None => false,
@@ -471,8 +475,8 @@ impl Model {
             return false;
         }
         let chosen = if whittling {
-            let lowest = idx.iter().map(|&i| st.slots[i].level).min().unwrap();
-            let ties: Vec<usize> = idx.into_iter().filter(|&i| st.slots[i].level == lowest).collect();
+            let lowest = idx.iter().map(|&i| st.slots[i].level.unwrap_or(0)).min().unwrap();
+            let ties: Vec<usize> = idx.into_iter().filter(|&i| st.slots[i].level.unwrap_or(0) == lowest).collect();
             ties[(rng.next_f64() * ties.len() as f64) as usize % ties.len()]
         } else {
             idx[(rng.next_f64() * idx.len() as f64) as usize % idx.len()]
@@ -516,7 +520,7 @@ impl Model {
                 st.rare = true;
                 st.max_side = self.rare_max_side;
                 if st.open(side) && !st.slots.iter().any(|s| s.group == group) {
-                    st.slots.push(Slot { side, group, value, level, locked: false });
+                    st.slots.push(Slot { side, group, value, level: Some(level), locked: false });
                 }
             }
             Step::ReplaceEssence(e) => {
@@ -529,7 +533,7 @@ impl Model {
                         break;
                     }
                     if probe.open(side) && !probe.slots.iter().any(|s| s.group == group) {
-                        probe.slots.push(Slot { side, group, value, level, locked: false });
+                        probe.slots.push(Slot { side, group, value, level: Some(level), locked: false });
                         *st = probe;
                         break;
                     }
@@ -757,9 +761,16 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
         (false, "MAGIC") => 1,
         _ => 0,
     };
+    let mut base_level = data.item.base_level_req.max(data.item.rune_level_req);
     let mut slots = Vec::new();
     for (i, a) in data.affixes.iter().enumerate() {
-        let Some(side) = a.side.as_deref().and_then(Side::parse) else { continue };
+        let Some(side) = a.side.as_deref().and_then(Side::parse) else {
+            // A simulação não remove afixos cujo lado não foi identificado.
+            if a.level.is_none() {
+                base_level = base_level.max(data.item.level_req);
+            }
+            continue;
+        };
         let group = match &a.group {
             Some(g) => gid(&format!("{side:?}|{g}")),
             None => gid(&format!("unknown|{i}")),
@@ -768,7 +779,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
             side,
             group,
             value: a.value.unwrap_or(0.0),
-            level: a.level.unwrap_or(0),
+            level: a.level,
             locked: a.fractured,
         });
     }
@@ -977,7 +988,6 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
     }
 
     let eps = 0.05 * span.max(0.2) / 10.0;
-    let base_level = data.item.base_level_req.max(data.item.rune_level_req);
     let base_price = opts.rates.get(&format!(
         "base:{}:{}:{}", data.item.rarity.to_ascii_lowercase(), item_slug(&data.item.base), data.item.item_level
     )).copied().filter(|price| price.is_finite() && *price >= 0.0);
@@ -1001,7 +1011,7 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
                 }
             }
             let s = st.score(empty);
-            let req = base_level.max((st.max_level() as f64 * 0.8).floor() as u32);
+            let req = base_level.max(st.level_req(data.item.level_req));
             max_req = max_req.max(req);
             if s > current_score + eps {
                 improve += 1;
@@ -1350,9 +1360,10 @@ mod tests {
         // 20 ex a try, 25% chance: 80 ex on average; 9 tries for 90% (0.75^8 = 10.0% > 10%).
         let (cost, total, tries) = finish_odds(20.0, 0.25, Some(5.0));
         assert!((cost.unwrap() - 80.0).abs() < 1e-9);
-        assert_eq!(total, Some(100.0));
+        assert_eq!(total, Some(95.0));
         assert_eq!(tries, Some(9));
         assert_eq!(finish_odds(5.0, 1.0, None), (Some(5.0), None, Some(1)));
+        assert_eq!(finish_odds(1.0, 1.0, Some(12.0)), (Some(1.0), Some(1.0), Some(1)));
         assert_eq!(finish_odds(5.0, 0.0, Some(5.0)), (None, None, None));
     }
 
@@ -1497,6 +1508,29 @@ mod tests {
     }
 
     #[test]
+    fn unknown_affix_level_preserves_requirement_until_removed() {
+        let mut d = sample("RARE", json!([{
+            "type": "Prefix", "group": "Life", "value": 1.0, "roll": 0.1, "perfectRollValue": 2.0
+        }]));
+        d.item.level_req = 57;
+        d.char_level = Some(50);
+        d.pool.retain(|m| m.level <= 10);
+
+        let r = analyze(&d, &Options::default());
+        for id in ["divine", "exalt-Normal"] {
+            let strategy = r.strategies.iter().find(|s| s.id == id).unwrap();
+            assert_eq!((strategy.max_level_req, strategy.p_level_risk), (57, Some(1.0)));
+        }
+        let chaos = r.strategies.iter().find(|s| s.id == "chaos").unwrap();
+        assert_eq!((chaos.max_level_req, chaos.p_level_risk), (20, Some(0.0)));
+
+        d.affixes[0].fractured = true;
+        let r = analyze(&d, &Options::default());
+        let chaos = r.strategies.iter().find(|s| s.id == "chaos").unwrap();
+        assert_eq!((chaos.max_level_req, chaos.p_level_risk), (57, Some(1.0)));
+    }
+
+    #[test]
     fn exalt_targets_require_an_applicable_currency_and_positive_odds() {
         let mut d = sample("RARE", json!([
             { "type": "Prefix", "group": "Existing1" }, { "type": "Prefix", "group": "Existing2" },
@@ -1534,7 +1568,9 @@ mod tests {
         opts.rates.insert("base:rare:lizardscale-boots:80".into(), 12.0);
         let r = analyze(&d, &opts);
         let exalt = r.strategies.iter().find(|s| s.id == "exalt-Normal").unwrap();
-        assert_eq!(exalt.total_to_finish_ex, Some((exalt.cost_ex + 12.0) / exalt.p_excellent));
+        assert!(exalt.p_excellent > 0.0 && exalt.p_excellent < 1.0);
+        let currency = exalt.cost_to_finish_ex.unwrap();
+        assert_eq!(exalt.total_to_finish_ex, Some(currency + 12.0 * (1.0 / exalt.p_excellent - 1.0)));
         let divine = r.strategies.iter().find(|s| s.id == "divine").unwrap();
         assert!(divine.cost_to_finish_ex.is_some());
         assert_eq!(divine.cost_to_finish_ex, divine.total_to_finish_ex);
