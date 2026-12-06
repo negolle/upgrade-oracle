@@ -1,24 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KEEP_FLIPS, loadFlips, markSold, markUnsold, registerFlip, saveFlips, summarizeMarkets, type FlipDraft } from "./flips.ts";
+import { FLIPS_PAGE_SIZE, flipDateInput, loadFlips, markSold, markUnsold, registerFlip, saveFlips, summarizeMarkets, type FlipDraft } from "./flips.ts";
 
 const draft: FlipDraft = {
   opportunityKey: "buy:listing-1", itemId: "rune", name: "Runa", kind: "buyLow", league: "Liga",
   units: 5, costEx: 20, expectedEx: 35,
 };
 
-test("registra compras do mesmo anúncio separadamente e limita o histórico", () => {
+test("registra compras do mesmo anúncio separadamente e preserva negócios antigos", () => {
   const first = registerFlip([], draft, "first", 100);
   assert.deepEqual(first, [{ ...draft, id: "first", boughtAt: 100, status: "pending" }]);
 
   let history = first;
-  for (let i = 0; i < KEEP_FLIPS; i++) {
+  for (let i = 0; i < FLIPS_PAGE_SIZE; i++) {
     history = registerFlip(history, draft, `flip-${i}`, 101 + i);
   }
   assert.equal(first.length, 1);
-  assert.equal(history.length, KEEP_FLIPS);
-  assert.equal(history[0].id, `flip-${KEEP_FLIPS - 1}`);
-  assert.equal(history[KEEP_FLIPS - 1].id, "flip-0");
+  assert.equal(history.length, FLIPS_PAGE_SIZE + 1);
+  assert.equal(history[0].id, `flip-${FLIPS_PAGE_SIZE - 1}`);
+  assert.equal(history.at(-1)?.id, "first");
+});
+
+test("calcula o tempo de revenda pelas datas informadas e rejeita venda anterior à compra", () => {
+  const bought = new Date("2026-12-06T14:00").getTime();
+  const sold = new Date("2026-12-06T18:00").getTime();
+  assert.equal(flipDateInput(bought), "2026-12-06T14:00");
+  assert.equal(flipDateInput(sold), "2026-12-06T18:00");
+  const history = registerFlip([], draft, "first", bought);
+  assert.equal(markSold(history, "first", 35, bought - 60_000), history);
+  assert.equal(summarizeMarkets(markSold(history, "first", 35, sold))[0].averageTimeMs, 4 * 60 * 60_000);
 });
 
 test("guarda o valor e a data da venda e encerra negócios sem sobrescrever desfechos", () => {
@@ -64,12 +74,16 @@ test("persiste por liga e aceita um histórico vazio ou inválido", () => {
     value: { getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value) },
   });
   try {
-    const history = registerFlip([], draft, "first", 100);
+    const history = Array.from({ length: FLIPS_PAGE_SIZE + 2 }, (_, i) => registerFlip([], draft, `flip-${i}`, i)[0]);
+    const sold = markSold(history, `flip-${FLIPS_PAGE_SIZE}`, 35, 500);
     const other = registerFlip([], { ...draft, league: "Outra liga" }, "second", 200);
-    saveFlips(draft.league, [...history, ...other]);
+    saveFlips(draft.league, [...sold, ...other]);
     assert.deepEqual(loadFlips("Outra liga"), []);
     saveFlips("Outra liga", other);
-    assert.deepEqual(loadFlips(draft.league), history);
+    const loaded = loadFlips(draft.league);
+    assert.deepEqual(loaded, sold);
+    assert.equal(summarizeMarkets(loaded)[0].profitEx, 15);
+    assert.equal(markSold(loaded, `flip-${FLIPS_PAGE_SIZE + 1}`, 40, 600).at(-1)?.status, "sold");
     assert.deepEqual(loadFlips("Outra liga"), other);
     for (const key of storage.keys()) storage.set(key, "{");
     assert.deepEqual(loadFlips(draft.league), []);

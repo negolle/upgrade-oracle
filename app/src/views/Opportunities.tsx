@@ -8,7 +8,7 @@ import {
   type BulkItem, type Deal, type FlipEvent, type FlipKind, type FlipOptions, type Opportunity,
 } from "../lib/flip";
 import { CURRENCY_LABELS } from "../lib/format";
-import { loadFlips, markSold, markUnsold, registerFlip, saveFlips, summarizeMarkets, type Flip, type FlipDraft } from "../lib/flips";
+import { FLIPS_PAGE_SIZE, flipDateInput, loadFlips, markSold, markUnsold, registerFlip, saveFlips, summarizeMarkets, type Flip, type FlipDraft } from "../lib/flips";
 import { Glyph, Silhouette } from "../ui/icons";
 
 type Filter = "all" | FlipKind;
@@ -155,7 +155,9 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
 
   function updateFlips(league: string, update: (history: Flip[]) => Flip[]) {
     try {
-      const next = update(loadFlips(league));
+      const history = loadFlips(league);
+      const next = update(history);
+      if (next === history) return false;
       saveFlips(league, next);
       setSavedFlips({ league, history: next });
       return true;
@@ -164,8 +166,9 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
     }
   }
 
-  function recordResale(draft: FlipDraft) {
-    const saved = updateFlips(draft.league, (history) => registerFlip(history, draft, crypto.randomUUID(), Date.now()));
+  function recordResale(draft: FlipDraft, boughtAt: number) {
+    if (!Number.isFinite(boughtAt)) return false;
+    const saved = updateFlips(draft.league, (history) => registerFlip(history, draft, crypto.randomUUID(), boughtAt));
     if (saved) {
       setResaleDraft(null);
       setResaleSaved(true);
@@ -173,10 +176,10 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
     return saved;
   }
 
-  function resolveResale(flip: Flip, receivedEx: number | null) {
-    return updateFlips(flip.league, (history) => receivedEx === null
+  function resolveResale(flip: Flip, sale: ResaleSale | null) {
+    return updateFlips(flip.league, (history) => sale === null
       ? markUnsold(history, flip.id)
-      : markSold(history, flip.id, receivedEx, Date.now()));
+      : markSold(history, flip.id, sale.receivedEx, sale.soldAt));
   }
 
   return (
@@ -309,7 +312,7 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
         {error && <span className="error">{error}</span>}
       </section>
 
-      <ResaleHistory league={league} history={history} onResolve={resolveResale} />
+      <ResaleHistory key={league} league={league} history={history} onResolve={resolveResale} />
 
       <section className="panel flip-list">
         <header className="panel-head">
@@ -365,7 +368,7 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
 
 function ResaleForm({ draft, onSave, onCancel }: {
   draft: FlipDraft;
-  onSave: (draft: FlipDraft) => boolean;
+  onSave: (draft: FlipDraft, boughtAt: number) => boolean;
   onCancel: () => void;
 }) {
   const [error, setError] = useState(false);
@@ -375,13 +378,17 @@ function ResaleForm({ draft, onSave, onCancel }: {
       const fields = new FormData(e.currentTarget);
       setError(!onSave({
         ...draft, units: Number(fields.get("units")), costEx: Number(fields.get("cost")), expectedEx: Number(fields.get("expected")),
-      }));
+      }, new Date(String(fields.get("boughtAt"))).getTime()));
     }}>
       <b>{draft.name} <span className="muted small">· {draft.league}</span></b>
       <div className="resale-fields">
         <ResaleField label="Quantidade" name="units" value={draft.units} min={1} step={1} focus />
         <ResaleField label="Pago no total (ex)" name="cost" value={draft.costEx} />
         <ResaleField label="Venda esperada (ex)" name="expected" value={draft.expectedEx} />
+        <label className="field">
+          <span className="field-label">Data e hora da compra</span>
+          <input type="datetime-local" name="boughtAt" defaultValue={flipDateInput()} required />
+        </label>
         <button className="btn small" type="submit">Registrar</button>
         <button className="link" type="button" onClick={onCancel}>Cancelar</button>
       </div>
@@ -413,11 +420,14 @@ function resaleTime(ms: number) {
   return `${num(minutes / 1440, 1)} d`;
 }
 
+type ResaleSale = { receivedEx: number; soldAt: number };
+
 function ResaleHistory({ league, history, onResolve }: {
   league: string;
   history: Flip[];
-  onResolve: (flip: Flip, receivedEx: number | null) => boolean;
+  onResolve: (flip: Flip, sale: ResaleSale | null) => boolean;
 }) {
+  const [limit, setLimit] = useState(FLIPS_PAGE_SIZE);
   const ordered = useMemo(() => [...history].sort((a, b) =>
     Number(b.status === "pending") - Number(a.status === "pending") || b.boughtAt - a.boughtAt), [history]);
   const markets = useMemo(() => summarizeMarkets(history), [history]);
@@ -441,15 +451,18 @@ function ResaleHistory({ league, history, onResolve }: {
           </ul>
           <h4>Negócios</h4>
           <ul className="resale-list">
-            {ordered.map((flip) => <ResaleRow key={flip.id} flip={flip} onResolve={onResolve} />)}
+            {ordered.slice(0, limit).map((flip) => <ResaleRow key={flip.id} flip={flip} onResolve={onResolve} />)}
           </ul>
+          {ordered.length > limit && (
+            <button type="button" className="link" onClick={() => setLimit((n) => n + FLIPS_PAGE_SIZE)}>Mostrar mais negócios</button>
+          )}
         </>
       ) : <p className="muted small">Nenhuma revenda registrada nesta liga.</p>}
     </details>
   );
 }
 
-function ResaleRow({ flip, onResolve }: { flip: Flip; onResolve: (flip: Flip, receivedEx: number | null) => boolean }) {
+function ResaleRow({ flip, onResolve }: { flip: Flip; onResolve: (flip: Flip, sale: ResaleSale | null) => boolean }) {
   const [selling, setSelling] = useState(false);
   const [error, setError] = useState(false);
   return (
@@ -468,9 +481,19 @@ function ResaleRow({ flip, onResolve }: { flip: Flip; onResolve: (flip: Flip, re
         selling ? (
           <form className="resale-fields" onSubmit={(e) => {
             e.preventDefault();
-            setError(!onResolve(flip, Number(new FormData(e.currentTarget).get("received"))));
+            const fields = new FormData(e.currentTarget);
+            const date = String(fields.get("soldAt"));
+            setError(!onResolve(flip, {
+              receivedEx: Number(fields.get("received")),
+              soldAt: date === flipDateInput(flip.boughtAt) ? flip.boughtAt : new Date(date).getTime(),
+            }));
           }}>
             <ResaleField label="Recebido (ex)" name="received" focus />
+            <label className="field">
+              <span className="field-label">Data e hora da venda</span>
+              <input type="datetime-local" name="soldAt" min={flipDateInput(flip.boughtAt)}
+                defaultValue={flipDateInput(Math.max(Date.now(), flip.boughtAt))} required />
+            </label>
             <button className="btn small" type="submit">Confirmar venda</button>
             <button className="link" type="button" onClick={() => { setSelling(false); setError(false); }}>Cancelar</button>
           </form>

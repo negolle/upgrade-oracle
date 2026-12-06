@@ -16,14 +16,21 @@ export type Flip = FlipDraft & { id: string; boughtAt: number } & (
   | { status: "sold"; receivedEx: number; soldAt: number }
 );
 
-export const KEEP_FLIPS = 200;
+export const FLIPS_PAGE_SIZE = 200;
+
+export function flipDateInput(timestamp = Date.now()): string {
+  const date = new Date(timestamp);
+  return new Date(timestamp - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
 
 export function registerFlip(history: Flip[], draft: FlipDraft, id: string, boughtAt: number): Flip[] {
   const flip: Flip = { ...draft, id, boughtAt, status: "pending" };
-  return [flip, ...history].slice(0, KEEP_FLIPS);
+  return [flip, ...history];
 }
 
 export function markSold(history: Flip[], id: string, receivedEx: number, soldAt: number): Flip[] {
+  const flip = history.find((entry) => entry.id === id);
+  if (flip?.status !== "pending" || !Number.isFinite(soldAt) || soldAt < flip.boughtAt) return history;
   return history.map((flip) => flip.id === id && flip.status === "pending"
     ? { ...flip, status: "sold", receivedEx, soldAt }
     : flip);
@@ -63,12 +70,12 @@ function flipsKey(league: string) {
 export function loadFlips(league: string): Flip[] {
   try {
     const saved = JSON.parse(localStorage.getItem(flipsKey(league)) ?? "[]");
-    return Array.isArray(saved) ? saved.filter((flip) => flip?.league === league).slice(0, KEEP_FLIPS) : [];
+    return Array.isArray(saved) ? saved.filter((flip) => flip?.league === league) : [];
   } catch {
     return [];
   }
 }
 
 export function saveFlips(league: string, history: Flip[]) {
-  localStorage.setItem(flipsKey(league), JSON.stringify(history.filter((flip) => flip.league === league).slice(0, KEEP_FLIPS)));
+  localStorage.setItem(flipsKey(league), JSON.stringify(history.filter((flip) => flip.league === league)));
 }
