@@ -8,6 +8,7 @@ import {
   type BulkItem, type Deal, type FlipEvent, type FlipKind, type FlipOptions, type Opportunity,
 } from "../lib/flip";
 import { CURRENCY_LABELS } from "../lib/format";
+import { loadFlips, markSold, markUnsold, registerFlip, saveFlips, summarizeMarkets, type Flip, type FlipDraft } from "../lib/flips";
 import { Glyph, Silhouette } from "../ui/icons";
 
 type Filter = "all" | FlipKind;
@@ -30,6 +31,10 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
   const [filter, setFilter] = useState<Filter>("all");
   const [pin, setPin] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
+  const [resaleDraft, setResaleDraft] = useState<FlipDraft | null>(null);
+  const [resaleSaved, setResaleSaved] = useState(false);
+  const [savedFlips, setSavedFlips] = useState<{ league: string; history: Flip[] } | null>(null);
+  const history = useMemo(() => savedFlips?.league === league ? savedFlips.history : loadFlips(league), [league, savedFlips]);
 
   useEffect(() => saveOptions(opts), [opts]);
   useEffect(() => {
@@ -138,6 +143,41 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
   const kinds = (Object.keys(KIND_SHORT) as FlipKind[]).filter((k) => counts[k]);
   const source = currentScan?.source;
   const divineEx = source?.divineEx ?? null;
+
+  function editResale(o: Opportunity) {
+    if (!currentScan) return;
+    setResaleSaved(false);
+    setResaleDraft({
+      opportunityKey: o.key, itemId: o.itemId, name: o.name, kind: o.kind, league: currentScan.league,
+      units: o.units, costEx: o.costEx, expectedEx: o.unitSellEx * o.units,
+    });
+  }
+
+  function updateFlips(league: string, update: (history: Flip[]) => Flip[]) {
+    try {
+      const next = update(loadFlips(league));
+      saveFlips(league, next);
+      setSavedFlips({ league, history: next });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function recordResale(draft: FlipDraft) {
+    const saved = updateFlips(draft.league, (history) => registerFlip(history, draft, crypto.randomUUID(), Date.now()));
+    if (saved) {
+      setResaleDraft(null);
+      setResaleSaved(true);
+    }
+    return saved;
+  }
+
+  function resolveResale(flip: Flip, receivedEx: number | null) {
+    return updateFlips(flip.league, (history) => receivedEx === null
+      ? markUnsold(history, flip.id)
+      : markSold(history, flip.id, receivedEx, Date.now()));
+  }
 
   return (
     <div className="flip">
@@ -269,6 +309,8 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
         {error && <span className="error">{error}</span>}
       </section>
 
+      <ResaleHistory league={league} history={history} onResolve={resolveResale} />
+
       <section className="panel flip-list">
         <header className="panel-head">
           <h3>Oportunidades</h3>
@@ -278,6 +320,11 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
             <button className="link" onClick={() => setScan((s) => s && { ...s, found: {} })}>Limpar</button>
           )}
         </header>
+        {resaleDraft && (
+          <ResaleForm key={`${resaleDraft.league}:${resaleDraft.opportunityKey}`} draft={resaleDraft}
+            onSave={recordResale} onCancel={() => setResaleDraft(null)} />
+        )}
+        <div role="status" className="muted small">{resaleSaved && "Revenda registrada."}</div>
         {list.length > 0 && (
           <nav className="subtabs" role="tablist">
             <button role="tab" aria-selected={activeFilter === "all"} className={activeFilter === "all" ? "on" : ""} onClick={() => setFilter("all")}>
@@ -293,7 +340,8 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
         {shown.length > 0 ? (
           <ol className="results">
             {shown.map((o, i) => (
-              <OppRow key={o.key} o={o} top={i === 0 && activeFilter === "all"} divineEx={o.divineEx} copied={copied} onCopy={copy} />
+              <OppRow key={o.key} o={o} top={i === 0 && activeFilter === "all"} divineEx={o.divineEx} copied={copied}
+                onCopy={copy} onResale={editResale} />
             ))}
           </ol>
         ) : (
@@ -312,6 +360,130 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
         </p>
       </section>
     </div>
+  );
+}
+
+function ResaleForm({ draft, onSave, onCancel }: {
+  draft: FlipDraft;
+  onSave: (draft: FlipDraft) => boolean;
+  onCancel: () => void;
+}) {
+  const [error, setError] = useState(false);
+  return (
+    <form className="resale-entry" onSubmit={(e) => {
+      e.preventDefault();
+      const fields = new FormData(e.currentTarget);
+      setError(!onSave({
+        ...draft, units: Number(fields.get("units")), costEx: Number(fields.get("cost")), expectedEx: Number(fields.get("expected")),
+      }));
+    }}>
+      <b>{draft.name} <span className="muted small">· {draft.league}</span></b>
+      <div className="resale-fields">
+        <ResaleField label="Quantidade" name="units" value={draft.units} min={1} step={1} focus />
+        <ResaleField label="Pago no total (ex)" name="cost" value={draft.costEx} />
+        <ResaleField label="Venda esperada (ex)" name="expected" value={draft.expectedEx} />
+        <button className="btn small" type="submit">Registrar</button>
+        <button className="link" type="button" onClick={onCancel}>Cancelar</button>
+      </div>
+      {error && <span role="alert" className="error">Não foi possível guardar a revenda.</span>}
+    </form>
+  );
+}
+
+function ResaleField({ label, name, value, min = 0, step = "any", focus }: {
+  label: string; name: string; value?: number; min?: number; step?: number | "any"; focus?: boolean;
+}) {
+  return (
+    <label className="field">
+      <span className="field-label">{label}</span>
+      <span className="num-input">
+        <input type="number" name={name} min={min} step={step} defaultValue={value} required autoFocus={focus} />
+      </span>
+    </label>
+  );
+}
+
+const resaleDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
+
+function resaleTime(ms: number) {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "< 1 min";
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 1440) return `${num(minutes / 60, 1)} h`;
+  return `${num(minutes / 1440, 1)} d`;
+}
+
+function ResaleHistory({ league, history, onResolve }: {
+  league: string;
+  history: Flip[];
+  onResolve: (flip: Flip, receivedEx: number | null) => boolean;
+}) {
+  const ordered = useMemo(() => [...history].sort((a, b) =>
+    Number(b.status === "pending") - Number(a.status === "pending") || b.boughtAt - a.boughtAt), [history]);
+  const markets = useMemo(() => summarizeMarkets(history), [history]);
+
+  return (
+    <details className="panel resale-history">
+      <summary>Minhas revendas <span className="muted small">· {league} · {history.length}</span></summary>
+      {history.length ? (
+        <>
+          <h4>Por mercado</h4>
+          <ul className="resale-list">
+            {markets.map((market) => (
+              <li className="resale-entry" key={market.itemId}>
+                <b>{market.name}</b>
+                <span className="muted small">
+                  Lucro real {num(market.profitEx, 2)} ex · Média por venda {market.averageProfitEx === null ? "—" : `${num(market.averageProfitEx, 2)} ex`}
+                  {" · "}Tempo médio {market.averageTimeMs === null ? "—" : resaleTime(market.averageTimeMs)} · {market.unsold} sem venda
+                </span>
+              </li>
+            ))}
+          </ul>
+          <h4>Negócios</h4>
+          <ul className="resale-list">
+            {ordered.map((flip) => <ResaleRow key={flip.id} flip={flip} onResolve={onResolve} />)}
+          </ul>
+        </>
+      ) : <p className="muted small">Nenhuma revenda registrada nesta liga.</p>}
+    </details>
+  );
+}
+
+function ResaleRow({ flip, onResolve }: { flip: Flip; onResolve: (flip: Flip, receivedEx: number | null) => boolean }) {
+  const [selling, setSelling] = useState(false);
+  const [error, setError] = useState(false);
+  return (
+    <li className="resale-entry">
+      <b>{num(flip.units)} × {flip.name}</b>
+      <span className="muted small">
+        {KIND_SHORT[flip.kind]} · Compra {resaleDate.format(flip.boughtAt)} · Pago {num(flip.costEx, 2)} ex · Previsto {num(flip.expectedEx, 2)} ex
+      </span>
+      {flip.status === "sold" && (
+        <span className="small">
+          Vendido em {resaleDate.format(flip.soldAt)} · Recebido {num(flip.receivedEx, 2)} ex · Lucro {num(flip.receivedEx - flip.costEx, 2)} ex
+        </span>
+      )}
+      {flip.status === "unsold" && <span className="small">Não vendeu</span>}
+      {flip.status === "pending" && (
+        selling ? (
+          <form className="resale-fields" onSubmit={(e) => {
+            e.preventDefault();
+            setError(!onResolve(flip, Number(new FormData(e.currentTarget).get("received"))));
+          }}>
+            <ResaleField label="Recebido (ex)" name="received" focus />
+            <button className="btn small" type="submit">Confirmar venda</button>
+            <button className="link" type="button" onClick={() => { setSelling(false); setError(false); }}>Cancelar</button>
+          </form>
+        ) : (
+          <div className="resale-fields">
+            <span className="muted small">Pendente</span>
+            <button className="link" onClick={() => { setSelling(true); setError(false); }}>Vendi</button>
+            <button className="link" onClick={() => setError(!onResolve(flip, null))}>Não vendeu</button>
+          </div>
+        )
+      )}
+      {error && <span role="alert" className="error">Não foi possível atualizar a revenda.</span>}
+    </li>
   );
 }
 
@@ -369,13 +541,14 @@ function Amount({ amount, currency, names }: { amount: number; currency: string;
 const STATUS_LABEL: Record<string, string> = { online: "online", afk: "ausente", offline: "offline" };
 
 function OppRow({
-  o, top, divineEx, copied, onCopy,
+  o, top, divineEx, copied, onCopy, onResale,
 }: {
   o: Opportunity;
   top: boolean;
   divineEx: number | null;
   copied: string | null;
   onCopy: (text: string, key: string) => void;
+  onResale: (opportunity: Opportunity) => void;
 }) {
   const uniqueArt = useArt({ name: o.name, base: o.baseType ?? "", rarity: "unique" });
   const art = o.kind === "unique" ? uniqueArt : artUrl(o.art);
@@ -423,6 +596,7 @@ function OppRow({
           {num(o.marginPct)}% sobre {fmtEx(o.costEx, divineEx).amount} {CURRENCY_LABELS[fmtEx(o.costEx, divineEx).cur]}
         </span>
         <span className="opp-actions">
+          <button className="link" onClick={() => onResale(o)}>Fiz essa</button>
           {o.buy?.whisper && o.kind !== "sellHigh" && (
             <button className="btn small" onClick={() => onCopy(o.buy!.whisper!, `${o.key}:buy`)}>
               {copied === `${o.key}:buy` ? "Copiado!" : "Copiar compra"}
