@@ -143,6 +143,13 @@ function EquipCard({ state }: { state: Reading }) {
     return <Card label="Equipar?"><Loading text="simulando no PoB…" /></Card>;
   }
   const c = r.engine.current;
+  if (r.engine.item.unidentified)
+    return (
+      <Card label="Equipar?" cls="off">
+        <span className="sum-v">–</span>
+        <span className="sum-s muted">não identificado</span>
+      </Card>
+    );
   if (!r.engine.buildLoaded || !c)
     return (
       <Card label="Equipar?" cls="off">
@@ -180,6 +187,13 @@ function CraftCard({ state }: { state: Reading }) {
       <Card label="Craft" cls="off">
         <span className="sum-v">–</span>
         <span className="sum-s muted">{r.engine.item.rarity === "UNIQUE" ? "único: sem craft" : "não aceita moedas"}</span>
+      </Card>
+    );
+  if (r.engine.item.unidentified)
+    return (
+      <Card label="Craft" cls="off">
+        <span className="sum-v">–</span>
+        <span className="sum-s muted">identifique antes</span>
       </Card>
     );
   const best = r.report.tips.find((t) => t.kind === "best");
@@ -257,7 +271,8 @@ function Advice({ result, price, loading }: { result?: OracleResult; price: Pric
     const unchecked = [
       ex == null && "o preço",
       !c && (result?.engine.buildLoaded ? "a comparação com a sua build" : "a comparação com a sua build (importe a build)"),
-      !result?.report && "o craft",
+      // Único não tem relatório de craft por desenho: não é algo que faltou conferir.
+      !result?.report && result?.engine.item.rarity !== "UNIQUE" && "o craft",
     ].filter((x): x is string => !!x);
     opts.push(
       unchecked.length
