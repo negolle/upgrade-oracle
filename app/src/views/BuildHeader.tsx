@@ -42,32 +42,35 @@ export function BuildHeader({ build, onChangeBuild }: { build: BuildSummary; onC
         </button>
       </header>
 
-      <dl className="figures">
-        <Figure label="Vida" value={fmt(s.Life)} cls="life" />
-        <Figure label="Escudo de energia" value={fmt(s.EnergyShield)} cls="es" />
-        <Figure label="DPS" value={fmt(dps)} cls="dps" />
-        <Figure label="Vida efetiva" value={fmt(s.TotalEHP)} cls="ehp" />
-      </dl>
+      <details className="upgrade-detail build-details">
+        <summary>Atributos da build</summary>
+        <dl className="figures">
+          <Figure label="Vida" value={fmt(s.Life)} cls="life" />
+          <Figure label="Escudo de energia" value={fmt(s.EnergyShield)} cls="es" />
+          <Figure label="DPS" value={fmt(dps)} cls="dps" />
+          <Figure label="Vida efetiva" value={fmt(s.TotalEHP)} cls="ehp" />
+        </dl>
 
-      <div className="resists">
-        <Resist el="fire" label="Fogo" value={s.FireResist} missing={s.MissingFireResist} />
-        <Resist el="cold" label="Frio" value={s.ColdResist} missing={s.MissingColdResist} />
-        <Resist el="lightning" label="Raio" value={s.LightningResist} missing={s.MissingLightningResist} />
-        <Resist el="chaos" label="Caos" value={s.ChaosResist} missing={s.MissingChaosResist} />
-      </div>
-      {build.assumptions && (
-        <p
-          className="muted small sheet-note"
-          title={
-            build.assumptions.adjusted.length
-              ? "A build não mudou isso na aba Configuration do Path of Building, que usa valores de fim de jogo por padrão (-60% e chefe pináculo nível 82). O app usou o ponto da campanha pelo nível do personagem. Para outro cenário, mude na aba Configuration do PoB e salve."
-              : "Valores da aba Configuration do Path of Building."
-          }
-        >
-          {describeAssumptions(build.assumptions)}
-          {build.assumptions.adjusted.length ? " (pelo nível do personagem)" : ""}
-        </p>
-      )}
+        <div className="resists">
+          <Resist el="fire" label="Fogo" value={s.FireResist} missing={s.MissingFireResist} />
+          <Resist el="cold" label="Frio" value={s.ColdResist} missing={s.MissingColdResist} />
+          <Resist el="lightning" label="Raio" value={s.LightningResist} missing={s.MissingLightningResist} />
+          <Resist el="chaos" label="Caos" value={s.ChaosResist} missing={s.MissingChaosResist} />
+        </div>
+        {build.assumptions && (
+          <p
+            className="muted small sheet-note"
+            title={
+              build.assumptions.adjusted.length
+                ? "A build não mudou isso na aba Configuration do Path of Building, que usa valores de fim de jogo por padrão (-60% e chefe pináculo nível 82). O app usou o ponto da campanha pelo nível do personagem. Para outro cenário, mude na aba Configuration do PoB e salve."
+                : "Valores da aba Configuration do Path of Building."
+            }
+          >
+            {describeAssumptions(build.assumptions)}
+            {build.assumptions.adjusted.length ? " (pelo nível do personagem)" : ""}
+          </p>
+        )}
+      </details>
     </section>
   );
 }

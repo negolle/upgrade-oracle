@@ -1,5 +1,5 @@
 import { brokenTargets, summarizePlan, TARGET_LABEL, type Plan, type Ranked, type Targets, type TargetStats } from "./rank.ts";
-import { fmtNum, formatPrice, SLOT_LABELS } from "./format.ts";
+import { fmtDiv, fmtNum, formatPrice, SLOT_LABELS } from "./format.ts";
 import { parseItemText } from "./item.ts";
 
 export interface PurchaseSim extends TargetStats {
@@ -20,7 +20,7 @@ export interface PurchaseValidation {
 }
 
 export function formatPurchasePlan({ plan, result }: NonNullable<PurchaseValidation["validated"]>, league: string, divineEx: number) {
-  const total = plan.costDiv >= 1 ? `${fmtNum(plan.costDiv)} div` : `${fmtNum(plan.costDiv * divineEx)} ex`;
+  const total = fmtDiv(plan.costDiv, divineEx);
   const signedPercent = (v: number) => `${v > 0 ? "+" : ""}${fmtNum(v, 1)}%`;
   const heading = [
     `Plano validado no PoB · ${league}`,

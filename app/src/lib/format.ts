@@ -69,3 +69,7 @@ export function formatPrice(u: Upgrade): string {
   const cur = CURRENCY_LABELS[u.priceCurrency] ?? u.priceCurrency;
   return `${formatPriceAmount(u.priceAmount)} ${cur}`;
 }
+
+export function fmtDiv(div: number, divineEx: number): string {
+  return div >= 1 ? `${fmtNum(div)} div` : `${fmtNum(div * divineEx)} ex`;
+}

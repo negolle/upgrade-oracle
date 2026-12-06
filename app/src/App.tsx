@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AnalysisOptions, BuildSummary, PobBuild, Progress, Upgrade } from "./lib/types";
-import { SEARCHABLE, SLOT_LABELS } from "./lib/format";
+import { SEARCHABLE, SLOT_LABELS, fmtDiv, fmtNum } from "./lib/format";
 import { UpdateBanner } from "./UpdateBanner";
 import { ImportPanel } from "./views/ImportPanel";
 import { PaperDoll, type SlotState } from "./views/PaperDoll";
 import { BuildHeader } from "./views/BuildHeader";
-import { UpgradeList, fmtDiv } from "./views/Upgrades";
+import { UpgradeList, UpgradeNotice } from "./views/Upgrades";
 import { ItemOracle } from "./views/ItemOracle";
 import { Opportunities } from "./views/Opportunities";
 import { useOracle } from "./lib/oracle";
@@ -31,6 +31,7 @@ type View = "upgrades" | "oracle" | "flip";
 // Keep the doll's slot order when listing slots elsewhere.
 const SLOT_ORDER = SEARCHABLE;
 const NO_RATES: Record<string, number> = {};
+const NO_HISTORY: PricePoint[] = [];
 
 function App() {
   const [view, setView] = useState<View>("upgrades");
@@ -378,8 +379,9 @@ function App() {
   const plan = useMemo(() => bestPlan(ranked, planBudget, targets), [ranked, planBudget, targets]);
   // Price history per slot: each finished search adds a point (cheapest upgrade, biggest gain).
   const histKey = build ? historyKey(league, build) : null;
-  const [history, setHistory] = useState<PricePoint[]>([]);
-  useEffect(() => setHistory(histKey ? loadHistory(histKey) : []), [histKey]);
+  const [historyState, setHistory] = useState<{ key: string; points: PricePoint[] } | null>(null);
+  const history = historyState?.key === histKey ? historyState.points : NO_HISTORY;
+  useEffect(() => setHistory(histKey ? { key: histKey, points: loadHistory(histKey) } : null), [histKey]);
   useEffect(() => {
     const setup = searchSetup.current;
     searchSetup.current = null;
@@ -397,7 +399,7 @@ function App() {
         const priority = rankUpgrades(fresh, { ...setup.rank, sort: "value" });
         const h = addPoints(loadHistory(setup.histKey), withSearchPriority(points, [...complete], priority, now, setup.label, setup.priority), now);
         saveHistory(setup.histKey, h);
-        if (setup.histKey === histKey) setHistory(h);
+        if (setup.histKey === histKey) setHistory({ key: histKey, points: h });
       }
     }
     // Only the end of a search records; the list re-sorting afterwards does not.
@@ -430,6 +432,7 @@ function App() {
   const completedSlots = useMemo(() => new Set(Object.keys(slotStatus).filter((slot) => slotStatus[slot].state === "done")), [slotStatus]);
   const completed = tracked.filter((t) => t.state === "done").length;
   const finished = completed + tracked.filter((t) => t.state === "error").length;
+  const cached = tracked.filter((t) => t.cached).length;
   const current = Object.entries(slotStatus).find(([, v]) => v.state === "running");
 
   function changeLeague(next: string) {
@@ -562,76 +565,80 @@ function App() {
 
               {build && (
                 <section className="ritual panel">
-                  <div className="ritual-row presets" role="radiogroup" aria-label="Foco">
-                    <span className="field-label">Foco</span>
-                    {PRESETS.map((p) => (
-                      <button
-                        key={p.id}
-                        role="radio"
-                        aria-checked={preset === p.id}
-                        className={`btn small ${preset === p.id ? "on" : "ghost"}`}
-                        title={p.title}
-                        disabled={running || !!importing || presetBusy}
-                        onClick={() => applyPreset(p)}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="ritual-row">
-                    <label className="field">
-                      <span className="field-label">Liga</span>
-                      <select value={league} onChange={(e) => changeLeague(e.target.value)} disabled={running}>
-                        {leagues.map((l) => (
-                          <option key={l}>{l}</option>
+                  <details className="upgrade-detail search-settings">
+                    <summary>Configurar busca <span className="muted">· {league} · {PRESETS.find((p) => p.id === preset)?.label}
+                      {itemBudget > 0 && <> · até {fmtDiv(itemBudget, divineEx)} por item</>}
+                    </span></summary>
+                    <div className="search-fields detail-body">
+                      <div className="ritual-row presets" role="radiogroup" aria-label="Foco">
+                        <span className="field-label">Foco</span>
+                        {PRESETS.map((p) => (
+                          <button
+                            key={p.id}
+                            role="radio"
+                            aria-checked={preset === p.id}
+                            className={`btn small ${preset === p.id ? "on" : "ghost"}`}
+                            title={p.title}
+                            disabled={running || !!importing || presetBusy}
+                            onClick={() => applyPreset(p)}
+                          >
+                            {p.label}
+                          </button>
                         ))}
-                      </select>
-                    </label>
-                    <Weight label="Peso do dano" icon={<Glyph.Dps />} value={dpsWeight} onChange={setDpsWeight} cls="dps" />
-                    <Weight label="Peso da defesa" icon={<Glyph.Ehp />} value={ehpWeight} onChange={setEhpWeight} cls="def" />
-                  </div>
-                  <div className="ritual-row">
-                    <NumField
-                      label="Orçamento"
-                      hint="0 = sem limite"
-                      suffix="div"
-                      value={budgetDiv}
-                      onChange={setBudgetDiv}
-                      disabled={running}
-                    />
-                    <NumField label="Ganho mínimo" suffix="%" value={minGain} onChange={setMinGain} />
-                    <span className="muted small budget-hint">
-                      A busca traz os upgrades mais baratos, os itens fortes e os excelentes de cada espaço até o orçamento,
-                      e a lista mostra só os que ganham pelo menos {minGain}%.
-                    </span>
-                  </div>
-                  <div className="ritual-row">
-                    <NumField label="Carteira" hint="divines que você tem" suffix="div" value={walletDivines} onChange={setWalletDivines} />
-                    <NumField label="Exalts" hint="que você tem" suffix="ex" value={walletExalts} onChange={setWalletExalts} />
-                    <NumField label="Chaos" hint="que você tem" suffix="c" value={walletChaos} onChange={setWalletChaos} />
-                    <span className="muted small budget-hint">
-                      {walletTotal > 0
-                        ? `Busca até ${fmtDiv(itemBudget, divineEx)} por item. Plano até ${fmtDiv(walletTotal, divineEx)} no total.`
-                        : "Preencha o que você tem e a melhor compra cabe na carteira (com tudo em 0, usa o orçamento)."}
-                    </span>
-                  </div>
-                  <div className="ritual-row">
-                    <NumField label="Vida mínima" hint="0 = sem meta" suffix="" value={lifeGoal} onChange={setLifeGoal} />
-                    <NumField label="Escudo mínimo" hint="0 = sem meta" suffix="" value={esGoal} onChange={setEsGoal} />
-                    <NumField label="Res. caos mínima" hint="0 = sem meta" suffix="%" value={chaosGoal} onChange={setChaosGoal} />
-                    <span className="muted small budget-hint">
-                      Metas de defesa: itens que deixariam a build abaixo delas saem da lista, e os que aproximam de uma meta
-                      ainda não alcançada ganham um aviso.
-                      {build && ` Agora: ${Math.round(build.stats.Life ?? 0)} de vida, ${Math.round(build.stats.EnergyShield ?? 0)} de escudo, ${Math.round(build.stats.ChaosResist ?? 0)}% de caos.`}
-                    </span>
-                  </div>
-                  {ratesInfo && (
-                    <span className={`rates-line small ${ratesInfo.source === "tabela" ? "warn" : "muted"}`} title={ratesInfo.error ?? undefined}>
-                      {ratesInfo.source === "tabela"
-                        ? "Sem preços do poe.ninja agora: preços em exalts pela tabela aproximada."
-                        : <>Cotação {SOURCE_LABEL[ratesInfo.source] ?? ratesInfo.source} {ago(ratesInfo.updatedAt)} · 1 div = {Math.round(ratesInfo.divineInExalted)} ex</>}
-                    </span>
-                  )}
+                      </div>
+                      <div className="ritual-row">
+                        <label className="field">
+                          <span className="field-label">Liga</span>
+                          <select value={league} onChange={(e) => changeLeague(e.target.value)} disabled={running}>
+                            {leagues.map((l) => (
+                              <option key={l}>{l}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <Weight label="Peso do dano" icon={<Glyph.Dps />} value={dpsWeight} onChange={setDpsWeight} cls="dps" />
+                        <Weight label="Peso da defesa" icon={<Glyph.Ehp />} value={ehpWeight} onChange={setEhpWeight} cls="def" />
+                      </div>
+                      <div className="ritual-row">
+                        <NumField
+                          label="Orçamento"
+                          hint="0 = sem limite"
+                          suffix="div"
+                          value={budgetDiv}
+                          onChange={setBudgetDiv}
+                          disabled={running}
+                        />
+                        <NumField label="Ganho mínimo" suffix="%" value={minGain} onChange={setMinGain} />
+                        <span className="muted small budget-hint">
+                          Ganho mínimo de {fmtNum(minGain)}% na lista.
+                        </span>
+                      </div>
+                      <div className="ritual-row">
+                        <NumField label="Carteira" hint="divines que você tem" suffix="div" value={walletDivines} onChange={setWalletDivines} />
+                        <NumField label="Exalts" hint="que você tem" suffix="ex" value={walletExalts} onChange={setWalletExalts} />
+                        <NumField label="Chaos" hint="que você tem" suffix="chaos" value={walletChaos} onChange={setWalletChaos} />
+                        <span className="muted small budget-hint">
+                          {walletTotal > 0
+                            ? `Carteira ≈ ${fmtDiv(walletTotal, divineEx)} no total.`
+                            : "Carteira vazia · usa o orçamento."}
+                        </span>
+                      </div>
+                      <div className="ritual-row">
+                        <NumField label="Vida mínima" hint="0 = sem meta" suffix="" value={lifeGoal} onChange={setLifeGoal} />
+                        <NumField label="Escudo mínimo" hint="0 = sem meta" suffix="" value={esGoal} onChange={setEsGoal} />
+                        <NumField label="Res. caos mínima" hint="0 = sem meta" suffix="%" value={chaosGoal} onChange={setChaosGoal} />
+                        <span className="muted small budget-hint">
+                          Atual · {fmtNum(build.stats.Life ?? 0, 0)} de vida · {fmtNum(build.stats.EnergyShield ?? 0, 0)} de escudo de energia · {fmtNum(build.stats.ChaosResist ?? 0, 0)}% res. caos
+                        </span>
+                      </div>
+                      {ratesInfo && (
+                        <span className={`rates-line small ${ratesInfo.source === "tabela" ? "warn" : "muted"}`} title={ratesInfo.error ?? undefined}>
+                          {ratesInfo.source === "tabela"
+                            ? "Cotação aproximada"
+                            : <>Cotação {SOURCE_LABEL[ratesInfo.source] ?? ratesInfo.source} {ago(ratesInfo.updatedAt)} · 1 div = {fmtNum(ratesInfo.divineInExalted)} ex</>}
+                        </span>
+                      )}
+                    </div>
+                  </details>
                   <div className="ritual-go">
                     {tracked.length > 0 ? (
                       <div className={`progress ${running ? "live" : ""}`}>
@@ -645,7 +652,7 @@ function App() {
                             <><span className="pulse-dot" /> Preparando a busca…</>
                           ) : (
                             <>
-                              Busca encerrada: {visibleCount} upgrade{visibleCount === 1 ? "" : "s"} com os filtros atuais
+                              {visibleCount} upgrade{visibleCount === 1 ? "" : "s"} nos filtros atuais
                               {completed < tracked.length && <> · {completed} de {tracked.length} espaços concluídos</>}
                             </>
                           )}
@@ -654,7 +661,7 @@ function App() {
                       </div>
                     ) : (
                       <span className="muted small go-hint">
-                        O Oráculo busca no trade os espaços marcados no equipamento e simula cada anúncio na sua build.
+                        {selected.length} {selected.length === 1 ? "espaço na busca" : "espaços na busca"}
                       </span>
                     )}
                     {running ? (
@@ -674,10 +681,11 @@ function App() {
                     )}
                   </div>
                   {!running && (suggested || (finished > 0 && selected.length > 0)) && (
-                    <div className="ritual-row">
+                    <div className="search-actions">
+                      {cached > 0 && <UpgradeNotice>Busca em cache · {cached} {cached === 1 ? "espaço" : "espaços"}</UpgradeNotice>}
                       {suggested && (
                         <button className="btn small" disabled={!searchReady} onClick={() => startAnalysis([suggested])}>
-                          Priorizar {SLOT_LABELS[suggested] ?? suggested} · pelo histórico
+                          Priorizar {SLOT_LABELS[suggested] ?? suggested}
                         </button>
                       )}
                       {finished > 0 && selected.length > 0 && (
@@ -688,17 +696,20 @@ function App() {
                     </div>
                   )}
                   {tracked.length > 0 && finished > 0 && (
-                    <ul className="slot-outcomes">
-                      {Object.entries(slotStatus)
-                        .filter(([, v]) => v.state === "done" || v.state === "error")
-                        .map(([slot, v]) => (
-                          <li key={slot} className={v.state}>
-                            <b>{SLOT_LABELS[slot] ?? slot}:</b> {v.checked ? slotOutcome(v.checked, upgradesIn(slot)) : v.message}
-                            {!!v.checked && !!v.message && <>. {v.message}</>}
-                            {v.cached && <> · busca recente</>}
-                          </li>
-                        ))}
-                    </ul>
+                    <details className="upgrade-detail">
+                      <summary>Detalhes da busca{finished > completed && <span className="warn"> · {finished - completed} com erro</span>}</summary>
+                      <ul className="slot-outcomes">
+                        {Object.entries(slotStatus)
+                          .filter(([, v]) => v.state === "done" || v.state === "error")
+                          .map(([slot, v]) => (
+                            <li key={slot} className={v.state}>
+                              <b>{SLOT_LABELS[slot] ?? slot}</b> · {v.checked ? slotOutcome(v.checked, upgradesIn(slot)) : v.message}
+                              {!!v.checked && !!v.message && <>. {v.message}</>}
+                              {v.cached && <> · cache</>}
+                            </li>
+                          ))}
+                      </ul>
+                    </details>
                   )}
                   {error && build && <span className="error">{error}</span>}
                 </section>
@@ -706,6 +717,7 @@ function App() {
 
               {(upgrades.length > 0 || comparison.length > 0 || build?.assumptions?.nextResistancePenalty != null) && (
                 <UpgradeList
+                  key={JSON.stringify([build?.buildId, league, preset])}
                   liveRates={!!ratesInfo && ratesInfo.source !== "tabela"}
                   upgrades={shown}
                   candidates={upgrades}
@@ -741,6 +753,7 @@ function App() {
                   <span className="muted">O Oráculo está consultando o trade. Os resultados aparecem aqui conforme chegam.</span>
                 </section>
               )}
+
 
               <footer className="muted small">
                 This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
