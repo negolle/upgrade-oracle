@@ -28,6 +28,8 @@ use std::time::Duration;
 pub const EXCHANGE_HAIRCUT: f64 = 0.05;
 /// Listings this far below the reference are flagged as possible bait (price fixing).
 const SUSPICIOUS_RATIO: f64 = 0.3;
+/// Cheapest sellers and best buyers paired up when both sides are on the site.
+const CROSS_PAIRS: usize = 3;
 /// Currencies a bulk listing is priced in. Anything else is ignored.
 pub const PAY_WITH: [&str; 3] = ["exalted", "divine", "chaos"];
 
@@ -570,42 +572,58 @@ pub fn bulk_opportunities(
         }
     }
 
-    // Both sides on the site: buy from the cheapest seller, sell to the best buyer.
-    if let (Some(sell), Some(buy)) = (s.first(), b.first()) {
-        if buy.unit_ex > sell.unit_ex {
-            let (so, bo) = (sell.offer, buy.offer);
-            let mut units = (so.lots() * so.give_amount).min(bo.lots() * bo.take_amount);
-            if opts.budget_ex > 0.0 {
-                units = units.min((opts.budget_ex / sell.unit_ex).floor());
-            }
-            // Whole lots on both sides.
-            let buy_lots = (units / so.give_amount).floor();
-            let sell_lots = (buy_lots * so.give_amount / bo.take_amount).floor();
-            let units = sell_lots * bo.take_amount;
-            let buy_lots = (units / so.give_amount).ceil();
-            if units >= 1.0 && buy_lots >= 1.0 {
-                let cost = sell.unit_ex * buy_lots * so.give_amount;
-                let profit = buy.unit_ex * units - cost;
-                let margin = profit / cost;
-                if profit >= opts.min_profit_ex && margin >= min_margin {
-                    let mut opp = base(Kind::Cross, format!("cross:{}:{}", so.listing_id, bo.listing_id));
-                    opp.units = units;
-                    opp.unit_cost_ex = sell.unit_ex;
-                    opp.unit_sell_ex = buy.unit_ex;
-                    opp.cost_ex = cost;
-                    opp.profit_ex = profit;
-                    opp.margin_pct = margin * 100.0;
-                    opp.buy = Some(deal_from_seller(so, buy_lots));
-                    opp.sell = Some(deal_from_buyer(bo, sell_lots));
-                    status_warnings(so, &mut opp.warnings);
-                    status_warnings(bo, &mut opp.warnings);
-                    suspicious(sell.unit_ex, &mut opp.warnings);
-                    opp.warnings.push("combine com o comprador antes de comprar: ele pode já ter fechado".into());
-                    out.push(opp);
-                }
-            }
+    // Both sides on the site: buy from a seller, sell to a buyer who pays more. Each pair is
+    // tried (the few cheapest sellers and best payers), not just the first: lot sizes that
+    // don't divide (a buyer taking 100 at a time from a seller of 10) or a budget that buys
+    // too little can sink the first pair while another one still pays.
+    let cross = |sell: &Side, buy: &Side| -> Option<Opportunity> {
+        if buy.unit_ex <= sell.unit_ex {
+            return None;
         }
-    }
+        let (so, bo) = (sell.offer, buy.offer);
+        let mut units = (so.lots() * so.give_amount).min(bo.lots() * bo.take_amount);
+        if opts.budget_ex > 0.0 {
+            units = units.min((opts.budget_ex / sell.unit_ex).floor());
+        }
+        // Whole lots on both sides.
+        let buy_lots = (units / so.give_amount).floor();
+        let sell_lots = (buy_lots * so.give_amount / bo.take_amount).floor();
+        let units = sell_lots * bo.take_amount;
+        let buy_lots = (units / so.give_amount).ceil();
+        if units < 1.0 || buy_lots < 1.0 {
+            return None;
+        }
+        let cost = sell.unit_ex * buy_lots * so.give_amount;
+        if opts.budget_ex > 0.0 && cost > opts.budget_ex * 1.0001 {
+            return None;
+        }
+        let profit = buy.unit_ex * units - cost;
+        let margin = profit / cost;
+        if profit < opts.min_profit_ex || margin < min_margin {
+            return None;
+        }
+        let mut opp = base(Kind::Cross, format!("cross:{}:{}", so.listing_id, bo.listing_id));
+        opp.units = units;
+        opp.unit_cost_ex = sell.unit_ex;
+        opp.unit_sell_ex = buy.unit_ex;
+        opp.cost_ex = cost;
+        opp.profit_ex = profit;
+        opp.margin_pct = margin * 100.0;
+        opp.buy = Some(deal_from_seller(so, buy_lots));
+        opp.sell = Some(deal_from_buyer(bo, sell_lots));
+        status_warnings(so, &mut opp.warnings);
+        status_warnings(bo, &mut opp.warnings);
+        suspicious(sell.unit_ex, &mut opp.warnings);
+        opp.warnings.push("combine com o comprador antes de comprar: ele pode já ter fechado".into());
+        Some(opp)
+    };
+    // One trade per item: the pair that makes the most.
+    let best = s
+        .iter()
+        .take(CROSS_PAIRS)
+        .flat_map(|sell| b.iter().take(CROSS_PAIRS).filter_map(move |buy| cross(sell, buy)))
+        .max_by(|x, y| x.profit_ex.total_cmp(&y.profit_ex));
+    out.extend(best);
     out
 }
 
@@ -1134,6 +1152,27 @@ mod tests {
         assert!(o.buy.as_ref().unwrap().whisper.as_ref().unwrap().contains("your 5 omen-x for my 200 exalted"));
         assert!(o.sell.as_ref().unwrap().whisper.as_ref().unwrap().contains("your 1 divine for my 5 omen-x"));
         assert!(o.warnings.iter().any(|w| w.contains("AFK")));
+    }
+
+    #[test]
+    fn crosses_try_more_than_the_first_pair() {
+        let mut r = reference();
+        r.bulk.clear();
+        let item = BulkItem { id: "omen-x".into(), name: "Presságio X".into(), name_en: "Omen X".into(), category: "Ritual".into(), art: None };
+        // The cheapest seller has only 4: the buyer who pays most takes 5 at a time, so that
+        // first pair can't trade. The second seller (45 ex, 20 in stock) can.
+        let sellers = vec![
+            offer("s1", "omen-x", 1.0, 4.0, "exalted", 40.0, "online"),
+            offer("s2", "omen-x", 1.0, 20.0, "exalted", 45.0, "online"),
+        ];
+        let buyers = vec![offer("b1", "divine", 1.0, 3.0, "omen-x", 5.0, "online")];
+        let opps = bulk_opportunities(&item, &sellers, &buyers, &r, &opts(), "u1", "u2");
+        let cross: Vec<_> = opps.iter().filter(|o| o.kind == Kind::Cross).collect();
+        assert_eq!(cross.len(), 1, "{opps:?}");
+        assert_eq!(cross[0].key, "cross:s2:b1");
+        // 15 essences (3 divines' worth): 15 × 100 − 15 × 45.
+        assert_eq!(cross[0].units, 15.0);
+        assert!((cross[0].profit_ex - 825.0).abs() < 1e-6);
     }
 
     #[test]
