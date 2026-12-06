@@ -227,6 +227,10 @@ function App() {
   }, [build]);
 
   async function startAnalysis() {
+    if (!(dpsWeight > 0) && !(ehpWeight > 0)) {
+      setError("Dê algum peso ao dano ou à defesa: com os dois em 0 nenhum item ganha nada.");
+      return;
+    }
     setUpgrades([]);
     setSlotFilter("all");
     setSlotStatus(Object.fromEntries(selected.map((s) => [s, { message: "na fila", state: "queued" as const }])));
@@ -252,8 +256,9 @@ function App() {
   }
 
   const ranked = useMemo(
-    () => rankUpgrades(upgrades, { divineEx, budgetDiv, minGain, sort: sortMode }),
-    [upgrades, divineEx, budgetDiv, minGain, sortMode],
+    // The weights re-weigh the list live: no new search needed to favour damage or defence.
+    () => rankUpgrades(upgrades, { divineEx, budgetDiv, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight } }),
+    [upgrades, divineEx, budgetDiv, minGain, sortMode, dpsWeight, ehpWeight],
   );
   const plan = useMemo(() => bestPlan(ranked, budgetDiv), [ranked, budgetDiv]);
   const shown = useMemo(

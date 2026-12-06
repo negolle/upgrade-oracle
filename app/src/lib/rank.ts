@@ -39,6 +39,16 @@ export interface RankOptions {
   /** Smallest weighted gain (in %) worth showing. */
   minGain: number;
   sort: SortMode;
+  /**
+   * Weights of 1% DPS and 1% effective life. Given, the gain is weighed again from each item's
+   * DPS and EHP change, so moving the weights re-sorts the list without searching again.
+   */
+  weights?: { dps: number; ehp: number };
+}
+
+/** The weighted gain of an item under other weights. */
+export function reweigh(u: Upgrade, w: { dps: number; ehp: number }) {
+  return u.dpsPct * w.dps + u.ehpPct * w.ehp;
 }
 
 export function overheadDiv(budgetDiv: number) {
@@ -49,11 +59,13 @@ export function rankUpgrades(ups: Upgrade[], o: RankOptions): Ranked[] {
   const over = overheadDiv(o.budgetDiv);
   const list: Ranked[] = ups.map((u) => {
     const priceDiv = u.priceEx != null && o.divineEx > 0 ? u.priceEx / o.divineEx : null;
+    const gain = o.weights ? reweigh(u, o.weights) : u.gain;
     return {
       ...u,
+      gain,
       priceDiv,
-      perDiv: priceDiv != null ? u.gain / Math.max(priceDiv, 0.01) : null,
-      value: priceDiv != null ? u.gain / (priceDiv + over) : 0,
+      perDiv: priceDiv != null ? gain / Math.max(priceDiv, 0.01) : null,
+      value: priceDiv != null ? gain / (priceDiv + over) : 0,
       hidden: null,
     };
   });
@@ -68,7 +80,7 @@ export function rankUpgrades(ups: Upgrade[], o: RankOptions): Ranked[] {
     return false;
   });
   for (const u of unique) {
-    if (u.gain < o.minGain) u.hidden = "small";
+    if (u.gain < o.minGain || u.gain <= 0) u.hidden = "small";
     else if (o.budgetDiv > 0 && u.priceDiv != null && u.priceDiv > o.budgetDiv * 1.0001) u.hidden = "budget";
   }
   // In one slot, an item is pointless when another costs the same or less and gains the

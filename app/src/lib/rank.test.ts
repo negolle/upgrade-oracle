@@ -54,6 +54,20 @@ test("the other ring's copy of a listing can still fill that ring in the plan", 
   assert.deepEqual(plan?.picks.map((p) => `${p.slot}:${p.listingId}`).sort(), ["Ring 1:r", "Ring 2:t"]);
 });
 
+test("moving the weights re-sorts the list without searching again", () => {
+  const tanky = { ...up("Boots", "tank", 0, 100), dpsPct: -2, ehpPct: 20 };
+  const fast = { ...up("Boots", "fast", 0, 100), dpsPct: 12, ehpPct: -1 };
+  const opts = { divineEx: 400, budgetDiv: 10, minGain: 1, sort: "value" as const };
+  const damage = rankUpgrades([tanky, fast], { ...opts, weights: { dps: 1, ehp: 0.25 } });
+  assert.equal(damage[0].listingId, "fast");
+  assert.equal(damage.find((u) => u.listingId === "tank")?.gain, 3);
+  const defence = rankUpgrades([tanky, fast], { ...opts, weights: { dps: 0.25, ehp: 1 } });
+  assert.equal(defence[0].listingId, "tank");
+  // Damage only: the tanky boots lose DPS, so they gain nothing and leave the list.
+  const only = rankUpgrades([tanky, fast], { ...opts, minGain: 0, weights: { dps: 1, ehp: 0 } });
+  assert.equal(only.find((u) => u.listingId === "tank")?.hidden, "small");
+});
+
 test("one item per slot and cheaper equal items win", () => {
   const ranked = rankUpgrades([up("Boots", "a", 10, 100), up("Boots", "b", 10, 50), up("Boots", "c", 5, 400)], {
     divineEx: 400, budgetDiv: 10, minGain: 1, sort: "value",

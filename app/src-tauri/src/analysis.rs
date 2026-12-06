@@ -174,6 +174,15 @@ pub fn logged_in_tier(tier: trade::Tier, max_price_ex: Option<f64>) -> Option<(O
     }
 }
 
+/// A swap goes to the app when it gains with the current weights, or when it improves damage
+/// or defence by some other weighting (the list is re-weighed live in the app).
+pub fn worth_keeping(base: &Value, stats: &Value, gain: f64) -> bool {
+    let dps_key = dps_key(base);
+    let dps = pct(num(stats, dps_key) - num(base, dps_key), num(base, dps_key));
+    let ehp = pct(num(stats, "TotalEHP") - num(base, "TotalEHP"), num(base, "TotalEHP"));
+    gain > 0.0 || dps > 0.05 || ehp > 0.05
+}
+
 /// True when a warning says the swap breaks an attribute requirement.
 pub fn breaks_requirements(warnings: &[String]) -> bool {
     warnings.iter().any(|w| w.starts_with("falta"))
@@ -363,11 +372,13 @@ impl Analysis {
                     let currency = listing["currency"].as_str().unwrap_or("").to_string();
                     let price_ex = opts.rates.get(&currency).map(|r| r * amount);
                     let (gain, score, warnings) = score_swap(base, stats, opts, price_ex);
-                    if gain <= 0.0 {
+                    // Kept when it improves damage or defence at all, even if the weighted sum is
+                    // not positive: the app re-weighs the list when the player moves the weights.
+                    if !worth_keeping(base, stats, gain) {
                         continue;
                     }
                     let unusable = breaks_requirements(&warnings);
-                    if !unusable {
+                    if !unusable && gain > 0.0 {
                         good += 1;
                     }
                     let d = &result["diff"];
@@ -437,6 +448,20 @@ mod tests {
         assert!((gain - 15.0).abs() < 1e-9); // 10% DPS + 0.5 * 10% EHP
         assert!((score - 3.0).abs() < 1e-9);
         assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn a_swap_that_helps_one_side_is_kept_for_other_weights() {
+        let base = json!({ "CombinedDPS": 100.0, "TotalEHP": 1000.0 });
+        // -10% DPS, +10% EHP: negative with weights 1 / 0.5, but the player may favour defence.
+        let tanky = json!({ "CombinedDPS": 90.0, "TotalEHP": 1100.0 });
+        let (gain, _, _) = score_swap(&base, &tanky, &opts(), Some(1.0));
+        assert!(gain < 0.0);
+        assert!(worth_keeping(&base, &tanky, gain));
+        // Worse at both: never worth showing.
+        let worse = json!({ "CombinedDPS": 90.0, "TotalEHP": 900.0 });
+        let (gain, _, _) = score_swap(&base, &worse, &opts(), Some(1.0));
+        assert!(!worth_keeping(&base, &worse, gain));
     }
 
     #[test]
