@@ -192,11 +192,11 @@ end
 local PROFILE_KEYS = {
 	"Life", "EnergyShield", "Mana", "Armour", "Evasion", "Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt",
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist",
-	"FireResistOverCap", "ColdResistOverCap", "LightningResistOverCap",
+	"FireResistOverCap", "ColdResistOverCap", "LightningResistOverCap", "ChaosResistOverCap",
 	"MissingFireResist", "MissingColdResist", "MissingLightningResist", "MissingChaosResist",
 	"CritChance", "HitChance", "Speed", "CombinedDPS", "FullDPS", "TotalDot",
 	"IgniteDPS", "PoisonDPS", "BleedDPS", "LifeRegenRecovery", "LifeLeechGainRate", "EnergyShieldRecharge",
-	"ManaRegenRecovery", "ManaPerSecondCost", "ManaLeechGainRate", "MovementSpeedMod", "TotalEHP",
+	"ManaRegenRecovery", "ManaPerSecondCost", "ManaLeechGainRate", "ManaOnHitRate", "MovementSpeedMod", "TotalEHP",
 	-- roubo puro (sem "ganho por acerto"), para julgar mods "cannot leech"
 	"LifeLeechRate", "ManaLeechRate", "EnergyShieldLeechRate",
 }
@@ -359,7 +359,16 @@ function handlers.compare_set(p)
 	local groups = build.skillsTab.socketGroupList
 	local mainGroup = groups[build.mainSocketGroup]
 	local calcsGroup = groups[build.calcsTab.input.skill_number]
-	local function keyOf(g) return g and (g.source or g.label) end
+	-- Same key the vendor uses for granted groups (CalcSetup getGrantedSkillGroupKey): origin,
+	-- slot and the first gem's skillId. A group the user made (no source) falls back to the label.
+	local function keyOf(g)
+		if not g then return nil end
+		if g.source then
+			local first = g.gemList and g.gemList[1]
+			return (g.source or "") .. "\0" .. (g.slot or "") .. "\0" .. ((first and first.skillId) or "")
+		end
+		return g.label
+	end
 	local mainActive = mainGroup and mainGroup.mainActiveSkill
 	local function findAgain(group)
 		if not group then return nil end
