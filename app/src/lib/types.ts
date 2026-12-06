@@ -95,7 +95,7 @@ export type Progress =
   | { kind: "slot"; slot: string; message: string }
   | { kind: "waiting"; seconds: number }
   | { kind: "result"; upgrade: Upgrade }
-  | { kind: "slotDone"; slot: string; found: number; checked: number }
+  | { kind: "slotDone"; slot: string; found: number; checked: number; message: string }
   | { kind: "slotError"; slot: string; message: string }
   | { kind: "done" };
 
@@ -108,6 +108,7 @@ export interface AnalysisOptions {
   rates: Record<string, number>;
   /** Budget per item in exalted orbs (the search leaves out pricier listings). */
   maxPriceEx?: number | null;
+  minGain?: number;
   /** Search tiers per slot (1 to 3). */
   tiers?: number;
 }

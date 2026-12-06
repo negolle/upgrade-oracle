@@ -26,8 +26,9 @@ pub struct AnalysisOptions {
     /// Budget per item in exalted orbs: the trade search leaves out anything pricier.
     #[serde(default)]
     pub max_price_ex: Option<f64>,
-    /// How many search tiers per slot (1 = only the cheapest upgrades, as the alerts do;
-    /// 3 = also the cheapest strong and the cheapest excellent items). See `trade::Tier`.
+    #[serde(default)]
+    pub min_gain: f64,
+    /// Máximo de buscas por espaço. A vigia usa uma busca.
     #[serde(default = "default_tiers")]
     pub tiers: usize,
 }
@@ -89,7 +90,7 @@ pub enum Progress {
     Slot { slot: String, message: String },
     Waiting { seconds: u64 },
     Result { upgrade: Box<Upgrade> },
-    SlotDone { slot: String, found: usize, checked: usize },
+    SlotDone { slot: String, found: usize, checked: usize, message: String },
     SlotError { slot: String, message: String },
     Done,
 }
@@ -170,18 +171,17 @@ pub fn score_swap(base: &Value, stats: &Value, opts: &AnalysisOptions, price_ex:
     (gain, score, warnings)
 }
 
-/// Logged in, the trade site takes PoB's weighted sum: the price ceiling and the order of each
-/// tier's search. The cheap tier asks for PoB's minimum cheapest first; the strong tier takes the
-/// highest sums within the budget, and the top tier the highest within a fifth of it. Without a
-/// budget the top tier would be the very same search as the strong one (same query, no price
-/// ceiling, same order) and only spend the trade's search limit, so there is none.
-pub fn logged_in_tier(tier: trade::Tier, max_price_ex: Option<f64>) -> Option<(Option<f64>, Value)> {
+/// Começa pelo maior conjunto de candidatos. Se estiver vazio, a segunda busca já
+/// pode usar o piso mais baixo, sem gastar cota nos níveis mais restritos.
+fn search_tiers(opts: &AnalysisOptions, logged_in: bool) -> Vec<(trade::Tier, Option<f64>)> {
     use trade::Tier;
-    let max = max_price_ex.filter(|m| *m > 0.0);
-    match tier {
-        Tier::Cheap => Some((max, json!({ "price": "asc" }))),
-        Tier::Strong => Some((max, json!({ "statgroup.0": "desc" }))),
-        Tier::Top => max.map(|m| (Some(m / 5.0), json!({ "statgroup.0": "desc" }))),
+    let count = opts.tiers.clamp(1, 3);
+    let max = opts.max_price_ex.filter(|m| *m > 0.0);
+    match (logged_in, count, max) {
+        (true, 3, Some(max)) => vec![(Tier::Top, Some(max)), (Tier::Cheap, Some(max / 5.0)), (Tier::Strong, Some(max / 2.0))],
+        (true, 2, Some(max)) => vec![(Tier::Strong, Some(max)), (Tier::Cheap, Some(max / 5.0))],
+        (true, _, _) => vec![(Tier::Cheap, max)],
+        (false, _, _) => Tier::ALL[..count].iter().map(|&tier| (tier, max)).collect(),
     }
 }
 
@@ -233,6 +233,7 @@ pub fn purchase_sim(sim: &Value, dps_weight: f64, ehp_weight: f64) -> PurchaseSi
         listings_per_slot: 0,
         rates: HashMap::new(),
         max_price_ex: None,
+        min_gain: 0.0,
         tiers: 1,
     };
     let (gain, _, warnings) = score_swap(base, stats, &o, None);
@@ -360,65 +361,19 @@ impl Analysis {
         false
     }
 
-    /// One search tier of a slot. `None` when the trade site has nothing at that level.
-    ///
-    /// Logged in, the site takes PoB's weighted sum and can sort by it: the cheap tier asks
-    /// for PoB's minimum (what the current item is worth) cheapest first, and the other two
-    /// take the highest sums within the budget and within a fifth of it. Without login the
-    /// weighted sum is refused, so each tier is a `count` search of increasing strictness,
-    /// cheapest first (`trade::Tier`).
-    ///
-    /// Slots that give attributes the build needs may search twice per tier (with the
-    /// attribute, then without it when nothing has it); the others search once.
     async fn search_tier(
         &self,
-        generated: &Value,
-        need: &Value,
-        tier: trade::Tier,
+        body: &Value,
         opts: &AnalysisOptions,
         on_wait: &(dyn Fn(std::time::Duration) + Send + Sync),
-    ) -> Result<Option<trade::SearchResult>> {
-        use trade::Tier;
-        let patient = opts.tiers > 1;
-        let run = |body: Value| async move {
-            trade::until_cancelled(&self.cancel, async {
-                if patient {
-                    self.trade.search_patient(&opts.league, &body, on_wait).await
-                } else {
-                    self.trade.search(&opts.league, &body, on_wait).await
-                }
-            })
-            .await
-        };
-        let logged_in = self.trade.logged_in();
-        let weighted = &logged_in_tier(tier, opts.max_price_ex);
-        if logged_in && weighted.is_none() {
-            return Ok(None);
-        }
-        let search = |pob: Value| async move {
-            if let (true, Some((max, sort))) = (logged_in, weighted.clone()) {
-                run(json!({ "query": trade::with_max_price(&pob, max), "sort": sort })).await
+    ) -> Result<trade::SearchResult> {
+        trade::until_cancelled(&self.cancel, async {
+            if opts.tiers > 1 {
+                self.trade.search_patient(&opts.league, body, on_wait).await
             } else {
-                let q = trade::with_max_price(&trade::tier_query(&pob, &generated["mods"], tier), opts.max_price_ex);
-                let found = run(json!({ "query": q, "sort": { "price": "asc" } })).await?;
-                let loose = trade::with_max_price(&trade::weighted_to_count(&pob, 8, 3, None), opts.max_price_ex);
-                if found.total == 0 && tier == Tier::Cheap && loose != q {
-                    // Nothing with rolls that matter: accept any roll, so the slot isn't empty.
-                    run(json!({ "query": loose, "sort": { "price": "asc" } })).await
-                } else {
-                    Ok(found)
-                }
+                self.trade.search(&opts.league, body, on_wait).await
             }
-        };
-        // First only items that bring the attributes the build would lose; if the site has
-        // none at this level, the same search without that (those listings get a warning:
-        // the player has to find the attribute elsewhere, e.g. a ring or the passive tree).
-        let with_attr = trade::with_attributes(&generated["query"], need);
-        let mut found = search(with_attr.clone()).await?;
-        if found.total == 0 && with_attr != generated["query"] {
-            found = search(generated["query"].clone()).await?;
-        }
-        Ok((found.total > 0).then_some(found))
+        }).await
     }
 
     /// One slot: search, fetch, simulate and score. Errors of type `trade::StopAll` mean the
@@ -492,21 +447,45 @@ impl Analysis {
         }
         let (_, generated) = easiest_to_beat(queries);
         let per_tier = opts.listings_per_slot.min(10).max(1);
-        let tiers = &trade::Tier::ALL[..opts.tiers.clamp(1, 3)];
+        let logged_in = self.trade.logged_in();
+        let mut searches = Vec::new();
+        let mut sent = Vec::new();
+        let mut relaxed = false;
+        for (tier, max) in search_tiers(opts, logged_in) {
+            let body = trade::upgrade_query(&generated, &need, tier, max, opts.min_gain, logged_in, false);
+            if sent.contains(&body) {
+                continue;
+            }
+            say(&format!("buscando {} no trade", tier.label()));
+            let mut found = self.search_tier(&body, opts, on_wait).await?;
+            if sent.is_empty() && found.total == 0 {
+                let retry = trade::upgrade_query(&generated, &need, tier, max, opts.min_gain, logged_in, true);
+                if opts.tiers > 1 && retry != body {
+                    say("nenhum anúncio supera o seu nesses filtros. Tentando um piso menor");
+                    relaxed = true;
+                    found = self.search_tier(&retry, opts, on_wait).await?;
+                }
+                if found.total > 0 {
+                    searches.push((tier, found));
+                }
+                break;
+            }
+            sent.push(body);
+            if found.total > 0 {
+                searches.push((tier, found));
+            }
+        }
+        // Dá prioridade aos níveis de menor orçamento quando o mesmo ID aparece em vários.
+        searches.sort_by_key(|(tier, _)| *tier as u8);
 
         let mut checked: HashMap<&str, usize> = HashMap::new();
         let mut good: HashMap<&str, usize> = HashMap::new();
         let mut seen = std::collections::HashSet::new();
-        for &tier in tiers {
+        for (tier, found) in searches {
             // Cancelado no meio do slot: o slot fica incompleto, sem SlotDone.
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(trade::Cancelled.into());
             }
-            say(&format!("buscando {} no trade", tier.label()));
-            let Some(found) = self.search_tier(&generated, &need, tier, opts, on_wait).await? else {
-                // Nothing at this level: stricter ones won't have anything either.
-                break;
-            };
             let trade_url = trade::search_url(&opts.league, &found.id);
             let wanted: Vec<String> = found.ids.iter().filter(|id| seen.insert((*id).clone())).take(per_tier).cloned().collect();
             if wanted.is_empty() {
@@ -526,20 +505,26 @@ impl Analysis {
                 })
                 .await?;
                 let converted = self.pob().call("convert_listings", json!({ "json": raw })).await?;
-                let listings = converted["items"].as_array().cloned().unwrap_or_default();
-                let texts: Vec<&str> = listings.iter().filter_map(|l| l["item_string"].as_str()).collect();
+                let listings: Vec<_> = converted["items"].as_array().into_iter().flatten()
+                    .filter(|l| listing_within_budget(l, opts))
+                    .filter_map(|l| Some((l, l["item_string"].as_str()?)))
+                    .collect();
+                let texts: Vec<_> = listings.iter().map(|(_, text)| *text).collect();
+                if texts.is_empty() {
+                    continue;
+                }
 
                 say("simulando trocas no Path of Building");
                 for slot in slots {
                     let cmp = self.pob().call("compare", json!({ "slot": slot, "items": texts })).await?;
                     let base = &cmp["base"];
-                    for (listing, result) in listings.iter().zip(cmp["results"].as_array().into_iter().flatten()) {
+                    for ((listing, _), result) in listings.iter().zip(cmp["results"].as_array().into_iter().flatten()) {
                         *checked.entry(slot.as_str()).or_default() += 1;
                         if result["ok"] != true {
                             continue;
                         }
                         let Some(upgrade) = upgrade_of(slot, listing, base, result, opts, tier, &trade_url) else { continue };
-                        if !upgrade.unusable && upgrade.gain > 0.0 {
+                        if !upgrade.unusable && upgrade.gain > 0.0 && upgrade.gain >= opts.min_gain {
                             *good.entry(slot.as_str()).or_default() += 1;
                         }
                         emit(Progress::Result { upgrade: Box::new(upgrade) });
@@ -549,20 +534,51 @@ impl Analysis {
         }
         for slot in slots {
             let s = slot.as_str();
+            let found = good.get(s).copied().unwrap_or(0);
+            let checked = checked.get(s).copied().unwrap_or(0);
             emit(Progress::SlotDone {
                 slot: slot.clone(),
-                found: good.get(s).copied().unwrap_or(0),
-                checked: checked.get(s).copied().unwrap_or(0),
+                found,
+                checked,
+                message: slot_outcome(found, checked, relaxed, opts),
             });
         }
         Ok(())
     }
 }
 
-/// Of slots that share a search, the one whose current item is weakest: PoB's weighted query asks
-/// for at least what the current item is worth, so its search also covers the stronger slot.
+fn listing_price_ex(listing: &Value, rates: &HashMap<String, f64>) -> Option<f64> {
+    Some(listing["amount"].as_f64()? * rates.get(listing["currency"].as_str()?)?)
+}
+
+fn listing_within_budget(listing: &Value, opts: &AnalysisOptions) -> bool {
+    opts.max_price_ex.filter(|m| *m > 0.0).is_none_or(|max| {
+        listing_price_ex(listing, &opts.rates).is_some_and(|price| price > 0.0 && price <= max)
+    })
+}
+
+fn slot_outcome(found: usize, checked: usize, relaxed: bool, opts: &AnalysisOptions) -> String {
+    if found > 0 {
+        return String::new();
+    }
+    let budget = match (opts.max_price_ex.filter(|m| *m > 0.0), opts.rates.get("divine").filter(|r| **r > 0.0)) {
+        (Some(max), Some(rate)) => format!(" até {} div", format!("{:.2}", max / rate).trim_end_matches('0').trim_end_matches('.').replace('.', ",")),
+        (Some(max), None) => format!(" até {max} ex"),
+        _ => String::new(),
+    };
+    let attempt = if relaxed { ", mesmo com o piso reduzido" } else { "" };
+    if checked == 0 {
+        format!("nenhum anúncio atende aos filtros da build{budget}{attempt}")
+    } else {
+        format!("entre {checked} anúncios, nenhum item superou o seu pelo ganho mínimo{budget}{attempt}")
+    }
+}
+
+/// Usa o menor piso quando os dois anéis compartilham a busca.
 fn easiest_to_beat(queries: Vec<(&str, Value)>) -> (&str, Value) {
-    let floor = |g: &Value| g["query"]["stats"][0]["value"]["min"].as_f64().unwrap_or(f64::INFINITY);
+    let floor = |g: &Value| {
+        if g["equipped"] == false { 0.0 } else { g["query"]["stats"][0]["value"]["min"].as_f64().unwrap_or(f64::INFINITY) }
+    };
     queries.into_iter().min_by(|a, b| floor(&a.1).total_cmp(&floor(&b.1))).expect("at least one slot")
 }
 
@@ -591,7 +607,7 @@ fn upgrade_of(slot: &str, listing: &Value, base: &Value, result: &Value, opts: &
     let stats = &result["stats"];
     let amount = listing["amount"].as_f64().unwrap_or(0.0);
     let currency = listing["currency"].as_str().unwrap_or("").to_string();
-    let price_ex = opts.rates.get(&currency).map(|r| r * amount);
+    let price_ex = listing_price_ex(listing, &opts.rates);
     let (gain, score, warnings) = score_swap(base, stats, opts, price_ex);
     // Kept when it improves damage or defence at all, even if the weighted sum is not positive:
     // the app re-weighs the list when the player moves the weights.
@@ -645,6 +661,7 @@ mod tests {
             listings_per_slot: 20,
             rates: default_rates(),
             max_price_ex: None,
+            min_gain: 0.0,
             tiers: 3,
         }
     }
@@ -721,19 +738,25 @@ mod tests {
     }
 
     #[test]
-    fn logged_in_top_tier_needs_a_budget() {
+    fn buscas_com_login_usam_tetos_distintos_e_comecam_pelo_orcamento_total() {
         use trade::Tier;
-        // With a budget: three different searches.
-        let cheap = logged_in_tier(Tier::Cheap, Some(1000.0)).unwrap();
-        let strong = logged_in_tier(Tier::Strong, Some(1000.0)).unwrap();
-        let top = logged_in_tier(Tier::Top, Some(1000.0)).unwrap();
-        assert_eq!(cheap, (Some(1000.0), json!({ "price": "asc" })));
-        assert_eq!(strong, (Some(1000.0), json!({ "statgroup.0": "desc" })));
-        assert_eq!(top, (Some(200.0), json!({ "statgroup.0": "desc" })));
-        // Without one, the top search would repeat the strong one: skipped.
-        assert_eq!(logged_in_tier(Tier::Strong, None).unwrap().0, None);
-        assert!(logged_in_tier(Tier::Top, None).is_none());
-        assert!(logged_in_tier(Tier::Top, Some(0.0)).is_none());
+        let mut opts = opts();
+        assert_eq!(search_tiers(&opts, true), vec![(Tier::Cheap, None)]);
+        opts.max_price_ex = Some(1000.0);
+        assert_eq!(search_tiers(&opts, true), vec![
+            (Tier::Top, Some(1000.0)), (Tier::Cheap, Some(200.0)), (Tier::Strong, Some(500.0)),
+        ]);
+        opts.tiers = 1;
+        assert_eq!(search_tiers(&opts, true), vec![(Tier::Cheap, Some(1000.0))]);
+    }
+
+    #[test]
+    fn preco_convertido_do_anuncio_respeita_o_orcamento() {
+        let mut opts = opts();
+        opts.max_price_ex = Some(3830.0);
+        assert!(listing_within_budget(&json!({ "currency": "divine", "amount": 10 }), &opts));
+        assert!(!listing_within_budget(&json!({ "currency": "divine", "amount": 11 }), &opts));
+        assert!(!listing_within_budget(&json!({ "currency": "unknown", "amount": 1 }), &opts));
     }
 
     #[test]
@@ -793,7 +816,7 @@ mod pipeline_tests {
         let cmp = engine.call("compare", json!({ "slot": "Boots", "items": texts })).await.unwrap();
         let o = AnalysisOptions {
             league: "x".into(), slots: vec![], dps_weight: 1.0, ehp_weight: 0.5, listings_per_slot: 20, rates: default_rates(),
-            max_price_ex: None, tiers: 3,
+            max_price_ex: None, min_gain: 0.0, tiers: 3,
         };
         let scored: Vec<_> = cmp["results"]
             .as_array()

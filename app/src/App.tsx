@@ -163,7 +163,7 @@ function App() {
           setSlotStatus((s) => ({
             ...s,
             [p.slot]: {
-              message: p.checked === 0 ? "nenhum anúncio com os mods que a build quer" : "",
+              message: p.message,
               state: "done",
               checked: p.checked,
             },
@@ -290,7 +290,7 @@ function App() {
       return;
     }
     // O setup vale o da hora em que a busca começou: mexer nos pesos durante ela não muda a consulta.
-    searchSetup.current = { label: `${preset}|${budgetDiv}|${dpsWeight}|${ehpWeight}`, dps: dpsWeight, ehp: ehpWeight };
+    searchSetup.current = { label: `${preset}|${budgetDiv}|${dpsWeight}|${ehpWeight}|${minGain}`, dps: dpsWeight, ehp: ehpWeight };
     setUpgrades([]);
     setSlotFilter("all");
     setSlotStatus(Object.fromEntries(selected.map((s) => [s, { message: "na fila", state: "queued" as const }])));
@@ -300,10 +300,11 @@ function App() {
       slots: selected,
       dpsWeight,
       ehpWeight,
-      // 10 listings from each of the 3 searches (cheap upgrades, strong, excellent).
+      // Até 10 anúncios por nível e três buscas por espaço.
       listingsPerSlot: 10,
       tiers: 3,
       maxPriceEx: budgetDiv > 0 ? budgetDiv * divineEx : null,
+      minGain,
       rates,
     };
     try {
@@ -383,9 +384,9 @@ function App() {
   const visibleCount = ranked.filter((u) => !u.hidden).length;
   // Counted from the list as it stands: new weights or filters change it without a new search.
   const upgradesIn = (slot: string) => ranked.filter((u) => u.slot === slot && !u.hidden).length;
-  const slotOutcome = (checked: number, found: number) =>
+  const slotOutcome = (checked: number, found: number, message: string) =>
     found === 0
-      ? `nenhum dos ${checked} anúncios entra na lista com os filtros de agora`
+      ? message || `nenhum dos ${checked} anúncios entra na lista com os filtros de agora`
       : `${found} upgrade${found === 1 ? "" : "s"} em ${checked} anúncios`;
 
   const searchable = build?.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)) ?? [];
@@ -625,7 +626,7 @@ function App() {
                         .filter(([, v]) => v.state === "done" || v.state === "error")
                         .map(([slot, v]) => (
                           <li key={slot} className={v.state}>
-                            <b>{SLOT_LABELS[slot] ?? slot}:</b> {v.checked ? slotOutcome(v.checked, upgradesIn(slot)) : v.message}
+                            <b>{SLOT_LABELS[slot] ?? slot}:</b> {v.checked ? slotOutcome(v.checked, upgradesIn(slot), v.message) : v.message}
                           </li>
                         ))}
                     </ul>

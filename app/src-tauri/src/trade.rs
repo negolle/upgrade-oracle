@@ -232,27 +232,17 @@ impl Limiter {
 /// asks for a value that pulls its share of PoB's minimum weight (the weighted sum the
 /// current item is worth), capped at the typical roll so it can still be found. Without
 /// it any roll counts, and the cheapest listings tend to be worse than what the build wears.
+#[cfg(test)]
 pub fn weighted_to_count(pob_query: &Value, max_mods: usize, min_count: u32, mods: Option<&Value>) -> Value {
     count_query(pob_query, max_mods, min_count, mods, None)
 }
 
-/// How demanding one search of a slot is. The trade site without login can only sort by
-/// price, so the cheapest listings of a loose search are always small upgrades. Searching
-/// again with stricter mods, still cheapest first, finds the cheapest strong item and the
-/// cheapest excellent one too: the price of each level of upgrade.
-///
-/// Asking for more mods (4 or 5 of the 8) found nothing on the real site (Dec 2026,
-/// helmets of a level 87 Shaman: 0 listings even at 70% of the typical rolls), because
-/// some of the 8 rarely come together. Raising the rolls of 3 does spread the prices: 296
-/// listings for the cheap tier, 93 strong, 22 excellent.
+/// Com login, os níveis usam tetos diferentes. Sem login, exigem rolls mais altos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Tier {
-    /// At least 3 of the 8 best mods, each pulling its share of what the current item is worth.
     Cheap,
-    /// At least 3 of them, each at a typical roll or better (the middle of the mod's range).
     Strong,
-    /// At least 3 of them, each a quarter above the typical roll.
     Top,
 }
 
@@ -267,20 +257,53 @@ impl Tier {
     }
 }
 
-/// The count search for one tier (see `Tier`).
-pub fn tier_query(pob_query: &Value, mods: &Value, tier: Tier) -> Value {
-    match tier {
-        Tier::Cheap => count_query(pob_query, 8, 3, Some(mods), None),
-        Tier::Strong => count_query(pob_query, 8, 3, Some(mods), Some(1.0)),
-        Tier::Top => count_query(pob_query, 8, 3, Some(mods), Some(1.25)),
+/// Monta a busca com os limites da build. O PoB usa metade do impacto estimado do
+/// equipado como piso padrão. Na escala do gerador, 1 ponto percentual vale 10.
+pub fn upgrade_query(
+    generated: &Value, need: &Value, tier: Tier, max_ex: Option<f64>, min_gain: f64, logged_in: bool, relaxed: bool,
+) -> Value {
+    let mut query = with_attributes(&generated["query"], need);
+    let weight_group = &mut query["stats"][0];
+    if generated["equipped"] == true {
+        let pob_floor = weight_group["value"]["min"].as_f64().unwrap_or_default().max(0.0);
+        let floor = if relaxed { pob_floor } else { 2.0 * pob_floor + 10.0 * min_gain.max(0.1) };
+        weight_group["value"]["min"] = json!(floor);
+    } else {
+        weight_group.as_object_mut().unwrap().remove("value");
     }
+
+    for (attribute, key) in [("Str", "str"), ("Dex", "dex"), ("Int", "int")] {
+        if let Some(max) = generated["attributes"][attribute].as_f64().filter(|n| *n >= 1.0) {
+            query["filters"]["req_filters"]["filters"][key] = json!({ "max": max.floor() });
+        }
+    }
+    let weapon_dps = generated["weaponDps"].as_f64().filter(|dps| *dps >= 1.0);
+    if let Some(dps) = weapon_dps {
+        // Dá espaço para compensar DPS base com crítico, níveis de gema e outros mods.
+        let ratio = if relaxed { 0.8 } else { 0.95 };
+        query["filters"]["equipment_filters"]["filters"]["dps"] = json!({ "min": (dps * ratio).floor() });
+    }
+
+    if !logged_in {
+        let typical_min = if relaxed { None } else {
+            match tier {
+                Tier::Cheap => Some(0.85),
+                Tier::Strong => Some(1.0),
+                Tier::Top => Some(1.25),
+            }
+        };
+        let min_count = if weapon_dps.is_some() { 2 } else { 3 };
+        query = count_query(&query, 8, min_count, Some(&generated["mods"]), typical_min);
+    }
+    let sort = if logged_in { json!({ "statgroup.0": "desc" }) } else { json!({ "price": "asc" }) };
+    json!({ "query": with_max_price(&query, max_ex), "sort": sort })
 }
 
 /// Adds a price ceiling in exalted-orb equivalent (the trade site converts other currencies).
 pub fn with_max_price(query: &Value, max_ex: Option<f64>) -> Value {
     let mut q = query.clone();
     if let Some(max) = max_ex.filter(|m| *m > 0.0) {
-        q["filters"]["trade_filters"]["filters"]["price"] = json!({ "max": max.ceil() });
+        q["filters"]["trade_filters"]["filters"]["price"] = json!({ "max": max });
     }
     q
 }
@@ -307,9 +330,8 @@ pub fn with_attributes(query: &Value, need: &Value) -> Value {
     q
 }
 
-/// `typical_min`: every mod asks for at least this multiple of its typical roll (stricter
-/// tiers); otherwise each asks for its share of the current item's worth, capped at the
-/// typical roll.
+/// Cada mod pede uma fração do piso total. A faixa em torno do roll típico evita
+/// exigir valores inalcançáveis dos mods com menor peso.
 fn count_query(pob_query: &Value, max_mods: usize, min_count: u32, mods: Option<&Value>, typical_min: Option<f64>) -> Value {
     let mut query = pob_query.clone();
     let stats = query["stats"].as_array().cloned().unwrap_or_default();
@@ -338,23 +360,21 @@ fn count_query(pob_query: &Value, max_mods: usize, min_count: u32, mods: Option<
     let filters: Vec<Value> = ids
         .iter()
         .map(|(id, weight)| {
-            let wanted = match (mods, typical(id)) {
-                (Some(_), Some(mean)) if typical_min.is_some() => {
-                    let v = mean * typical_min.unwrap_or(1.0);
-                    if v >= 10.0 { v.floor() } else { (v * 10.0).floor() / 10.0 }
-                }
-                (Some(_), Some(mean)) if min_weight > 0.0 => {
-                    let share = min_weight / (min as f64 * weight);
-                    // Whole numbers for big values, one decimal for small ones (regeneration...).
-                    let v = share.min(mean);
-                    if v >= 10.0 { v.floor() } else { (v * 10.0).floor() / 10.0 }
-                }
-                _ => 0.0,
-            };
+            let wanted = typical(id).map_or(0.0, |mean| {
+                let share = min_weight / (min as f64 * weight);
+                let v = match typical_min {
+                    Some(ratio) => share.max(mean * ratio).min(mean * (ratio + 0.25)),
+                    None => share.min(mean),
+                };
+                if v >= 10.0 { v.floor() } else { (v * 10.0).floor() / 10.0 }
+            });
             if wanted > 0.0 { json!({ "id": id, "value": { "min": wanted } }) } else { json!({ "id": id }) }
         })
         .collect();
-    let mut new_stats: Vec<Value> = vec![json!({ "type": "count", "value": { "min": min }, "filters": filters })];
+    let mut new_stats = Vec::new();
+    if !filters.is_empty() {
+        new_stats.push(json!({ "type": "count", "value": { "min": min }, "filters": filters }));
+    }
     // Keep user "and"/"not" groups that actually have filters.
     for group in stats {
         if group["type"] != "weight" && group["filters"].as_array().is_some_and(|f| !f.is_empty()) {
@@ -954,17 +974,17 @@ mod tests {
             { "id": "explicit.fire", "weight": 1.0, "mean": 15.0 },
             { "id": "explicit.regen", "weight": 4.0, "mean": 7.25 }
         ]);
-        let cheap = tier_query(&pob, &mods, Tier::Cheap);
+        let cheap = weighted_to_count(&pob, 8, 3, Some(&mods));
         assert_eq!(cheap["stats"][0]["value"]["min"], 3);
         assert_eq!(cheap["stats"][0]["filters"][0]["value"]["min"], 40.0);
-        let strong = tier_query(&pob, &mods, Tier::Strong);
+        let strong = count_query(&pob, 8, 3, Some(&mods), Some(1.0));
         assert_eq!(strong["stats"][0]["value"]["min"], 3);
         let f = &strong["stats"][0]["filters"];
         assert_eq!(f[0]["value"]["min"], 80.0);
-        assert_eq!(f[1]["value"]["min"], 15.0);
+        assert_eq!(f[1]["value"]["min"], 18.0);
         assert_eq!(f[2]["value"]["min"], 7.2);
         assert!(f[3].get("value").is_none());
-        let top = tier_query(&pob, &mods, Tier::Top);
+        let top = count_query(&pob, 8, 3, Some(&mods), Some(1.25));
         assert_eq!(top["stats"][0]["filters"][0]["value"]["min"], 100.0);
         assert_eq!(top["stats"][0]["filters"][2]["value"]["min"], 9.0);
     }
@@ -981,8 +1001,66 @@ mod tests {
         let same = with_attributes(&q, &json!({ "Str": 0 }));
         assert_eq!(same, q);
         let priced = with_max_price(&q, Some(5500.4));
-        assert_eq!(priced["filters"]["trade_filters"]["filters"]["price"], json!({ "max": 5501.0 }));
+        assert_eq!(priced["filters"]["trade_filters"]["filters"]["price"], json!({ "max": 5500.4 }));
         assert_eq!(with_max_price(&q, None), q);
+    }
+
+    #[test]
+    fn query_de_upgrade_combina_piso_orcamento_dps_e_requisitos() {
+        let generated = json!({
+            "equipped": true,
+            "weaponDps": 400.0,
+            "attributes": { "Str": 110, "Dex": 140, "Int": 35 },
+            "mods": [{ "id": "explicit.damage", "mean": 30.0 }],
+            "query": {
+                "stats": [{ "type": "weight", "value": { "min": 60.0 }, "filters": [
+                    { "id": "explicit.damage", "value": { "weight": 2.0 } }
+                ] }],
+                "filters": { "req_filters": { "filters": { "lvl": { "max": 84 } } } }
+            }
+        });
+        let need = json!({ "Str": 12 });
+        let strict = upgrade_query(&generated, &need, Tier::Cheap, Some(3830.0), 3.0, true, false);
+        assert_eq!(strict["sort"], json!({ "statgroup.0": "desc" }));
+        assert_eq!(strict["query"]["stats"][0]["value"]["min"], 150.0);
+        assert_eq!(strict["query"]["stats"][1]["filters"][0]["value"]["min"], 12.0);
+        let filters = &strict["query"]["filters"];
+        assert_eq!(filters["trade_filters"]["filters"]["price"]["max"], 3830.0);
+        assert_eq!(filters["equipment_filters"]["filters"]["dps"]["min"], 380.0);
+        assert_eq!(filters["req_filters"]["filters"], json!({
+            "lvl": { "max": 84 }, "str": { "max": 110.0 }, "dex": { "max": 140.0 }, "int": { "max": 35.0 }
+        }));
+        let relaxed = upgrade_query(&generated, &need, Tier::Cheap, Some(3830.0), 3.0, true, true);
+        assert_eq!(relaxed["query"]["stats"][0]["value"]["min"], 60.0);
+        assert_eq!(relaxed["query"]["filters"]["equipment_filters"]["filters"]["dps"]["min"], 320.0);
+        for key in ["trade_filters", "req_filters"] {
+            assert_eq!(relaxed["query"]["filters"][key], filters[key]);
+        }
+        assert_eq!(relaxed["query"]["stats"][1], strict["query"]["stats"][1]);
+
+        let anonymous = upgrade_query(&generated, &need, Tier::Cheap, Some(3830.0), 3.0, false, false);
+        assert_eq!(anonymous["sort"], json!({ "price": "asc" }));
+        assert_eq!(anonymous["query"]["stats"][0]["type"], "count");
+        assert_eq!(anonymous["query"]["stats"][0]["filters"][0]["value"]["min"], 33.0);
+        assert_eq!(anonymous["query"]["filters"], *filters);
+    }
+
+    #[test]
+    fn query_sem_arma_de_ataque_e_slot_vazio_preserva_mods_sem_piso() {
+        let mut generated = json!({
+            "equipped": true,
+            "query": { "stats": [{ "type": "weight", "value": { "min": 25 }, "filters": [
+                { "id": "explicit.spell", "value": { "weight": 4 } }
+            ] }] }
+        });
+        let need = Value::Null;
+        let caster = upgrade_query(&generated, &need, Tier::Cheap, None, 3.0, true, false);
+        assert!(caster["query"]["filters"]["equipment_filters"].is_null());
+        assert_eq!(caster["query"]["stats"][0]["value"]["min"], 80.0);
+        generated["equipped"] = json!(false);
+        let empty = upgrade_query(&generated, &need, Tier::Cheap, None, 3.0, true, false);
+        assert!(empty["query"]["stats"][0].get("value").is_none());
+        assert_eq!(empty["query"]["stats"][0]["filters"], caster["query"]["stats"][0]["filters"]);
     }
 
     #[test]
