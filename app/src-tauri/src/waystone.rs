@@ -63,6 +63,9 @@ pub struct WaystoneCheck {
     /// Search text that highlights, in a stash or the map device, the waystones that have none of
     /// the mods marked grave or dangerous for this build (game's own search box).
     pub avoid_search: Option<String>,
+    /// Grave or dangerous mods that did not fit in `avoid_search` (the game's box takes 250
+    /// letters): a waystone with one of them still lights up, so they must be checked by eye.
+    pub avoid_left_out: Vec<String>,
 }
 
 /// English class line of a waystone copy.
@@ -455,6 +458,7 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
         verdict_detail: if p.is_none() { format!("{detail} (sem build importada: avaliação geral)") } else { detail },
         build: p.map(|p| p.label()),
         avoid_search: None,
+        avoid_left_out: Vec::new(),
     }
 }
 

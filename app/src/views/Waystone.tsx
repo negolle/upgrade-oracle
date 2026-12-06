@@ -51,12 +51,12 @@ export function WaystonePanel({ check, compact }: { check: WaystoneCheck; compac
       )}
       </section>
 
-      {check.avoidSearch && <AvoidSearch text={check.avoidSearch} />}
+      {check.avoidSearch && <AvoidSearch text={check.avoidSearch} leftOut={check.avoidLeftOut ?? []} />}
     </div>
   );
 }
 
-function AvoidSearch({ text }: { text: string }) {
+function AvoidSearch({ text, leftOut }: { text: string; leftOut: string[] }) {
   const [copied, setCopied] = useState(false);
   return (
     <section className="search-box">
@@ -73,6 +73,11 @@ function AvoidSearch({ text }: { text: string }) {
           Cole na busca do baú ou do dispositivo de mapas: acende as waystones sem nenhum mod grave ou perigoso para a sua build.
         </span>
       </div>
+      {leftOut.length > 0 && (
+        <p className="small warn">
+          Não couberam na busca (limite de 250 letras do jogo), então uma waystone com eles ainda acende: confira à mão {leftOut.join("; ")}.
+        </p>
+      )}
     </section>
   );
 }

@@ -203,6 +203,8 @@ export interface WaystoneCheck {
   verdictDetail: string;
   build: string | null;
   avoidSearch: string | null;
+  /** Grave or dangerous mods that did not fit in the search: check those by eye. */
+  avoidLeftOut: string[];
 }
 
 export type PriceState =

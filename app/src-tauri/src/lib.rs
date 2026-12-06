@@ -735,8 +735,9 @@ async fn waystone_check(state: &AppState, text: &str) -> Option<waystone::Waysto
     let mut check = waystone::check(text, local, profile.as_ref());
     if let Some(t) = &translator {
         let bad = waystone::dangerous_templates(t.templates().map(|(en, _)| en), profile.as_ref());
-        let s = vendor::avoid(&bad, t);
+        let (s, left_out) = vendor::avoid_with_left_out(&bad, t);
         check.avoid_search = (!s.is_empty()).then_some(s);
+        check.avoid_left_out = left_out;
     }
     Some(check)
 }

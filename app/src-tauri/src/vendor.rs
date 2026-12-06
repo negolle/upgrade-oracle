@@ -259,15 +259,29 @@ pub fn for_build(p: &BuildProfile, t: &Translator, lang: &str) -> VendorSearch {
 /// Search that highlights waystones with none of the given English templates (the mods the
 /// waystone check marks grave or dangerous for the build).
 pub fn avoid(templates: &[String], t: &Translator) -> String {
+    avoid_with_left_out(templates, t).0
+}
+
+/// Like `avoid`, plus the dangerous mods (in the player's language) that did not fit in the
+/// search: a waystone with one of them still lights up as safe, so the player must check those
+/// by hand. Mods the league's stat list doesn't have can't roll and are not listed.
+pub fn avoid_with_left_out(templates: &[String], t: &Translator) -> (String, Vec<String>) {
+    avoid_within(templates, t, MAX_LEN)
+}
+
+fn avoid_within(templates: &[String], t: &Translator, max_len: usize) -> (String, Vec<String>) {
+    let all: Vec<(&str, &str)> = t.templates().collect();
     let fams = templates
         .iter()
         .map(|en| {
             let e = en.to_lowercase();
             let same = e.clone();
-            fam(e.clone(), &e, move |x| x == same)
+            let label = all.iter().find(|(x, _)| *x == e.replace("+#", "#")).map(|(_, l)| l.to_string()).unwrap_or_default();
+            fam(label, &e, move |x| x == same)
         })
         .collect();
-    build_search(fams, t, MAX_LEN, true).0
+    let (text, _, left_out) = build_search(fams, t, max_len, true);
+    (text, left_out.into_iter().filter(|l| !l.is_empty()).collect())
 }
 
 #[cfg(test)]
@@ -390,5 +404,24 @@ mod tests {
         assert!(s.starts_with("\"!") && s.contains('|'), "{s}");
         let s = avoid(&bad, &pt);
         assert!(s.starts_with("\"!"), "{s}");
+    }
+
+    #[test]
+    fn waystone_mods_that_do_not_fit_are_named() {
+        let (_, pt) = translator();
+        let bad = vec![
+            "Monsters deal #% of Damage as Extra Cold".to_string(),
+            "Players have #% less Recovery Rate of Life and Energy Shield".to_string(),
+            "A mod this league does not have".to_string(),
+        ];
+        // Room for one piece only: the other dangerous mod is named, in the player's language;
+        // the one the league can't roll is not.
+        let (text, left) = avoid_within(&bad, &pt, 9);
+        assert!(!text.is_empty() && text.chars().count() <= 9, "{text}");
+        assert_eq!(left.len(), 1, "{left:?} {text}");
+        let l = left[0].to_lowercase();
+        assert!(l.starts_with("monstros") || l.starts_with("jogadores"), "{left:?}");
+        // Everything fits: nothing to check by hand.
+        assert!(avoid_within(&bad, &pt, MAX_LEN).1.is_empty());
     }
 }
