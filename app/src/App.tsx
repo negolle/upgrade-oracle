@@ -32,6 +32,7 @@ const SLOT_ORDER = SEARCHABLE;
 
 function App() {
   const [view, setView] = useState<View>("upgrades");
+  const [flipVisited, setFlipVisited] = useState(false);
   const [build, setBuild] = useState<BuildSummary | null>(null);
   // What is being imported: "code" or the path of a PoB build file.
   const [importing, setImporting] = useState<string | null>(null);
@@ -297,25 +298,26 @@ function App() {
     }
   }
 
+  const targets = useMemo(
+    () =>
+      build
+        ? {
+            goals: { life: lifeGoal, energyShield: esGoal, chaosRes: chaosGoal },
+            base: { life: build.stats.Life ?? 0, energyShield: build.stats.EnergyShield ?? 0, chaosRes: build.stats.ChaosResist ?? 0 },
+          }
+        : undefined,
+    [build, lifeGoal, esGoal, chaosGoal],
+  );
   const ranked = useMemo(
     // The weights re-weigh the list live: no new search needed to favour damage or defence.
-    () =>
-      rankUpgrades(upgrades, {
-        divineEx, budgetDiv, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight },
-        targets: build
-          ? {
-              goals: { life: lifeGoal, energyShield: esGoal, chaosRes: chaosGoal },
-              base: { life: build.stats.Life ?? 0, energyShield: build.stats.EnergyShield ?? 0, chaosRes: build.stats.ChaosResist ?? 0 },
-            }
-          : undefined,
-      }),
-    [upgrades, divineEx, budgetDiv, minGain, sortMode, dpsWeight, ehpWeight, build, lifeGoal, esGoal, chaosGoal],
+    () => rankUpgrades(upgrades, { divineEx, budgetDiv, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight }, targets }),
+    [upgrades, divineEx, budgetDiv, minGain, sortMode, dpsWeight, ehpWeight, targets],
   );
   // The whole purchase is limited by the wallet when the player filled it in, else by the budget.
   const wallet: Wallet = { divine: walletDivines, exalted: walletExalts, chaos: walletChaos };
   const walletTotal = walletDiv(wallet, rates, divineEx);
   const planBudget = walletTotal > 0 ? walletTotal : budgetDiv;
-  const plan = useMemo(() => bestPlan(ranked, planBudget), [ranked, planBudget]);
+  const plan = useMemo(() => bestPlan(ranked, planBudget, targets), [ranked, planBudget, targets]);
   // Price history per slot: each finished search adds a point (cheapest upgrade, biggest gain).
   const histKey = build ? historyKey(league, build) : null;
   const [history, setHistory] = useState<PricePoint[]>([]);
@@ -389,7 +391,7 @@ function App() {
             <button className={view === "oracle" ? "on" : ""} onClick={() => setView("oracle")}>
               Oráculo de itens <kbd>{hotkey}</kbd>
             </button>
-            <button className={view === "flip" ? "on" : ""} onClick={() => setView("flip")}>
+            <button className={view === "flip" ? "on" : ""} onClick={() => { setFlipVisited(true); setView("flip"); }}>
               Oportunidades
             </button>
           </nav>
@@ -413,15 +415,16 @@ function App() {
 
         <UpdateBanner />
 
+        {flipVisited && (
+          <main className="single" style={{ display: view === "flip" ? undefined : "none" }}>
+            <Opportunities leagues={leagues} league={league} setLeague={setLeague} />
+          </main>
+        )}
         {view === "oracle" ? (
           <main className="single">
             <ItemOracle hasBuild={!!build} />
           </main>
-        ) : view === "flip" ? (
-          <main className="single">
-            <Opportunities leagues={leagues} league={league} setLeague={setLeague} />
-          </main>
-        ) : (
+        ) : view === "upgrades" && (
           <main className="layout">
             <aside className="left">
               <PaperDoll
