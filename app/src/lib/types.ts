@@ -72,6 +72,8 @@ export interface Upgrade {
   coldRes: number;
   lightningRes: number;
   chaosRes: number;
+  movementSpeed?: number | null;
+  requirements?: { level: number; str: number; dex: number; int: number } | null;
   /** Variação da sobra de caos acima do teto, em pontos percentuais. */
   chaosResOverCap?: number;
   warnings: string[];

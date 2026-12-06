@@ -436,7 +436,7 @@ end
 
 -- Simulate swapping one or more candidate items into a slot without changing the build.
 -- params: { slot = "Boots", items = { "Rarity: RARE\n...", ... } }
--- returns: { base = stats, results = [ { ok, name, stats, diff, error } ] }
+-- returns: { base = stats, results = [ { ok, name, stats, diff, requirements, error } ] }
 function handlers.compare(p)
 	assert(type(p.slot) == "string", "slot is required")
 	assert(build.itemsTab.slots[p.slot], "unknown slot " .. p.slot)
@@ -449,7 +449,10 @@ function handlers.compare(p)
 			if not item.base then error("PoB could not read this item") end
 			local output = calcFunc({ repSlotName = p.slot, repItem = item })
 			local stats = pickStats(output)
-			return { ok = true, name = item.name, stats = stats, diff = diffStats(base, stats), unsupported = unsupportedLines(item) }
+			local req = item.requirements
+			local function whole(v) return math.floor((tonumber(v) or 0) + 0.5) end
+			local requirements = { level = whole(req.level), str = whole(req.strMod or req.str), dex = whole(req.dexMod or req.dex), int = whole(req.intMod or req.int) }
+			return { ok = true, name = item.name, stats = stats, diff = diffStats(base, stats), requirements = requirements, unsupported = unsupportedLines(item) }
 		end)
 		results[i] = ok and res or { ok = false, error = tostring(res) }
 	end

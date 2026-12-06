@@ -16,7 +16,8 @@ import { TooltipProvider } from "./ui/Tooltip";
 import { RARITY_COLOR } from "./lib/item";
 import { ArtProvider } from "./lib/art";
 import { ago, SOURCE_LABEL } from "./lib/price";
-import { bestPlan, rankUpgrades, type SortMode } from "./lib/rank";
+import { bestPlan, rankUpgrades, type Ranked, type SortMode } from "./lib/rank";
+import { listingKey, togglePin } from "./lib/compare";
 import { NumField } from "./views/Opportunities";
 import { walletDiv, type Wallet } from "./lib/wallet";
 import { addPoints, historyKey, loadHistory, saveHistory, snapshot, trends, type PricePoint } from "./lib/history";
@@ -68,6 +69,7 @@ function App() {
   const [waiting, setWaiting] = useState<number | null>(null);
   const [slotStatus, setSlotStatus] = useState<Record<string, SlotStatus>>({});
   const [upgrades, setUpgrades] = useState<Upgrade[]>([]);
+  const [pins, setPins] = useState<{ key: string; upgrade: Ranked; preset: PresetId }[]>([]);
   const [slotFilter, setSlotFilter] = useState<string>("all");
   const [loggedIn, setLoggedIn] = useState(false);
   // Open until the first build is imported; the user can toggle it any time.
@@ -107,6 +109,7 @@ function App() {
     invoke("set_league", { league }).catch(() => {});
     // Listings of another league were priced with its rates: they say nothing here.
     setUpgrades([]);
+    setPins([]);
     setSlotStatus({});
     let live = true;
     invoke<RatesInfo>("currency_rates", { league })
@@ -225,6 +228,7 @@ function App() {
       setImportOpen(false);
       setSelected(b.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)));
       setUpgrades([]);
+      setPins([]);
       setSlotStatus({});
       setSlotFilter("all");
     } catch (e) {
@@ -326,6 +330,14 @@ function App() {
     () => rankUpgrades(upgrades, { divineEx, budgetDiv, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight }, targets }),
     [upgrades, divineEx, budgetDiv, minGain, sortMode, dpsWeight, ehpWeight, targets],
   );
+  const comparison = pins.map(({ key, upgrade, preset: pinnedPreset }) => {
+    const live = ranked.find((u) => u.slot === upgrade.slot && listingKey(u) === key);
+    const listing = live ?? upgrade;
+    const result = live ?? (pinnedPreset === preset
+      ? rankUpgrades([upgrade], { divineEx, budgetDiv, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight } })[0]
+      : undefined);
+    return { key, listing, result };
+  });
   // The whole purchase is limited by the wallet when the player filled it in, else by the budget.
   const wallet: Wallet = { divine: walletDivines, exalted: walletExalts, chaos: walletChaos };
   const walletTotal = walletDiv(wallet, rates, divineEx);
@@ -622,7 +634,7 @@ function App() {
                 </section>
               )}
 
-              {upgrades.length > 0 && (
+              {(upgrades.length > 0 || comparison.length > 0) && (
                 <UpgradeList
                   liveRates={!!ratesInfo && ratesInfo.source !== "tabela"}
                   upgrades={shown}
@@ -641,6 +653,11 @@ function App() {
                   goals={targets?.goals}
                   simulationPaused={running || !!importing || presetBusy}
                   trends={priceTrends}
+                  comparison={comparison}
+                  scenario={PRESETS.find((p) => p.id === preset)?.label ?? "Como no PoB"}
+                  buildLevel={build?.level}
+                  onCompare={(upgrade) => setPins((current) => togglePin(current, { key: listingKey(upgrade), upgrade, preset }))}
+                  onClearComparison={() => setPins([])}
                 />
               )}
 

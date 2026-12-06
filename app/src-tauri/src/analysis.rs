@@ -36,6 +36,14 @@ fn default_tiers() -> usize {
     3
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ItemRequirements {
+    pub level: u32,
+    pub str: u32,
+    pub dex: u32,
+    pub int: u32,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Upgrade {
@@ -55,6 +63,8 @@ pub struct Upgrade {
     pub lightning_res: f64,
     pub chaos_res: f64,
     pub chaos_res_over_cap: f64,
+    pub movement_speed: Option<f64>,
+    pub requirements: Option<ItemRequirements>,
     pub warnings: Vec<String>,
     /// The build would stop meeting an attribute requirement: in the game that item or gem
     /// stops working, so the gain PoB shows is not real.
@@ -607,6 +617,9 @@ fn upgrade_of(slot: &str, listing: &Value, base: &Value, result: &Value, opts: &
         lightning_res: num(d, "LightningResist"),
         chaos_res: num(d, "ChaosResist"),
         chaos_res_over_cap: num(d, "ChaosResistOverCap"),
+        movement_speed: stats["MovementSpeedMod"].as_f64().zip(base["MovementSpeedMod"].as_f64())
+            .map(|(after, before)| (after - before) * 100.0),
+        requirements: serde_json::from_value(result["requirements"].clone()).ok(),
         warnings,
         unusable,
         unsupported: result["unsupported"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(String::from)).collect(),

@@ -7,6 +7,7 @@ import type { Upgrade } from "../lib/types";
 import type { Plan, Ranked, SortMode, Targets } from "../lib/rank";
 import { validatePurchase, type PurchaseSim, type PurchaseValidation } from "../lib/purchasePlan";
 import { CURRENCY_LABELS, SLOT_LABELS, fmtNum } from "../lib/format";
+import { betterValue, listingKey } from "../lib/compare";
 import { RARITY_COLOR, parseItemText } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
 import { Glyph, Silhouette, weaponKind, type SilhouetteKind } from "../ui/icons";
@@ -25,6 +26,8 @@ const SLOT_KIND: Record<string, SilhouetteKind> = {
 
 const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"];
 const NO_GOALS: Targets = { life: 0, energyShield: 0, chaosRes: 0 };
+
+type ComparedListing = { key: string; listing: Ranked; result?: Ranked };
 
 type Gain = { key: string; value: string; label: string; good: boolean; cls: string };
 
@@ -60,6 +63,7 @@ export function fmtDiv(div: number, divineEx: number) {
 
 export function UpgradeList({
   upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, planBudget, wallet, minGain, divineEx, weights, goals, simulationPaused, trends,
+  comparison, scenario, buildLevel, onCompare, onClearComparison,
 }: {
   trends: Trend[];
   planBudget: number;
@@ -78,10 +82,19 @@ export function UpgradeList({
   budgetDiv: number;
   minGain: number;
   divineEx: number;
+  comparison: ComparedListing[];
+  scenario: string;
+  buildLevel?: number;
+  onCompare: (u: Ranked) => void;
+  onClearComparison: () => void;
 }) {
   const [showHidden, setShowHidden] = useState(false);
   const visible = upgrades.filter((u) => !u.hidden);
   const hidden = upgrades.filter((u) => u.hidden);
+  const compareAction = (u: Ranked) => ({
+    pinned: comparison.some((pin) => pin.key === listingKey(u)),
+    onCompare: () => onCompare(u),
+  });
   const bestValue = Math.max(0, ...visible.map((u) => u.value));
   // Badges only go to items that work as they are: one that breaks an attribute requirement needs another change first.
   const usable = visible.filter((u) => !u.unusable);
@@ -107,6 +120,9 @@ export function UpgradeList({
           ))}
         </nav>
       </header>
+      {comparison.length > 0 && (
+        <ComparisonPanel pins={comparison} scenario={scenario} buildLevel={buildLevel} clear={onClearComparison} />
+      )}
       {plan && plan.picks.length > 0 && (
         <PlanCard plan={plan} budgetDiv={planBudget} divineEx={divineEx} weights={weights} wallet={wallet} goals={goals ?? NO_GOALS} paused={simulationPaused} />
       )}
@@ -135,6 +151,7 @@ export function UpgradeList({
             share={bestValue > 0 ? u.value / bestValue : 0}
             badge={u === topValue ? "Melhor custo-benefício" : u === topGain ? "Maior ganho" : null}
             divineEx={divineEx}
+            {...compareAction(u)}
           />
         ))}
       </ol>
@@ -147,7 +164,7 @@ export function UpgradeList({
           {showHidden && (
             <ol className="results dim">
               {hidden.map((u, i) => (
-                <UpgradeRow key={`h-${u.slot}-${u.listingId}-${i}`} u={u} rank={-1} share={0} badge={null} divineEx={divineEx} why={whyHidden(u, minGain, divineEx)} />
+                <UpgradeRow key={`h-${u.slot}-${u.listingId}-${i}`} u={u} rank={-1} share={0} badge={null} divineEx={divineEx} why={whyHidden(u, minGain, divineEx)} {...compareAction(u)} />
               ))}
             </ol>
           )}
@@ -159,6 +176,108 @@ export function UpgradeList({
         para abrir a busca no trade. Preços convertidos {liveRates ? "pela cotação do poe.ninja" : "com cotação aproximada"} (1 div = {Math.round(divineEx)} ex).
       </p>
     </section>
+  );
+}
+
+const COMPARE_GAINS = [
+  ["DPS", "dpsPct", "%"],
+  ["Vida efetiva (EHP)", "ehpPct", "%"],
+  ["Vida", "life", ""],
+  ["Escudo de energia (ES)", "energyShield", ""],
+  ["Res. fogo", "fireRes", " p.p."],
+  ["Res. frio", "coldRes", " p.p."],
+  ["Res. raio", "lightningRes", " p.p."],
+  ["Res. caos", "chaosRes", " p.p."],
+  ["Vel. de movimento", "movementSpeed", " p.p."],
+  ["Ganho por div", "perDiv", "%"],
+] as const;
+
+function ComparisonPanel({ pins, scenario, buildLevel, clear }: {
+  pins: ComparedListing[];
+  scenario: string;
+  buildLevel?: number;
+  clear: () => void;
+}) {
+  const titles = pins.map(({ listing }) => parseItemText(listing.itemText, listing.name));
+  const levels = pins.map(({ listing }, i) => listing.requirements?.level ?? titles[i].levelReq);
+  const breaks = pins.map(({ result }, i) => {
+    const level = levels[i];
+    if (level != null && buildLevel != null && level > buildLevel) return 1;
+    return result && Number(result.unusable);
+  });
+  const row = (label: string, values: (number | null | undefined)[], prefer: "higher" | "lower", format: (v: number) => string) => {
+    const best = betterValue(values[0], values[1], prefer);
+    return (
+      <tr key={label}>
+        <th scope="row">{label}</th>
+        {values.map((v, i) => (
+          <td key={pins[i].key} className={best === i ? "compare-best" : undefined}>
+            {v == null || !Number.isFinite(v) ? "—" : format(v)}
+          </td>
+        ))}
+      </tr>
+    );
+  };
+  return (
+    <div className="up-compare">
+      <div className="compare-head">
+        <strong>Comparação</strong>
+        <span className="muted small">Foco atual · {scenario}</span>
+        <button type="button" className="link" onClick={clear}>Limpar comparação</button>
+      </div>
+      {pins.length === 1 ? (
+        <p className="small">{titles[0].title || pins[0].listing.name} fixado. Escolha outro anúncio.</p>
+      ) : (
+        <>
+          {pins.some(({ result }) => !result) && <p className="muted small">Há anúncios sem simulação neste foco.</p>}
+          <table aria-label="Comparação de anúncios">
+            <thead>
+              <tr><td />{pins.map(({ key, listing }, i) => <th key={key} scope="col">{titles[i].title || listing.name}</th>)}</tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Espaço</th>
+                {pins.map(({ key, listing }) => <td key={key}>{SLOT_LABELS[listing.slot] ?? listing.slot}</td>)}
+              </tr>
+              {row("Preço em ex", pins.map(({ listing }) => listing.priceEx), "lower", (v) => `${fmtNum(v)} ex`)}
+              {row("Preço em div", pins.map(({ listing }) => listing.priceDiv), "lower", (v) => `${fmtNum(v, 3)} div`)}
+              {COMPARE_GAINS.map(([label, key, unit]) => {
+                const values = pins.map(({ result }) => result?.[key]);
+                if (key === "movementSpeed" && !values.some((v) => v != null && Math.abs(v) >= 0.05)) return null;
+                return row(label, values, "higher", (v) => `${signed(v)}${unit}`);
+              })}
+              {row("Nível exigido", levels, "lower", fmtNum)}
+              {row("Força exigida", pins.map(({ listing }) => listing.requirements?.str), "lower", fmtNum)}
+              {row("Destreza exigida", pins.map(({ listing }) => listing.requirements?.dex), "lower", fmtNum)}
+              {row("Inteligência exigida", pins.map(({ listing }) => listing.requirements?.int), "lower", fmtNum)}
+              {row("Quebra requisito?", breaks, "lower", (v) => v ? "Sim" : "Não")}
+              <tr>
+                <th scope="row">Trade</th>
+                {pins.map(({ key, listing }) => (
+                  <td key={key}><ComparisonTrade listing={listing} /></td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </>
+      )}
+    </div>
+  );
+}
+
+function ComparisonTrade({ listing: { tradeUrl, whisper } }: { listing: Ranked }) {
+  const [copyLabel, setCopyLabel] = useState("Copiar compra");
+  return (
+    <div className="compare-trade">
+      <a href={tradeUrl} onClick={(e) => { e.preventDefault(); void openUrl(tradeUrl); }}>
+        Abrir busca <Glyph.External />
+      </a>
+      {whisper && (
+        <button type="button" className="link" onClick={() => {
+          void invoke("copy_text", { text: whisper }).then(() => setCopyLabel("Copiado"), () => setCopyLabel("Falha ao copiar"));
+        }}>{copyLabel}</button>
+      )}
+    </div>
   );
 }
 
@@ -302,8 +421,8 @@ function signed(v: number, d = 1) {
 }
 
 function UpgradeRow({
-  u, rank, share, badge, why,
-}: { u: Ranked; rank: number; share: number; badge: string | null; divineEx: number; why?: string }) {
+  u, rank, share, badge, why, pinned, onCompare,
+}: { u: Ranked; rank: number; share: number; badge: string | null; divineEx: number; why?: string; pinned: boolean; onCompare: () => void }) {
   const parsed = parseItemText(u.itemText, u.name);
   const color = RARITY_COLOR[parsed.rarity];
   const art = useArt({ name: parsed.title, base: parsed.base || u.name, rarity: parsed.rarity });
@@ -320,7 +439,7 @@ function UpgradeRow({
       style={{ "--rc": color } as React.CSSProperties}
       onClick={() => openUrl(u.tradeUrl)}
       tabIndex={0}
-      onKeyDown={(e) => e.key === "Enter" && openUrl(u.tradeUrl)}
+      onKeyDown={(e) => e.target === e.currentTarget && e.key === "Enter" && openUrl(u.tradeUrl)}
       {...tip}
     >
       <span className="rank">{rank >= 0 ? ROMAN[rank] ?? rank + 1 : "·"}</span>
@@ -377,6 +496,10 @@ function UpgradeRow({
           </span>
         )}
         <span className="open"><Glyph.External /> abrir no trade</span>
+        <button type="button" className="link compare-toggle" aria-pressed={pinned}
+          onClick={(e) => { e.stopPropagation(); onCompare(); }}>
+          Comparar
+        </button>
       </span>
     </li>
   );
