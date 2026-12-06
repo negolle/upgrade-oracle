@@ -93,6 +93,8 @@ pub struct ItemText {
     pub names: Vec<String>,
     pub corrupted: bool,
     pub stack: Option<f64>,
+    /// "Item Level: 82": what a crafting base can still roll.
+    pub item_level: Option<u32>,
     pub mods: Vec<ModLine>,
 }
 
@@ -123,7 +125,8 @@ pub fn parse_item(text: &str) -> ItemText {
             it.stack = v.trim().split('/').next().and_then(|n| n.replace(['.', ','], "").trim().parse().ok());
             continue;
         }
-        if line.starts_with("Item Level:") {
+        if let Some(v) = line.strip_prefix("Item Level:") {
+            it.item_level = v.trim().parse().ok();
             after_ilvl = true;
             continue;
         }
@@ -304,6 +307,21 @@ pub fn similar_query(scope: Scope, filters: &[StatFilter], factor: f64, min_coun
         "misc_filters": { "filters": misc },
     });
     json!({ "query": q, "sort": { "price": "asc" } })
+}
+
+/// Item level from which every mod tier can roll; a higher level is worth no more.
+const TOP_ITEM_LEVEL: u32 = 82;
+
+/// A white or blue item is mostly a crafting base, and its item level decides which mod tiers it
+/// can still roll: a level 82 base sells for far more than a level 40 one. Asks for at least
+/// this item's level (82 and above count the same).
+pub fn with_item_level(mut body: Value, rarity: &str, item_level: Option<u32>) -> Value {
+    if let (true, Some(il)) = (matches!(rarity, "Normal" | "Magic"), item_level) {
+        if il > 1 {
+            body["query"]["filters"]["misc_filters"]["filters"]["ilvl"] = json!({ "min": il.min(TOP_ITEM_LEVEL) });
+        }
+    }
+    body
 }
 
 pub fn unique_query(name: &str, base: &str, corrupted: bool) -> Value {
@@ -512,11 +530,15 @@ pub async fn check(
         out.notes.push("Nenhum mod deste item serve de filtro: a busca olha só a base.".into());
     }
 
-    let strict = similar_query(Scope::Base(&base), &filters, STRICT, filters.len(), item.corrupted);
+    let level = |q: Value| with_item_level(q, &item.rarity, item.item_level);
+    if let (true, Some(il)) = (matches!(item.rarity.as_str(), "Normal" | "Magic"), item.item_level.filter(|l| *l > 1)) {
+        out.notes.push(format!("Base de nível {il}: comparada com bases de nível {} ou mais.", il.min(TOP_ITEM_LEVEL)));
+    }
+    let strict = level(similar_query(Scope::Base(&base), &filters, STRICT, filters.len(), item.corrupted));
     let mut total = search_and_price(trade, league, &strict, &rates, hooks, &mut out).await?;
     let loose_count = if filters.len() >= 2 { filters.len() - 1 } else { filters.len() };
     if total < MIN_LISTINGS && filters.len() >= 2 && !(hooks.cancelled)() {
-        let loose = similar_query(Scope::Base(&base), &filters, LOOSE, loose_count, item.corrupted);
+        let loose = level(similar_query(Scope::Base(&base), &filters, LOOSE, loose_count, item.corrupted));
         let mut alt = out.clone();
         let t2 = search_and_price(trade, league, &loose, &rates, hooks, &mut alt).await?;
         if better_sample(t2, &alt, total, &out) {
@@ -532,7 +554,7 @@ pub async fn check(
             None => None,
         };
         if let Some(c) = category.as_ref().and_then(|c| c["category"].as_str()) {
-            let wide = similar_query(Scope::Category(c), &filters, LOOSE, loose_count, item.corrupted);
+            let wide = level(similar_query(Scope::Category(c), &filters, LOOSE, loose_count, item.corrupted));
             let mut alt = out.clone();
             let t3 = search_and_price(trade, league, &wide, &rates, hooks, &mut alt).await?;
             if better_sample(t3, &alt, total, &out) {
@@ -665,6 +687,22 @@ mod tests {
         assert_eq!(loose["query"]["stats"][0]["type"], "count");
         assert_eq!(loose["query"]["stats"][0]["value"]["min"], 2);
         assert_eq!(loose["query"]["stats"][0]["filters"][2]["value"]["min"], 9.0);
+    }
+
+    #[test]
+    fn a_crafting_base_is_compared_at_its_item_level() {
+        let white = parse_item("Item Class: Body Armours\nRarity: Normal\nExpert Hexer's Robe\n--------\nItem Level: 84\n");
+        assert_eq!(white.item_level, Some(84));
+        let q = with_item_level(similar_query(Scope::Base("Expert Hexer's Robe"), &[], STRICT, 0, false), &white.rarity, white.item_level);
+        // 84 rolls nothing 82 can't: asks for 82 or more.
+        assert_eq!(q["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"], 82);
+        // The corrupted filter stays.
+        assert_eq!(q["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"], "false");
+        let q = with_item_level(similar_query(Scope::Base("x"), &[], STRICT, 0, false), "Magic", Some(65));
+        assert_eq!(q["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"], 65);
+        // A rare is priced by its mods, not its level.
+        let q = with_item_level(similar_query(Scope::Base("x"), &[], STRICT, 0, false), "Rare", Some(84));
+        assert!(q["query"]["filters"]["misc_filters"]["filters"].get("ilvl").is_none());
     }
 
     #[test]
