@@ -128,18 +128,39 @@ local function affixIndex(item, pool)
 		t_insert(entries, e)
 		indexed[e.id] = true
 	end
+	-- item.affixes pode ser data.itemMods.Item inteiro (todas as classes): além do pool, só entram
+	-- mods profanados que rolam nesta base (peso > 0) e mods de essência desta classe de item.
+	local extra = {}
+	local function add(id, mod, desecrated)
+		if indexed[id] then return end
+		indexed[id] = true
+		t_insert(extra, { id = id, mod = mod, type = mod.type or "Suffix", group = mod.group or id,
+			level = mod.level, desecrated = desecrated })
+	end
 	for id, mod in pairs(item.affixes or {}) do
-		if not indexed[id] and (mod.type == "Prefix" or mod.type == "Suffix") then
-			t_insert(entries, { id = id, mod = mod, type = mod.type, group = mod.group or id,
-				level = mod.level, desecrated = isDesecratedOnly(mod) })
-			indexed[id] = true
+		if (mod.type == "Prefix" or mod.type == "Suffix") and isDesecratedOnly(mod) and item:GetModSpawnWeight(mod) > 0 then
+			add(id, mod, true)
 		end
 	end
 	for id, mod in pairs(data.itemMods.Desecrated) do
-		if not indexed[id] and isDesecratedOnly(mod) and item:GetModSpawnWeight(mod) > 0 then
-			t_insert(entries, { id = id, mod = mod, type = mod.type or "Suffix", group = mod.group or id,
-				level = mod.level, desecrated = true })
+		if isDesecratedOnly(mod) and item:GetModSpawnWeight(mod) > 0 then
+			add(id, mod, true)
 		end
+	end
+	local itemType = (item.type == "Staff" and item.base and item.base.subType) or item.type
+	for _, ess in pairs(data.essences or {}) do
+		local modId = ess.mods and ess.mods[itemType]
+		if modId then
+			local mod = (item.affixes and item.affixes[modId]) or data.itemMods.Exclusive[modId]
+			if mod and (mod.type == "Prefix" or mod.type == "Suffix") then
+				add(modId, mod, isDesecratedOnly(mod))
+			end
+		end
+	end
+	-- Ordem determinística (pairs não é): desempata por id.
+	t_sort(extra, function(a, b) return a.id < b.id end)
+	for _, e in ipairs(extra) do
+		t_insert(entries, e)
 	end
 	local index = {}
 	for _, e in ipairs(entries) do
