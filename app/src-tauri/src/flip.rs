@@ -873,9 +873,13 @@ impl Scanner {
             }
             anyhow::Ok(())
         };
-        let (a, b) = tokio::join!(bulk_task, unique_task);
+        // Stop works even while a request waits for the rate limit.
+        let (a, b) = tokio::join!(trade::until_cancelled(&self.cancel, bulk_task), trade::until_cancelled(&self.cancel, unique_task));
         for res in [a, b] {
             if let Err(e) = res {
+                if e.downcast_ref::<trade::Cancelled>().is_some() {
+                    continue;
+                }
                 let stop = e.downcast_ref::<StopAll>().is_some();
                 emit(FlipEvent::Error { message: format!("{e:#}") });
                 if stop {

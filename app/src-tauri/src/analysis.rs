@@ -233,6 +233,10 @@ impl Analysis {
                 }
             }
             if let Err(e) = result {
+                // Stopped by the player: not an error of the slot.
+                if e.downcast_ref::<trade::Cancelled>().is_some() {
+                    break;
+                }
                 let stop = e.downcast_ref::<trade::StopAll>().is_some();
                 for slot in &group {
                     emit(Progress::SlotError { slot: slot.clone(), message: format!("{e:#}") });
@@ -267,11 +271,14 @@ impl Analysis {
         use trade::Tier;
         let patient = opts.tiers > 1;
         let run = |body: Value| async move {
-            if patient {
-                self.trade.search_patient(&opts.league, &body, on_wait).await
-            } else {
-                self.trade.search(&opts.league, &body, on_wait).await
-            }
+            trade::until_cancelled(&self.cancel, async {
+                if patient {
+                    self.trade.search_patient(&opts.league, &body, on_wait).await
+                } else {
+                    self.trade.search(&opts.league, &body, on_wait).await
+                }
+            })
+            .await
         };
         let logged_in = self.trade.logged_in();
         let weighted = &logged_in_tier(tier, opts.max_price_ex);
@@ -381,11 +388,14 @@ impl Analysis {
                 if self.cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                let raw = if opts.tiers > 1 {
-                    self.trade.fetch_patient(chunk, &found.id, on_wait).await?
-                } else {
-                    self.trade.fetch(chunk, &found.id, on_wait).await?
-                };
+                let raw = trade::until_cancelled(&self.cancel, async {
+                    if opts.tiers > 1 {
+                        self.trade.fetch_patient(chunk, &found.id, on_wait).await
+                    } else {
+                        self.trade.fetch(chunk, &found.id, on_wait).await
+                    }
+                })
+                .await?;
                 let converted = self.pob().call("convert_listings", json!({ "json": raw })).await?;
                 let listings = converted["items"].as_array().cloned().unwrap_or_default();
                 let texts: Vec<&str> = listings.iter().filter_map(|l| l["item_string"].as_str()).collect();

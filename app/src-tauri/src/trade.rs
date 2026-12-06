@@ -23,6 +23,34 @@ pub fn search_url(league: &str, query_id: &str) -> String {
     format!("{HOST}/trade2/search/poe2/{}/{}", urlencoding::encode(league), query_id)
 }
 
+/// The player pressed stop while a request was waiting (usually for the rate limit).
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("busca parada")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// Runs a trade request but gives up as soon as `cancel` is set: a stop pressed during a long
+/// wait for the rate limit used to take effect only after the wait (and the request) went by.
+/// A request dropped while waiting was never sent, so it costs nothing.
+pub async fn until_cancelled<T>(cancel: &std::sync::atomic::AtomicBool, f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    use std::sync::atomic::Ordering;
+    let stop = async {
+        while !cancel.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    tokio::select! {
+        r = f => r,
+        _ = stop => Err(Cancelled.into()),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Rate limiting
 // ---------------------------------------------------------------------------
@@ -681,6 +709,30 @@ mod tests {
             Rule { max: 15, period: Duration::from_secs(60) }
         ]);
         assert_eq!(parse_state("1:10:0,3:60:45")[1], (3, Duration::from_secs(60), 45));
+    }
+
+    #[tokio::test]
+    async fn stop_ends_a_long_wait_at_once() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        // A request stuck behind a 10-minute rate-limit wait.
+        let waiting = async {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            anyhow::Ok(())
+        };
+        let r = until_cancelled(&cancel, waiting).await;
+        assert!(r.unwrap_err().downcast_ref::<Cancelled>().is_some());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // Not stopped: the request's own result comes back.
+        let r = until_cancelled(&AtomicBool::new(false), async { anyhow::Ok(7) }).await;
+        assert_eq!(r.unwrap(), 7);
     }
 
     #[test]
