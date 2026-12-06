@@ -403,13 +403,31 @@ impl Analysis {
         };
 
         say("calculando quais mods ajudam a build");
+        // Attributes the new item must bring so the rest of the gear and the gems keep working.
+        // A PoB that died here must restart the group, not search without the requirements.
+        let mut needs = Vec::new();
+        for slot in slots {
+            let need = match self.pob().call("slot_needs", json!({ "slot": slot })).await {
+                Ok(v) => v,
+                Err(e) if !self.pob().is_alive() => return Err(e),
+                Err(_) => Value::Null,
+            };
+            needs.push(need);
+        }
+        // Slots that need different attributes can't share a search: one asking for 30 Dexterity
+        // would hide the rings that fit the other slot without it.
+        if slots.len() > 1 && needs.iter().any(|n| *n != needs[0]) {
+            for slot in slots {
+                Box::pin(self.run_group(std::slice::from_ref(slot), opts, emit, on_wait)).await?;
+            }
+            return Ok(());
+        }
+        let need = needs.into_iter().next().unwrap_or(Value::Null);
         let mut queries = Vec::new();
         for slot in slots {
             queries.push((slot.as_str(), self.trade_query(slot, opts).await?));
         }
-        let (slot, generated) = easiest_to_beat(queries);
-        // Attributes the new item must bring so the rest of the gear and the gems keep working.
-        let need = self.pob().call("slot_needs", json!({ "slot": slot })).await.unwrap_or(Value::Null);
+        let (_, generated) = easiest_to_beat(queries);
         let per_tier = opts.listings_per_slot.min(10).max(1);
         let tiers = &trade::Tier::ALL[..opts.tiers.clamp(1, 3)];
 
