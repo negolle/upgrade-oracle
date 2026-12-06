@@ -211,20 +211,22 @@ impl Analysis {
 
     pub async fn run(&self, opts: AnalysisOptions, emit: impl Fn(Progress) + Send + Sync) -> Result<()> {
         let on_wait = |d: std::time::Duration| emit(Progress::Waiting { seconds: d.as_secs().max(1) });
-        for slot in &opts.slots {
+        for group in search_groups(&opts.slots) {
             if self.cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let mut result = self.run_slot(slot, &opts, &emit, &on_wait).await;
+            let mut result = self.run_group(&group, &opts, &emit, &on_wait).await;
             // PoB crashed or hung on this slot: start it again (with the build) and redo the slot
             // once, instead of failing this and every slot after it.
             if result.is_err() && !self.pob().is_alive() && !self.cancel.load(Ordering::Relaxed) {
                 if let Some(restart) = &self.restart {
-                    emit(Progress::Slot { slot: slot.clone(), message: "o Path of Building caiu; reiniciando".into() });
+                    for slot in &group {
+                        emit(Progress::Slot { slot: slot.clone(), message: "o Path of Building caiu; reiniciando".into() });
+                    }
                     match restart().await {
                         Ok(engine) => {
                             *self.engine.lock().unwrap() = engine;
-                            result = self.run_slot(slot, &opts, &emit, &on_wait).await;
+                            result = self.run_group(&group, &opts, &emit, &on_wait).await;
                         }
                         Err(e) => result = Err(anyhow::anyhow!("o Path of Building caiu e não reabriu: {e}")),
                     }
@@ -232,7 +234,9 @@ impl Analysis {
             }
             if let Err(e) = result {
                 let stop = e.downcast_ref::<trade::StopAll>().is_some();
-                emit(Progress::SlotError { slot: slot.clone(), message: format!("{e:#}") });
+                for slot in &group {
+                    emit(Progress::SlotError { slot: slot.clone(), message: format!("{e:#}") });
+                }
                 if stop {
                     break;
                 }
@@ -309,10 +313,12 @@ impl Analysis {
         emit: &(impl Fn(Progress) + Send + Sync),
         on_wait: &(dyn Fn(std::time::Duration) + Send + Sync),
     ) -> Result<()> {
-        let say = |m: &str| emit(Progress::Slot { slot: slot.to_string(), message: m.to_string() });
+        self.run_group(&[slot.to_string()], opts, emit, on_wait).await
+    }
 
-        say("calculando quais mods ajudam a build");
-        // The same weights as the score, so the search looks for what the list will rank.
+    /// PoB's trade query for a slot, with the same weights as the score, so the search looks for
+    /// what the list will rank.
+    async fn trade_query(&self, slot: &str, opts: &AnalysisOptions) -> Result<Value> {
         let generated = self
             .pob()
             .call(
@@ -323,13 +329,38 @@ impl Analysis {
         if let Some(err) = generated["error"].as_str() {
             anyhow::bail!("{err}");
         }
+        Ok(generated)
+    }
+
+    /// Slots that share one search: the listings found are simulated in each of them. Both rings
+    /// take the same items, so they search once (for the ring that is easier to beat) instead of
+    /// spending the trade's limit on the same search twice.
+    pub(crate) async fn run_group(
+        &self,
+        slots: &[String],
+        opts: &AnalysisOptions,
+        emit: &(impl Fn(Progress) + Send + Sync),
+        on_wait: &(dyn Fn(std::time::Duration) + Send + Sync),
+    ) -> Result<()> {
+        let say = |m: &str| {
+            for slot in slots {
+                emit(Progress::Slot { slot: slot.clone(), message: m.to_string() });
+            }
+        };
+
+        say("calculando quais mods ajudam a build");
+        let mut queries = Vec::new();
+        for slot in slots {
+            queries.push((slot.as_str(), self.trade_query(slot, opts).await?));
+        }
+        let (slot, generated) = easiest_to_beat(queries);
         // Attributes the new item must bring so the rest of the gear and the gems keep working.
         let need = self.pob().call("slot_needs", json!({ "slot": slot })).await.unwrap_or(Value::Null);
         let per_tier = opts.listings_per_slot.min(10).max(1);
         let tiers = &trade::Tier::ALL[..opts.tiers.clamp(1, 3)];
 
-        let mut checked = 0;
-        let mut good = 0;
+        let mut checked: HashMap<&str, usize> = HashMap::new();
+        let mut good: HashMap<&str, usize> = HashMap::new();
         let mut seen = std::collections::HashSet::new();
         for &tier in tiers {
             if self.cancel.load(Ordering::Relaxed) {
@@ -360,67 +391,102 @@ impl Analysis {
                 let texts: Vec<&str> = listings.iter().filter_map(|l| l["item_string"].as_str()).collect();
 
                 say("simulando trocas no Path of Building");
-                let cmp = self.pob().call("compare", json!({ "slot": slot, "items": texts })).await?;
-                let base = &cmp["base"];
-                for (listing, result) in listings.iter().zip(cmp["results"].as_array().into_iter().flatten()) {
-                    checked += 1;
-                    if result["ok"] != true {
-                        continue;
+                for slot in slots {
+                    let cmp = self.pob().call("compare", json!({ "slot": slot, "items": texts })).await?;
+                    let base = &cmp["base"];
+                    for (listing, result) in listings.iter().zip(cmp["results"].as_array().into_iter().flatten()) {
+                        *checked.entry(slot.as_str()).or_default() += 1;
+                        if result["ok"] != true {
+                            continue;
+                        }
+                        let Some(upgrade) = upgrade_of(slot, listing, base, result, opts, tier, &trade_url) else { continue };
+                        if !upgrade.unusable && upgrade.gain > 0.0 {
+                            *good.entry(slot.as_str()).or_default() += 1;
+                        }
+                        emit(Progress::Result { upgrade: Box::new(upgrade) });
                     }
-                    let stats = &result["stats"];
-                    let amount = listing["amount"].as_f64().unwrap_or(0.0);
-                    let currency = listing["currency"].as_str().unwrap_or("").to_string();
-                    let price_ex = opts.rates.get(&currency).map(|r| r * amount);
-                    let (gain, score, warnings) = score_swap(base, stats, opts, price_ex);
-                    // Kept when it improves damage or defence at all, even if the weighted sum is
-                    // not positive: the app re-weighs the list when the player moves the weights.
-                    if !worth_keeping(base, stats, gain) {
-                        continue;
-                    }
-                    let unusable = breaks_requirements(&warnings);
-                    if !unusable && gain > 0.0 {
-                        good += 1;
-                    }
-                    let d = &result["diff"];
-                    let dps_key = dps_key(base);
-                    emit(Progress::Result {
-                        upgrade: Box::new(Upgrade {
-                            slot: slot.to_string(),
-                            name: result["name"].as_str().unwrap_or("").to_string(),
-                            item_text: listing["item_string"].as_str().unwrap_or("").to_string(),
-                            price_amount: amount,
-                            price_currency: currency,
-                            price_ex,
-                            dps_pct: pct(num(d, dps_key), num(base, dps_key)),
-                            ehp_pct: pct(num(d, "TotalEHP"), num(base, "TotalEHP")),
-                            life: num(d, "Life"),
-                            energy_shield: num(d, "EnergyShield"),
-                            fire_res: num(d, "FireResist"),
-                            cold_res: num(d, "ColdResist"),
-                            lightning_res: num(d, "LightningResist"),
-                            chaos_res: num(d, "ChaosResist"),
-                            warnings,
-                            unusable,
-                            unsupported: result["unsupported"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|l| l.as_str().map(String::from))
-                                .collect(),
-                            tier,
-                            score: if unusable { 0.0 } else { score },
-                            gain,
-                            trade_url: trade_url.clone(),
-                            listing_id: listing["id"].as_str().unwrap_or("").to_string(),
-                            whisper: listing["whisper"].as_str().map(String::from),
-                        }),
-                    });
                 }
             }
         }
-        emit(Progress::SlotDone { slot: slot.to_string(), found: good, checked });
+        for slot in slots {
+            let s = slot.as_str();
+            emit(Progress::SlotDone {
+                slot: slot.clone(),
+                found: good.get(s).copied().unwrap_or(0),
+                checked: checked.get(s).copied().unwrap_or(0),
+            });
+        }
         Ok(())
     }
+}
+
+/// Of slots that share a search, the one whose current item is weakest: PoB's weighted query asks
+/// for at least what the current item is worth, so its search also covers the stronger slot.
+fn easiest_to_beat(queries: Vec<(&str, Value)>) -> (&str, Value) {
+    let floor = |g: &Value| g["query"]["stats"][0]["value"]["min"].as_f64().unwrap_or(f64::INFINITY);
+    queries.into_iter().min_by(|a, b| floor(&a.1).total_cmp(&floor(&b.1))).expect("at least one slot")
+}
+
+/// Groups the slots to search: both rings together when both are chosen, the rest one by one,
+/// in the order chosen.
+pub fn search_groups(slots: &[String]) -> Vec<Vec<String>> {
+    let ring = |s: &str| s == "Ring 1" || s == "Ring 2";
+    let rings: Vec<String> = slots.iter().filter(|s| ring(s)).cloned().collect();
+    let mut groups = Vec::new();
+    let mut rings_done = false;
+    for s in slots {
+        if ring(s) && rings.len() > 1 {
+            if !rings_done {
+                groups.push(rings.clone());
+                rings_done = true;
+            }
+        } else {
+            groups.push(vec![s.clone()]);
+        }
+    }
+    groups
+}
+
+/// The scored upgrade of one simulated listing, or None when it improves nothing.
+fn upgrade_of(slot: &str, listing: &Value, base: &Value, result: &Value, opts: &AnalysisOptions, tier: trade::Tier, trade_url: &str) -> Option<Upgrade> {
+    let stats = &result["stats"];
+    let amount = listing["amount"].as_f64().unwrap_or(0.0);
+    let currency = listing["currency"].as_str().unwrap_or("").to_string();
+    let price_ex = opts.rates.get(&currency).map(|r| r * amount);
+    let (gain, score, warnings) = score_swap(base, stats, opts, price_ex);
+    // Kept when it improves damage or defence at all, even if the weighted sum is not positive:
+    // the app re-weighs the list when the player moves the weights.
+    if !worth_keeping(base, stats, gain) {
+        return None;
+    }
+    let unusable = breaks_requirements(&warnings);
+    let d = &result["diff"];
+    let dps_key = dps_key(base);
+    Some(Upgrade {
+        slot: slot.to_string(),
+        name: result["name"].as_str().unwrap_or("").to_string(),
+        item_text: listing["item_string"].as_str().unwrap_or("").to_string(),
+        price_amount: amount,
+        price_currency: currency,
+        price_ex,
+        dps_pct: pct(num(d, dps_key), num(base, dps_key)),
+        ehp_pct: pct(num(d, "TotalEHP"), num(base, "TotalEHP")),
+        life: num(d, "Life"),
+        energy_shield: num(d, "EnergyShield"),
+        fire_res: num(d, "FireResist"),
+        cold_res: num(d, "ColdResist"),
+        lightning_res: num(d, "LightningResist"),
+        chaos_res: num(d, "ChaosResist"),
+        warnings,
+        unusable,
+        unsupported: result["unsupported"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(String::from)).collect(),
+        tier,
+        score: if unusable { 0.0 } else { score },
+        gain,
+        trade_url: trade_url.to_string(),
+        listing_id: listing["id"].as_str().unwrap_or("").to_string(),
+        whisper: listing["whisper"].as_str().map(String::from),
+    })
 }
 
 #[cfg(test)]
@@ -448,6 +514,21 @@ mod tests {
         assert!((gain - 15.0).abs() < 1e-9); // 10% DPS + 0.5 * 10% EHP
         assert!((score - 3.0).abs() < 1e-9);
         assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn both_rings_share_one_search() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            search_groups(&s(&["Helmet", "Ring 1", "Boots", "Ring 2"])),
+            vec![s(&["Helmet"]), s(&["Ring 1", "Ring 2"]), s(&["Boots"])]
+        );
+        // One ring alone searches on its own.
+        assert_eq!(search_groups(&s(&["Ring 2", "Belt"])), vec![s(&["Ring 2"]), s(&["Belt"])]);
+        // The search is for the ring whose item is weaker (the lower weighted minimum).
+        let q = |min: f64| json!({ "query": { "stats": [{ "type": "weight", "value": { "min": min } }] } });
+        let (slot, _) = easiest_to_beat(vec![("Ring 1", q(40.0)), ("Ring 2", q(12.5))]);
+        assert_eq!(slot, "Ring 2");
     }
 
     #[test]
