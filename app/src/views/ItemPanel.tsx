@@ -252,12 +252,28 @@ function Advice({ result, price, loading }: { result?: OracleResult; price: Pric
     opts.push({ key: "craft", title: best.title.replace("Melhor custo-benefício", "Craftar"), detail: best.detail, score: 40 });
   }
   if (!loading && !opts.some((o) => o.score > 5)) {
-    opts.push({
-      key: "skip",
-      title: "Pode deixar para trás",
-      detail: "Não melhora a sua build, o craft não compensa e o trade paga pouco.",
-      score: 0,
-    });
+    // "Leave it" only when each of its reasons was checked: a price that failed or a build
+    // never compared is no evidence that the item is worth nothing.
+    const unchecked = [
+      ex == null && "o preço",
+      !c && (result?.engine.buildLoaded ? "a comparação com a sua build" : "a comparação com a sua build (importe a build)"),
+      !result?.report && "o craft",
+    ].filter((x): x is string => !!x);
+    opts.push(
+      unchecked.length
+        ? {
+            key: "skip",
+            title: "Avaliação incompleta",
+            detail: `Não deu para conferir ${unchecked.join(", ")}: veja isso antes de deixar o item para trás.`,
+            score: 0,
+          }
+        : {
+            key: "skip",
+            title: "Pode deixar para trás",
+            detail: "Não melhora a sua build, o craft não compensa e o trade paga pouco.",
+            score: 0,
+          },
+    );
   }
   if (!opts.length) return null;
   opts.sort((a, b) => b.score - a.score);
