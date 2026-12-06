@@ -1019,3 +1019,8 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
 .up-compare a svg { width: 12px; height: 12px; vertical-align: middle; }
 .compare-trade { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .up .compare-toggle[aria-pressed="true"] { color: var(--gold-hi); box-shadow: inset 0 -1px var(--gold-dim); }
+
+.milestone-preview { display: grid; gap: 4px; margin-bottom: 12px; }
+.milestone-preview label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; cursor: pointer; }
+.milestone-preview input { margin: 0; accent-color: var(--gold); }
+.milestone-upgrade { flex-basis: 100%; }

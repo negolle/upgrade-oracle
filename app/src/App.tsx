@@ -634,10 +634,12 @@ function App() {
                 </section>
               )}
 
-              {(upgrades.length > 0 || comparison.length > 0) && (
+              {(upgrades.length > 0 || comparison.length > 0 || build?.assumptions?.nextResistancePenalty != null) && (
                 <UpgradeList
                   liveRates={!!ratesInfo && ratesInfo.source !== "tabela"}
                   upgrades={shown}
+                  candidates={upgrades}
+                  build={build}
                   filter={slotFilter}
                   setFilter={setSlotFilter}
                   slots={resultSlots}

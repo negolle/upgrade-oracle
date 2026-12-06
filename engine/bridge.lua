@@ -116,6 +116,12 @@ end
 -- character's level. Anything the player picked in PoB is kept.
 local DEFAULT_PENALTY, DEFAULT_ENEMY = -60, "Pinnacle"
 
+local function nextResistancePenalty(current)
+	if current > DEFAULT_PENALTY then
+		return math.max(DEFAULT_PENALTY, current - 10)
+	end
+end
+
 -- The act of a character of this level, the way PoB estimates it from its quest table
 -- (build.acts: the area level where each act starts). Returns act, lastAct.
 local function campaignAct(level)
@@ -175,6 +181,7 @@ function handlers.load_build(p)
 	assert(type(p.xml) == "string", "xml is required")
 	loadBuildFromXML(p.xml, p.name or "imported")
 	local assumptions = applyProgressDefaults()
+	assumptions.nextResistancePenalty = nextResistancePenalty(assumptions.resistancePenalty)
 	return {
 		className = build.spec and build.spec.curClassName,
 		ascendancy = build.spec and build.spec.curAscendClassName,
@@ -434,6 +441,13 @@ function handlers.compare_set(p)
 	return { base = base, stats = stats, diff = diffStats(base, stats), names = names }
 end
 
+local function calculateItem(calcFunc, slot, text, useFullDPS)
+	local item = new("Item"):Item(text)
+	if not item.base then error("PoB could not read this item") end
+	local output = calcFunc({ repSlotName = slot, repItem = item }, useFullDPS)
+	return pickStats(output), item
+end
+
 -- Simulate swapping one or more candidate items into a slot without changing the build.
 -- params: { slot = "Boots", items = { "Rarity: RARE\n...", ... } }
 -- returns: { base = stats, results = [ { ok, name, stats, diff, requirements, error } ] }
@@ -445,10 +459,7 @@ function handlers.compare(p)
 	local results = {}
 	for i, text in ipairs(p.items or {}) do
 		local ok, res = pcall(function()
-			local item = new("Item"):Item(text)
-			if not item.base then error("PoB could not read this item") end
-			local output = calcFunc({ repSlotName = p.slot, repItem = item })
-			local stats = pickStats(output)
+			local stats, item = calculateItem(calcFunc, p.slot, text)
 			local req = item.requirements
 			local function whole(v) return math.floor((tonumber(v) or 0) + 0.5) end
 			local requirements = { level = whole(req.level), str = whole(req.strMod or req.str), dex = whole(req.dexMod or req.dex), int = whole(req.intMod or req.int) }
@@ -457,6 +468,39 @@ function handlers.compare(p)
 		results[i] = ok and res or { ok = false, error = tostring(res) }
 	end
 	return { base = base, results = results }
+end
+
+-- Each swap is independent, measured against the equipped build at the next penalty.
+function handlers.compare_next_milestone(p)
+	local input = build.configTab.input
+	local previous = input.resistancePenalty
+	local penalty = nextResistancePenalty(previous or DEFAULT_PENALTY)
+	assert(penalty, "a build já está na penalidade final")
+	local function rebuild()
+		-- OnFrame clears PoB's caches and regenerates the misc calculator.
+		build.buildFlag = true
+		runCallback("OnFrame")
+	end
+	local ok, result = pcall(function()
+		input.resistancePenalty = penalty
+		rebuild()
+		local calcFunc, baseOutput = build.calcsTab:GetMiscCalculator()
+		local base = pickStats(baseOutput)
+		local results = {}
+		for i, swap in ipairs(p.swaps) do
+			local success, stats = pcall(function()
+				assert(build.itemsTab.slots[swap.slot], "unknown slot " .. tostring(swap.slot))
+				return calculateItem(calcFunc, swap.slot, swap.item, false)
+			end)
+			results[i] = success and stats or json.null
+		end
+		return { base = base, results = results }
+	end)
+	input.resistancePenalty = previous
+	-- Unlike enemy settings, this input is read directly by CalcSetup, without BuildModList.
+	rebuild()
+	assert(ok, result)
+	return result
 end
 
 -- Build a weighted-sum trade2 search for one slot using PoB's own Trader query generator.

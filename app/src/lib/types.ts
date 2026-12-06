@@ -27,6 +27,7 @@ export interface BuildAssumptions {
   act?: number | "endgame";
   /** Elemental resistance penalty in use (0, -10 ... -60). */
   resistancePenalty: number;
+  nextResistancePenalty?: number;
   /** PoB's enemy: "None" (a normal monster), "Boss", "Pinnacle" or "Uber". */
   enemy: string;
   enemyLevel?: number;

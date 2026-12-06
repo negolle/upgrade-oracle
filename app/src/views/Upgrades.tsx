@@ -3,11 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { shortfalls, type Wallet } from "../lib/wallet";
 import type { Trend } from "../lib/history";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Upgrade } from "../lib/types";
+import type { BuildSummary, Upgrade } from "../lib/types";
 import type { Plan, Ranked, SortMode, Targets } from "../lib/rank";
 import { validatePurchase, type PurchaseSim, type PurchaseValidation } from "../lib/purchasePlan";
 import { CURRENCY_LABELS, SLOT_LABELS, fmtNum } from "../lib/format";
 import { betterValue, listingKey } from "../lib/compare";
+import { milestoneDefence, milestoneKey, milestoneSwaps, milestoneUpgrade, type MilestoneSimulation } from "../lib/milestone";
 import { RARITY_COLOR, parseItemText } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
 import { Glyph, Silhouette, weaponKind, type SilhouetteKind } from "../ui/icons";
@@ -63,7 +64,7 @@ export function fmtDiv(div: number, divineEx: number) {
 
 export function UpgradeList({
   upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, planBudget, wallet, minGain, divineEx, weights, goals, simulationPaused, trends,
-  comparison, scenario, buildLevel, onCompare, onClearComparison,
+  candidates, build, comparison, scenario, buildLevel, onCompare, onClearComparison,
 }: {
   trends: Trend[];
   planBudget: number;
@@ -73,6 +74,8 @@ export function UpgradeList({
   goals?: Targets;
   simulationPaused: boolean;
   upgrades: Ranked[];
+  candidates: Upgrade[];
+  build: BuildSummary | null;
   filter: string;
   setFilter: (s: string) => void;
   slots: string[];
@@ -89,6 +92,62 @@ export function UpgradeList({
   onClearComparison: () => void;
 }) {
   const [showHidden, setShowHidden] = useState(false);
+  const [showMilestone, setShowMilestone] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const penalty = build?.assumptions?.nextResistancePenalty;
+  const request = useMemo(() => penalty == null ? null : { build, swaps: milestoneSwaps(candidates), retry }, [build, candidates, penalty, retry]);
+  const pending = useRef<{ request: typeof request; promise: Promise<Preview> } | null>(null);
+  const [preview, setPreview] = useState<{ request: typeof request; outcome: Preview } | null>(null);
+  useEffect(() => {
+    if (!showMilestone || !request || simulationPaused) return;
+    let live = true;
+    if (pending.current?.request !== request) {
+      const { swaps } = request;
+      const promise = invoke<MilestoneSimulation>("simulate_next_milestone", { swaps: [...swaps.values()] }).then(
+        ({ base, results }): Preview => ({ base, rows: new Map([...swaps.keys()].map((key, i) => [key, results[i]])) }),
+        (): Preview => ({ error: true }),
+      );
+      pending.current = { request, promise };
+    }
+    void pending.current.promise.then((outcome) => {
+      if (live) setPreview({ request, outcome });
+    });
+    return () => { live = false; };
+  }, [showMilestone, request, simulationPaused]);
+
+  const outcome = showMilestone && !simulationPaused && preview?.request === request ? preview.outcome : null;
+  const milestone = outcome && "base" in outcome ? outcome : null;
+  const campaignRow = (u: Ranked) => {
+    if (!milestone) return undefined;
+    const stats = milestone.rows.get(milestoneKey(u));
+    return stats ? milestoneUpgrade(stats, milestone.base, goals ?? NO_GOALS) : null;
+  };
+  const milestoneControl = penalty != null && (
+    <div className="milestone-preview">
+      <label className="small">
+        <input type="checkbox" checked={showMilestone} onChange={(e) => setShowMilestone(e.target.checked)} />
+        Depois do próximo marco
+        {showMilestone && <span className="muted">({signed(penalty, 0)}% de penalidade elemental)</span>}
+      </label>
+      {showMilestone && (
+        <div className="small muted" role="status">
+          {milestone ? <MilestoneBase stats={milestone.base} /> : outcome ? (
+            <span className="warn">
+              Falha ao simular no PoB. <button type="button" className="link" onClick={() => setRetry((n) => n + 1)}>Tentar de novo</button>
+            </span>
+          ) : simulationPaused ? "Aguardando o PoB ficar livre…" : "Simulando no PoB…"}
+        </div>
+      )}
+    </div>
+  );
+  if (!candidates.length && !comparison.length) {
+    return (
+      <section className="upgrades panel">
+        <header className="panel-head"><h3>Melhores upgrades</h3></header>
+        {milestoneControl}
+      </section>
+    );
+  }
   const visible = upgrades.filter((u) => !u.hidden);
   const hidden = upgrades.filter((u) => u.hidden);
   const compareAction = (u: Ranked) => ({
@@ -120,6 +179,7 @@ export function UpgradeList({
           ))}
         </nav>
       </header>
+      {milestoneControl}
       {comparison.length > 0 && (
         <ComparisonPanel pins={comparison} scenario={scenario} buildLevel={buildLevel} clear={onClearComparison} />
       )}
@@ -151,6 +211,7 @@ export function UpgradeList({
             share={bestValue > 0 ? u.value / bestValue : 0}
             badge={u === topValue ? "Melhor custo-benefício" : u === topGain ? "Maior ganho" : null}
             divineEx={divineEx}
+            milestone={campaignRow(u)}
             {...compareAction(u)}
           />
         ))}
@@ -164,7 +225,8 @@ export function UpgradeList({
           {showHidden && (
             <ol className="results dim">
               {hidden.map((u, i) => (
-                <UpgradeRow key={`h-${u.slot}-${u.listingId}-${i}`} u={u} rank={-1} share={0} badge={null} divineEx={divineEx} why={whyHidden(u, minGain, divineEx)} {...compareAction(u)} />
+                <UpgradeRow key={`h-${u.slot}-${u.listingId}-${i}`} u={u} rank={-1} share={0} badge={null} divineEx={divineEx}
+                  why={whyHidden(u, minGain, divineEx)} milestone={campaignRow(u)} {...compareAction(u)} />
               ))}
             </ol>
           )}
@@ -176,6 +238,37 @@ export function UpgradeList({
         para abrir a busca no trade. Preços convertidos {liveRates ? "pela cotação do poe.ninja" : "com cotação aproximada"} (1 div = {Math.round(divineEx)} ex).
       </p>
     </section>
+  );
+}
+
+type Preview = { base: MilestoneSimulation["base"]; rows: Map<string, MilestoneSimulation["results"][number]> } | { error: true };
+type MilestoneRow = ReturnType<typeof milestoneUpgrade>;
+
+function MilestoneBase({ stats }: { stats: MilestoneSimulation["base"] }) {
+  const { resistances, ehp } = milestoneDefence(stats);
+  const missing = resistances.filter((r) => r.missing > 0).map((r) => `${r.missing} p.p. de ${r.label}`);
+  return (
+    <span>
+      Sua build no marco · {missing.length ? `faltam ${missing.join(", ")}` : "resistências no teto"}
+      {ehp != null && ` · vida efetiva ${fmtNum(ehp, 0)}`}
+    </span>
+  );
+}
+
+function MilestoneDetails({ result }: { result: MilestoneRow | null }) {
+  if (!result) return <span className="milestone-upgrade muted small">No marco · item sem simulação</span>;
+  const below = result.resistances.filter((r) => r.missing > 0).map((r) => `${r.label} ${r.value}%`);
+  const risks = [
+    result.negative.length > 0 && `resistência negativa (${result.negative.join(", ")})`,
+    result.breaks.length > 0 && `abaixo da meta de ${result.breaks.join(" e ")}`,
+  ].filter(Boolean);
+  return (
+    <span className="milestone-upgrade muted small">
+      No marco · vida efetiva {result.ehp == null ? "—" : fmtNum(result.ehp, 0)}
+      {result.ehpPct != null && <span title="Em relação à sua build no marco"> ({signed(result.ehpPct)}%)</span>}
+      {below.length ? ` · abaixo do teto (${below.join(", ")})` : " · resistências no teto"}
+      {risks.length > 0 && <span className="warn"> · <strong>Perde valor</strong> ({risks.join(" · ")})</span>}
+    </span>
   );
 }
 
@@ -421,8 +514,8 @@ function signed(v: number, d = 1) {
 }
 
 function UpgradeRow({
-  u, rank, share, badge, why, pinned, onCompare,
-}: { u: Ranked; rank: number; share: number; badge: string | null; divineEx: number; why?: string; pinned: boolean; onCompare: () => void }) {
+  u, rank, share, badge, why, milestone, pinned, onCompare,
+}: { u: Ranked; rank: number; share: number; badge: string | null; divineEx: number; why?: string; milestone?: MilestoneRow | null; pinned: boolean; onCompare: () => void }) {
   const parsed = parseItemText(u.itemText, u.name);
   const color = RARITY_COLOR[parsed.rarity];
   const art = useArt({ name: parsed.title, base: parsed.base || u.name, rarity: parsed.rarity });
@@ -469,6 +562,7 @@ function UpgradeRow({
             <b>{g.value}</b> {g.label}
           </span>
         ))}
+        {milestone !== undefined && <MilestoneDetails result={milestone} />}
         {u.warnings.length > 0 && (
           <span className="up-warn"><Glyph.Warning />{u.warnings.join(" · ")}</span>
         )}

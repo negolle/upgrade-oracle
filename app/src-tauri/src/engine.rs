@@ -379,6 +379,7 @@ rl.on("line", (l) => {
         let a = &low["assumptions"];
         assert_eq!(a["act"], 1, "{a}");
         assert_eq!(a["resistancePenalty"], 0);
+        assert_eq!(a["nextResistancePenalty"], -10);
         assert_eq!(a["enemy"], "None");
         assert_eq!(a["enemyLevel"], 4);
         // Uncapped resistance: what counts against the cap plus what goes over it.
@@ -397,6 +398,7 @@ rl.on("line", (l) => {
         let high = engine.call("load_build", json!({ "xml": fixture_at(90, "") })).await.unwrap();
         assert_eq!(high["assumptions"]["act"], "endgame");
         assert_eq!(high["assumptions"]["resistancePenalty"], -60);
+        assert!(high["assumptions"].get("nextResistancePenalty").is_none());
         assert_eq!(high["assumptions"]["enemy"], "Pinnacle");
         assert_eq!(high["assumptions"]["adjusted"].as_array().unwrap().len(), 0);
 
@@ -404,12 +406,41 @@ rl.on("line", (l) => {
         let chosen = r#"<Input name="resistancePenalty" number="-30"/><Input name="enemyIsBoss" string="Boss"/>"#;
         let kept = engine.call("load_build", json!({ "xml": fixture_at(4, chosen) })).await.unwrap();
         assert_eq!(kept["assumptions"]["resistancePenalty"], -30, "{}", kept["assumptions"]);
+        assert_eq!(kept["assumptions"]["nextResistancePenalty"], -40);
         assert_eq!(kept["assumptions"]["enemy"], "Boss");
         assert_eq!(kept["assumptions"]["adjusted"].as_array().unwrap().len(), 0);
 
         // The waystone check knows the penalty the numbers carry.
         let profile = engine.call("build_profile", json!({})).await.unwrap();
         assert_eq!(profile["resistancePenalty"], -30);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn simulates_the_next_milestone_and_restores_the_build_even_on_error() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        let chosen = r#"<Input name="resistancePenalty" number="-50"/>"#;
+        let build = engine.call("load_build", json!({ "xml": fixture_at(4, chosen) })).await.unwrap();
+        assert_eq!(build["assumptions"]["nextResistancePenalty"], -60);
+        let before = engine.call("stats", json!({})).await.unwrap();
+        let boots = "Rarity: RARE\nX\nRough Greaves\nImplicits: 0\n+100 to maximum Life";
+        let sim = engine.call("compare_next_milestone", json!({ "swaps": [
+            { "slot": "Boots", "item": boots }, { "slot": "Invalid", "item": boots },
+        ] })).await.unwrap();
+        let stat = |stats: &Value, key: &str| stats[key].as_f64().unwrap();
+        assert_eq!(stat(&sim["base"], "FireResist"), stat(&before["stats"], "FireResist") - 10.0);
+        assert_eq!(sim["base"]["ChaosResist"], before["stats"]["ChaosResist"]);
+        assert!(stat(&sim["results"][0], "TotalEHP") > stat(&sim["base"], "TotalEHP"));
+        assert!(sim["results"][1].is_null());
+        assert_eq!(engine.call("stats", json!({})).await.unwrap(), before);
+
+        let base_only = engine.call("compare_next_milestone", json!({ "swaps": [] })).await.unwrap();
+        assert_eq!(base_only["base"], sim["base"]);
+        assert_eq!(base_only["results"], json!([]));
+        assert!(engine.call("compare_next_milestone", json!({ "swaps": true })).await.is_err());
+        assert_eq!(engine.call("stats", json!({})).await.unwrap(), before);
+        let profile = engine.call("build_profile", json!({})).await.unwrap();
+        assert_eq!(profile["resistancePenalty"], -50);
     }
 
     /// Builds with no skill in Full DPS (FullDPS = 0) still search for damage: the trade

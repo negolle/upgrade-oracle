@@ -70,7 +70,7 @@ struct AppState {
     /// Enemy chosen by a preset (campaign/maps: "None", bossing: "Pinnacle"); None keeps the
     /// build's own setting. Applied again to every build loaded and after a restart.
     enemy: std::sync::Mutex<Option<String>>,
-    /// Protege a troca de build ou inimigo e a simulação de compras do início de uma busca.
+    /// Protege a troca de build ou inimigo e as simulações do início de uma busca.
     build_change: Mutex<()>,
 }
 
@@ -242,10 +242,20 @@ async fn set_enemy(app: AppHandle, state: State<'_, AppState>, enemy: Option<Str
     result
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 struct Swap {
     slot: String,
     item: String,
+}
+
+#[tauri::command]
+async fn simulate_next_milestone(app: AppHandle, state: State<'_, AppState>, swaps: Vec<Swap>) -> Result<Value, String> {
+    let _change = state.build_change.lock().await;
+    if state.running.load(Ordering::SeqCst) {
+        return Err("aguarde o fim da busca para simular o próximo marco".into());
+    }
+    let engine = state.engine(&app).await?;
+    engine.call("compare_next_milestone", json!({ "swaps": swaps })).await.map_err(|e| format!("{e:#}"))
 }
 
 /// The purchase plan simulated in PoB as one change (every item in its slot at once): the plan
@@ -1198,6 +1208,7 @@ pub fn run() {
             alerts_state,
             dismiss_alert,
             simulate_purchase,
+            simulate_next_milestone,
             set_enemy
         ])
         .run(tauri::generate_context!())
