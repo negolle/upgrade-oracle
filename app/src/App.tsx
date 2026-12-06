@@ -159,6 +159,9 @@ function App() {
         case "waiting":
           setWaiting(p.seconds);
           break;
+        case "restartSlots":
+          setUpgrades((u) => u.filter((item) => !p.slots.includes(item.slot)));
+          break;
         case "result":
           setUpgrades((u) => [...u, p.upgrade]);
           break;
@@ -424,6 +427,7 @@ function App() {
   const suggested = build?.buildId ? recommendedSlot(history, searchable, prioritySetup, Date.now()) : null;
   const searchReady = !!league && !importing && !presetBusy && ratesInfo?.league === league;
   const tracked = Object.values(slotStatus);
+  const completedSlots = useMemo(() => new Set(Object.keys(slotStatus).filter((slot) => slotStatus[slot].state === "done")), [slotStatus]);
   const completed = tracked.filter((t) => t.state === "done").length;
   const finished = completed + tracked.filter((t) => t.state === "error").length;
   const current = Object.entries(slotStatus).find(([, v]) => v.state === "running");
@@ -705,6 +709,7 @@ function App() {
                   liveRates={!!ratesInfo && ratesInfo.source !== "tabela"}
                   upgrades={shown}
                   candidates={upgrades}
+                  completedSlots={completedSlots}
                   build={build}
                   filter={slotFilter}
                   setFilter={setSlotFilter}

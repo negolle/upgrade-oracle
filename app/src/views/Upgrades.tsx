@@ -7,8 +7,9 @@ import type { BuildSummary, Upgrade } from "../lib/types";
 import type { Plan, Ranked, SortMode, Targets } from "../lib/rank";
 import { overheadDiv, upgradeListState, valueLeaders, weightedGains } from "../lib/rank";
 import { formatPurchasePlan, validatePurchase, type PurchaseSim, type PurchaseValidation } from "../lib/purchasePlan";
-import { CURRENCY_LABELS, SLOT_LABELS, fmtNum, formatPriceAmount } from "../lib/format";
+import { CURRENCY_LABELS, SLOT_LABELS, fmtNum, formatPrice, formatPriceAmount } from "../lib/format";
 import { betterValue, listingKey } from "../lib/compare";
+import { ECONOMY_GAIN, economicalUpgrades, priceSampleKey, unusuallyLowPrices } from "../lib/upgradeChoices";
 import { milestoneDefence, milestoneKey, milestoneSwaps, milestoneUpgrade, type MilestoneSimulation } from "../lib/milestone";
 import { RARITY_COLOR, parseItemText } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
@@ -58,6 +59,8 @@ const SORTS: { id: SortMode; label: string; title: string }[] = [
 
 const TIER_LABEL: Record<Upgrade["tier"], string | null> = { cheap: null, strong: "forte", top: "excelente" };
 
+const listingTitle = (u: Upgrade) => parseItemText(u.itemText, u.name).title || u.name;
+
 /** "0,4", "12", "1,25" */
 export function fmtDiv(div: number, divineEx: number) {
   return div >= 1 ? `${fmtNum(div)} div` : `${fmtNum(div * divineEx, 0)} ex`;
@@ -65,7 +68,7 @@ export function fmtDiv(div: number, divineEx: number) {
 
 export function UpgradeList({
   upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, planBudget, wallet, minGain, divineEx, league, weights, goals, simulationPaused, trends,
-  candidates, build, comparison, scenario, buildLevel, onCompare, onClearComparison,
+  candidates, completedSlots, build, comparison, scenario, buildLevel, onCompare, onClearComparison,
 }: {
   trends: Trend[];
   planBudget: number;
@@ -76,6 +79,7 @@ export function UpgradeList({
   simulationPaused: boolean;
   upgrades: Ranked[];
   candidates: Upgrade[];
+  completedSlots: ReadonlySet<string>;
   build: BuildSummary | null;
   filter: string;
   setFilter: (s: string) => void;
@@ -96,6 +100,8 @@ export function UpgradeList({
   const [showHidden, setShowHidden] = useState(false);
   const [showMilestone, setShowMilestone] = useState(false);
   const [retry, setRetry] = useState(0);
+  const lowPrices = useMemo(() => unusuallyLowPrices(candidates, completedSlots, buildLevel), [candidates, completedSlots, buildLevel]);
+  const economical = useMemo(() => economicalUpgrades(upgrades, completedSlots, buildLevel), [upgrades, completedSlots, buildLevel]);
   const penalty = build?.assumptions?.nextResistancePenalty;
   const request = useMemo(() => penalty == null ? null : { build, swaps: milestoneSwaps(candidates), retry }, [build, candidates, penalty, retry]);
   const pending = useRef<{ request: typeof request; promise: Promise<Preview> } | null>(null);
@@ -189,7 +195,7 @@ export function UpgradeList({
       {milestoneControl}
       {comparisonPanel}
       {plan && plan.picks.length > 0 && (
-        <PlanCard plan={plan} budgetDiv={planBudget} divineEx={divineEx} league={league} weights={weights} wallet={wallet} goals={goals ?? NO_GOALS} paused={simulationPaused} />
+        <PlanCard plan={plan} budgetDiv={planBudget} divineEx={divineEx} league={league} weights={weights} wallet={wallet} goals={goals ?? NO_GOALS} paused={simulationPaused} lowPrices={lowPrices} />
       )}
       <nav className="subtabs" role="tablist">
         <button role="tab" aria-selected={filter === "all"} className={filter === "all" ? "on" : ""} onClick={() => setFilter("all")}>
@@ -202,6 +208,23 @@ export function UpgradeList({
         ))}
       </nav>
       <PriceTrends trends={trends.filter((t) => filter === "all" || t.slot === filter)} divineEx={divineEx} />
+      {economical.length > 0 && (
+        <details className="value-explanation small">
+          <summary>Opções econômicas ({economical.length})</summary>
+          <div>Menor preço com pelo menos {ECONOMY_GAIN * 100}% do maior ganho no espaço.</div>
+          {economical.map(({ best, cheaper, savingEx }) => (
+            <div key={cheaper.slot}>
+              <b>{SLOT_LABELS[cheaper.slot] ?? cheaper.slot}</b>{" · "}
+              <button type="button" className="link" onClick={() => openUrl(cheaper.tradeUrl)} title="Abrir a busca no trade">
+                {listingTitle(cheaper)}
+              </button>{" · "}
+              +{fmtNum(cheaper.gain, 1)}% por {formatPrice(cheaper)}{" · "}
+              Poupa ≈ {formatEx(savingEx, divineEx)} frente a {listingTitle(best)} (+{fmtNum(best.gain, 1)}% por {formatPrice(best)}).
+              <LowPriceWarning sample={lowPrices.get(priceSampleKey(cheaper))} divineEx={divineEx} />
+            </div>
+          ))}
+        </details>
+      )}
       {sort === "value" && topValue && (
         <ValueExplanation key={JSON.stringify([filter, topValue.slot, listingKey(topValue)])}
           leader={topValue} next={nextValue} weights={weights} fixedDiv={overheadDiv(budgetDiv)} />
@@ -220,6 +243,7 @@ export function UpgradeList({
             share={bestValue > 0 ? u.value / bestValue : 0}
             badge={u === topValue ? "Melhor custo-benefício" : u === topGain ? "Maior ganho" : null}
             divineEx={divineEx}
+            lowPrice={lowPrices.get(priceSampleKey(u))}
             milestone={campaignRow(u)}
             {...compareAction(u)}
           />
@@ -235,6 +259,7 @@ export function UpgradeList({
             <ol className="results dim">
               {hidden.map((u, i) => (
                 <UpgradeRow key={`h-${u.slot}-${u.listingId}-${i}`} u={u} rank={-1} share={0} badge={null} divineEx={divineEx}
+                  lowPrice={lowPrices.get(priceSampleKey(u))}
                   why={whyHidden(u, minGain, divineEx)} milestone={campaignRow(u)} {...compareAction(u)} />
               ))}
             </ol>
@@ -252,6 +277,21 @@ export function UpgradeList({
 
 const valueNumber = new Intl.NumberFormat("pt-BR", { maximumSignificantDigits: 6, useGrouping: false });
 
+type LowPriceSample = { medianEx: number; peers: number };
+
+function formatEx(ex: number, divineEx: number) {
+  return divineEx > 0 && ex >= divineEx ? `${valueNumber.format(ex / divineEx)} div` : `${valueNumber.format(ex)} ex`;
+}
+
+function LowPriceWarning({ sample, divineEx }: { sample?: LowPriceSample; divineEx: number }) {
+  if (!sample) return null;
+  return (
+    <span className="up-warn">
+      <Glyph.Warning /> Preço atípico. Confira no trade. Mediana de {sample.peers} comparáveis desta busca ≈ {formatEx(sample.medianEx, divineEx)}.
+    </span>
+  );
+}
+
 function ValueExplanation({ leader, next, weights, fixedDiv }: {
   leader: Ranked; next?: Ranked; weights: { dps: number; ehp: number }; fixedDiv: number;
 }) {
@@ -259,17 +299,16 @@ function ValueExplanation({ leader, next, weights, fixedDiv }: {
   const points = (v: number) => `${v > 0 ? "+" : ""}${valueNumber.format(v)} p.p.`;
   const score = (u: Ranked) => valueNumber.format(u.value);
   const price = (u: Ranked) => u.priceDiv == null ? "preço sem cotação" : `${valueNumber.format(u.priceDiv)} div`;
-  const title = (u: Ranked) => parseItemText(u.itemText, u.name).title || u.name;
   const tie = next && leader.value === next.value;
   return (
     <details className="value-explanation small">
-      <summary>Por que {title(leader)} lidera?</summary>
+      <summary>Por que {listingTitle(leader)} lidera?</summary>
       <div className="muted">
         DPS {points(dps)} · Vida efetiva {points(ehp)} com seus pesos = {points(leader.gain)} de ganho.
         <br />
         Ganho ÷ ({price(leader)} de preço + {valueNumber.format(fixedDiv)} div fixos por compra) ≈ <b>{score(leader)}</b>.
         {next && (
-          <><br />Em segundo, {title(next)} ({SLOT_LABELS[next.slot] ?? next.slot}) ganha {points(next.gain)} por {price(next)} · nota ≈ {score(next)}.
+          <><br />Em segundo, {listingTitle(next)} ({SLOT_LABELS[next.slot] ?? next.slot}) ganha {points(next.gain)} por {price(next)} · nota ≈ {score(next)}.
             {tie && (leader.gain > next.gain ? " O maior ganho desempata." : " Empate em nota e ganho.")}</>
         )}
       </div>
@@ -459,7 +498,7 @@ function whyHidden(u: Ranked, minGain: number, divineEx: number): string {
   }
 }
 
-function PlanCard({ plan, budgetDiv, divineEx, league, weights: { dps, ehp }, wallet, goals, paused }: {
+function PlanCard({ plan, budgetDiv, divineEx, league, weights: { dps, ehp }, wallet, goals, paused, lowPrices }: {
   plan: Plan;
   budgetDiv: number;
   divineEx: number;
@@ -468,6 +507,7 @@ function PlanCard({ plan, budgetDiv, divineEx, league, weights: { dps, ehp }, wa
   wallet: Wallet | null;
   goals: Targets;
   paused: boolean;
+  lowPrices: ReadonlyMap<string, LowPriceSample>;
 }) {
   const [retry, setRetry] = useState(0);
   const request = useMemo(() => paused ? null : { plan, goals, dps, ehp, retry }, [plan, goals, dps, ehp, paused, retry]);
@@ -510,6 +550,7 @@ function PlanCard({ plan, budgetDiv, divineEx, league, weights: { dps, ehp }, wa
           <span key={`${u.slot}-${u.listingId}`} className="plan-item" onClick={validated ? () => openUrl(u.tradeUrl) : undefined} title={validated ? "Abrir a busca no trade" : undefined}>
             <em>{SLOT_LABELS[u.slot] ?? u.slot}</em> {parseItemText(u.itemText, u.name).title || u.name}{" "}
             <b>+{fmtNum(u.gain, 1)}%</b> <i>{u.priceDiv != null ? fmtDiv(u.priceDiv, divineEx) : "?"}</i>
+            <LowPriceWarning sample={lowPrices.get(priceSampleKey(u))} divineEx={divineEx} />
           </span>
         ))}
       </span>
@@ -576,8 +617,8 @@ function signed(v: number, d = 1) {
 }
 
 function UpgradeRow({
-  u, rank, share, badge, why, milestone, pinned, onCompare,
-}: { u: Ranked; rank: number; share: number; badge: string | null; divineEx: number; why?: string; milestone?: MilestoneRow | null; pinned: boolean; onCompare: () => void }) {
+  u, rank, share, badge, why, milestone, pinned, onCompare, divineEx, lowPrice,
+}: { u: Ranked; rank: number; share: number; badge: string | null; divineEx: number; lowPrice?: LowPriceSample; why?: string; milestone?: MilestoneRow | null; pinned: boolean; onCompare: () => void }) {
   const parsed = parseItemText(u.itemText, u.name);
   const color = RARITY_COLOR[parsed.rarity];
   const art = useArt({ name: parsed.title, base: parsed.base || u.name, rarity: parsed.rarity });
@@ -625,6 +666,7 @@ function UpgradeRow({
           </span>
         ))}
         {milestone !== undefined && <MilestoneDetails result={milestone} />}
+        <LowPriceWarning sample={lowPrice} divineEx={divineEx} />
         {u.warnings.length > 0 && (
           <span className="up-warn"><Glyph.Warning />{u.warnings.join(" · ")}</span>
         )}

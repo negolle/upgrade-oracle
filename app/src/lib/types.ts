@@ -96,6 +96,7 @@ export interface Upgrade {
 
 export type Progress =
   | { kind: "slot"; slot: string; message: string }
+  | { kind: "restartSlots"; slots: string[] }
   | { kind: "waiting"; seconds: number }
   | { kind: "result"; upgrade: Upgrade }
   | { kind: "slotDone"; slot: string; found: number; checked: number; message: string; cached: boolean }

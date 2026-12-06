@@ -90,6 +90,7 @@ pub struct Upgrade {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Progress {
     Slot { slot: String, message: String },
+    RestartSlots { slots: Vec<String> },
     Waiting { seconds: u64 },
     Result { upgrade: Box<Upgrade> },
     SlotDone { slot: String, found: usize, checked: usize, message: String, cached: bool },
@@ -408,6 +409,7 @@ impl Analysis {
                     match restart().await {
                         Ok(engine) => {
                             *self.engine.lock().unwrap() = engine;
+                            emit(Progress::RestartSlots { slots: group.clone() });
                             result = self.run_cached_group(&group, &opts, cache, &emit, &on_wait).await;
                         }
                         Err(e) => result = Err(anyhow::anyhow!("o Path of Building caiu e não reabriu: {e}")),
