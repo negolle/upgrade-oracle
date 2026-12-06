@@ -353,10 +353,24 @@ function handlers.compare_set(p)
 	-- A skill granted by an item (an amulet's Lightning Bolt) loses its group while that item is
 	-- out, and PoB makes a new group, at the end of the list, when it comes back: the main
 	-- skill would then point at another group. Remember it to find it again.
+	-- The Calcs tab keeps its own selected group, which moves the same way.
 	local groups = build.skillsTab.socketGroupList
 	local mainGroup = groups[build.mainSocketGroup]
-	local mainKey = mainGroup and (mainGroup.source or mainGroup.label)
+	local calcsGroup = groups[build.calcsTab.input.skill_number]
+	local function keyOf(g) return g and (g.source or g.label) end
 	local mainActive = mainGroup and mainGroup.mainActiveSkill
+	local function findAgain(group)
+		if not group then return nil end
+		local list = build.skillsTab.socketGroupList
+		for i, g in ipairs(list) do
+			if g == group then return i, g end
+		end
+		local key = keyOf(group)
+		if not key then return nil end
+		for i, g in ipairs(list) do
+			if keyOf(g) == key then return i, g end
+		end
+	end
 	local ok, err = pcall(function()
 		for i, s in ipairs(p.swaps) do
 			local slot = itemsTab.slots[s.slot]
@@ -386,26 +400,24 @@ function handlers.compare_set(p)
 	end
 	build.buildFlag = true
 	runCallback("OnFrame")
-	if mainGroup then
-		local list = build.skillsTab.socketGroupList
-		local found
-		for i, g in ipairs(list) do
-			if g == mainGroup then found = i break end
-		end
-		if not found and mainKey then
-			for i, g in ipairs(list) do
-				if (g.source or g.label) == mainKey then
-					found = i
-					g.mainActiveSkill = mainActive or g.mainActiveSkill
-					break
-				end
-			end
-		end
-		if found and found ~= build.mainSocketGroup then
-			build.mainSocketGroup = found
-			build.buildFlag = true
-			runCallback("OnFrame")
-		end
+	local mainAt, mainNow = findAgain(mainGroup)
+	local calcsAt = findAgain(calcsGroup)
+	local moved = false
+	if mainAt and mainAt ~= build.mainSocketGroup then
+		build.mainSocketGroup = mainAt
+		moved = true
+	end
+	if mainNow and mainNow ~= mainGroup and mainActive and mainNow.mainActiveSkill ~= mainActive then
+		mainNow.mainActiveSkill = mainActive
+		moved = true
+	end
+	if calcsAt and calcsAt ~= build.calcsTab.input.skill_number then
+		build.calcsTab.input.skill_number = calcsAt
+		moved = true
+	end
+	if moved then
+		build.buildFlag = true
+		runCallback("OnFrame")
 	end
 	assert(ok, err)
 	return { base = base, stats = stats, diff = diffStats(base, stats), names = names }
