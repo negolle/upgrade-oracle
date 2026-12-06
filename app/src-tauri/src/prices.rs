@@ -108,14 +108,39 @@ impl PriceSnapshot {
     pub fn from_ninja(league: &str, exchange: &[(&str, Value)], uniques: &[(&str, Value)], updated_at: u64) -> Result<Self> {
         let mut divine_in_exalted = 0.0;
         let mut divine_in_chaos = 0.0;
+        // `primaryValue` is in the overview's own primary currency (`core.primary`), and
+        // `core.rates` says how much of each currency one primary is worth. Divines read as they
+        // are; another primary is turned into divines once the divine's rate is known.
+        for v in exchange.iter().map(|(_, v)| v).chain(uniques.iter().map(|(_, v)| v)) {
+            let r = &v["core"]["rates"];
+            match v["core"]["primary"].as_str() {
+                Some("divine") => {
+                    divine_in_exalted = r["exalted"].as_f64().unwrap_or(divine_in_exalted);
+                    divine_in_chaos = r["chaos"].as_f64().unwrap_or(divine_in_chaos);
+                }
+                Some("exalted") if divine_in_exalted <= 0.0 => {
+                    if let Some(d) = r["divine"].as_f64().filter(|d| *d > 0.0) {
+                        divine_in_exalted = 1.0 / d;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Divines per unit of an overview's primary currency (None: can't tell, lines skipped).
+        let (dex, dch) = (divine_in_exalted, divine_in_chaos);
+        let to_divine = move |v: &Value| -> Option<f64> {
+            match v["core"]["primary"].as_str() {
+                None | Some("divine") => Some(1.0),
+                Some(p) => v["core"]["rates"]["divine"].as_f64().filter(|d| *d > 0.0).or(match p {
+                    "exalted" if dex > 0.0 => Some(1.0 / dex),
+                    "chaos" if dch > 0.0 => Some(1.0 / dch),
+                    _ => None,
+                }),
+            }
+        };
         let mut currency = Vec::new();
         for (kind, v) in exchange {
-            if let Some(r) = v["core"]["rates"].as_object() {
-                if v["core"]["primary"] == "divine" {
-                    divine_in_exalted = r.get("exalted").and_then(Value::as_f64).unwrap_or(divine_in_exalted);
-                    divine_in_chaos = r.get("chaos").and_then(Value::as_f64).unwrap_or(divine_in_chaos);
-                }
-            }
+            let Some(k) = to_divine(v) else { continue };
             let names: HashMap<&str, &str> = v["items"]
                 .as_array()
                 .into_iter()
@@ -131,9 +156,9 @@ impl PriceSnapshot {
                     id: id.to_string(),
                     name: names.get(id).copied().unwrap_or(id).to_string(),
                     category: kind.to_string(),
-                    divine: value,
+                    divine: value * k,
                     exalted: 0.0,
-                    volume: l["volumePrimaryValue"].as_f64().unwrap_or(0.0),
+                    volume: l["volumePrimaryValue"].as_f64().unwrap_or(0.0) * k,
                 });
             }
         }
@@ -149,6 +174,7 @@ impl PriceSnapshot {
         }
         let mut list = Vec::new();
         for (kind, v) in uniques {
+            let Some(k) = to_divine(v) else { continue };
             for l in v["lines"].as_array().into_iter().flatten() {
                 let (Some(name), Some(value)) = (l["name"].as_str(), l["primaryValue"].as_f64()) else { continue };
                 if value <= 0.0 || l["corrupted"] == true {
@@ -158,7 +184,7 @@ impl PriceSnapshot {
                     name: name.to_string(),
                     base_type: l["baseType"].as_str().unwrap_or("").to_string(),
                     category: l["category"].as_str().unwrap_or(kind).to_string(),
-                    divine: value,
+                    divine: value * k,
                     exalted: 0.0,
                     listings: l["listingCount"].as_u64().unwrap_or(0) as u32,
                     level_required: l["levelRequired"].as_u64().map(|x| x as u32),
@@ -215,7 +241,9 @@ impl PriceSnapshot {
             // Another base of the same unique (Silk Robe vs Runemastered Silk Robe) can cost
             // very differently: with a known base that isn't listed, there is no price here and
             // the caller searches the trade site by name and base.
-            return same.into_iter().find(|u| norm(&u.base_type) == b);
+            // Variants share name and base: the most listed one is the common version, not
+            // whichever the list happens to name first.
+            return same.into_iter().filter(|u| norm(&u.base_type) == b).max_by_key(|u| u.listings);
         }
         // Otherwise the most listed one: the common version, not a rare variant.
         same.into_iter().max_by_key(|u| u.listings)
@@ -498,6 +526,32 @@ mod tests {
         assert!((r["omen_whittling"] - 15.0 * 550.0).abs() < 1e-9);
         assert_eq!(r["exalted"], 1.0);
         assert!(!r.contains_key("greater_chaos"), "absent prices fall back to the table");
+    }
+
+    #[test]
+    fn an_overview_in_exalts_is_read_in_exalts() {
+        let currency = json!({
+            "core": { "primary": "divine", "rates": { "exalted": 400.0, "chaos": 20.0 } },
+            "lines": [ { "id": "divine", "primaryValue": 1.0 } ],
+        });
+        // An overview priced in exalts: 30 means 30 ex, not 30 div.
+        let essences = json!({
+            "core": { "primary": "exalted", "rates": { "divine": 0.0025 } },
+            "lines": [ { "id": "essence-x", "primaryValue": 30.0 } ],
+        });
+        let s = PriceSnapshot::from_ninja("L", &[("Currency", currency), ("Essences", essences)], &[], 1).unwrap();
+        assert!((s.exalted("essence-x").unwrap() - 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn variants_of_a_unique_take_the_common_one() {
+        let armours = json!({ "lines": [
+            { "name": "U", "baseType": "B", "primaryValue": 10, "listingCount": 2, "variant": "rare" },
+            { "name": "U", "baseType": "B", "primaryValue": 1, "listingCount": 80, "variant": "common" }
+        ]});
+        let currency = json!({ "core": { "primary": "divine", "rates": { "exalted": 400.0 } }, "lines": [] });
+        let s = PriceSnapshot::from_ninja("L", &[("Currency", currency)], &[("UniqueArmours", armours)], 1).unwrap();
+        assert_eq!(s.unique("U", Some("B")).unwrap().divine, 1.0);
     }
 
     #[test]

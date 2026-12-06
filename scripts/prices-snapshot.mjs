@@ -35,6 +35,14 @@ async function get(url) {
   throw new Error(`poe.ninja não respondeu: ${url}`);
 }
 
+/** Divines per unit of an overview's primary currency; null when it can't be told. */
+function toDivine(v) {
+  const primary = v.core?.primary;
+  if (!primary || primary === "divine") return 1;
+  const d = v.core?.rates?.divine;
+  return d > 0 ? d : null;
+}
+
 async function snapshot(league) {
   const l = encodeURIComponent(league);
   let divineInExalted = 0, divineInChaos = 0;
@@ -47,12 +55,15 @@ async function snapshot(league) {
       divineInExalted = v.core.rates.exalted ?? divineInExalted;
       divineInChaos = v.core.rates.chaos ?? divineInChaos;
     }
+    // primaryValue is in the overview's primary currency; core.rates.divine converts it.
+    const k = toDivine(v);
+    if (k == null) continue;
     const names = Object.fromEntries((v.items ?? []).map((i) => [i.id, i.name]));
     for (const line of v.lines ?? []) {
       if (!(line.primaryValue > 0)) continue;
       currency.push({
         id: line.id, name: names[line.id] ?? line.id, category: type,
-        divine: line.primaryValue, volume: line.volumePrimaryValue ?? 0,
+        divine: line.primaryValue * k, volume: (line.volumePrimaryValue ?? 0) * k,
       });
     }
   }
@@ -64,10 +75,12 @@ async function snapshot(league) {
   for (const type of UNIQUES) {
     const v = await get(`${NINJA}/stash/current/item/overview?league=${l}&type=${type}`);
     await sleep(400);
+    const k = v ? toDivine(v) : null;
+    if (k == null) continue;
     for (const line of v?.lines ?? []) {
       if (!(line.primaryValue > 0) || line.corrupted) continue;
       uniques.push({
-        name: line.name, baseType: line.baseType ?? "", category: line.category ?? type, divine: line.primaryValue,
+        name: line.name, baseType: line.baseType ?? "", category: line.category ?? type, divine: line.primaryValue * k,
         listings: line.listingCount ?? 0, levelRequired: line.levelRequired ?? null, variant: line.variant || null,
       });
     }
