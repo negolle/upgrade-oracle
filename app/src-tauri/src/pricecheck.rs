@@ -324,6 +324,43 @@ pub fn with_item_level(mut body: Value, rarity: &str, item_level: Option<u32>) -
     body
 }
 
+/// Rolls of a unique at or above this share of their ranges are "high": poe.ninja's price is
+/// for an average copy, so such a copy is priced by listings with rolls like its own.
+const HIGH_ROLLS: f64 = 0.75;
+
+/// How good the rolls are, 0 (all at the minimum) to 1 (all perfect), from the ranges the
+/// advanced copy (Ctrl+Alt+C) shows: "+65(60-69) to maximum Life". None without ranges.
+pub fn roll_quality(item: &ItemText) -> Option<f64> {
+    let mut shares = Vec::new();
+    for m in item.mods.iter().filter(|m| m.kind == "explicit") {
+        for tok in i18n::tokenize(&m.text).1 {
+            let Some((v, range)) = tok.split_once('(') else { continue };
+            let range = range.trim_end_matches(')');
+            // "60-69", "-10--5": the separator is the '-' after the first number.
+            let cut = range.char_indices().skip(1).find(|(_, c)| *c == '-').map(|(i, _)| i);
+            let Some(cut) = cut else { continue };
+            let (lo, hi) = (range[..cut].parse::<f64>(), range[cut + 1..].parse::<f64>());
+            let (Ok(v), Ok(lo), Ok(hi)) = (v.parse::<f64>(), lo, hi) else { continue };
+            let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+            if hi - lo > f64::EPSILON {
+                shares.push(((v - lo) / (hi - lo)).clamp(0.0, 1.0));
+            }
+        }
+    }
+    (!shares.is_empty()).then(|| shares.iter().sum::<f64>() / shares.len() as f64)
+}
+
+/// A unique by name with its rolling mods at `factor` of this copy's values or more.
+pub fn unique_rolls_query(name: &str, base: &str, filters: &[StatFilter], factor: f64, corrupted: bool) -> Value {
+    let mut body = unique_query(name, base, corrupted);
+    let list: Vec<Value> = filters
+        .iter()
+        .filter_map(|f| f.value.map(|v| json!({ "id": f.id, "value": { "min": min_value(v, factor) } })))
+        .collect();
+    body["query"]["stats"] = json!([{ "type": "and", "filters": list }]);
+    body
+}
+
 pub fn unique_query(name: &str, base: &str, corrupted: bool) -> Value {
     json!({
         "query": {
@@ -498,11 +535,41 @@ pub async fn check(
         let local_name = item.names.first().cloned().unwrap_or_default();
         let name = translator.as_ref().and_then(|t| t.unique_name(&local_name)).unwrap_or(local_name);
         out.search = Some(unique_query(&name, &base, item.corrupted));
+        let quality = roll_quality(&item);
         if !item.corrupted {
             if let Some(u) = prices.and_then(|p| p.unique(&name, Some(&base))) {
                 out.estimate = Some(u.exalted);
                 out.total = Some(u.listings as u64);
                 out.confidence = if u.listings >= 10 { "alta" } else { "média" }.into();
+                match quality {
+                    // poe.ninja's price is for any copy; one with high rolls sells for more.
+                    Some(q) if q >= HIGH_ROLLS && !(hooks.cancelled)() => {
+                        let stats_en = oracle.data(trade, Lang::En, "stats").await?;
+                        let filters = stat_filters(&item, &StatIndex::from_trade(&stats_en), matches!(group.as_str(), "armour" | "weapon"));
+                        let body = unique_rolls_query(&name, &base, &filters, STRICT, false);
+                        let mut alt = out.clone();
+                        let total = search_and_price(trade, league, &body, &rates, hooks, &mut alt).await?;
+                        let pct = (q * 100.0).round();
+                        if total >= MIN_LISTINGS && alt.estimate.is_some_and(|e| e > u.exalted) {
+                            alt.source = "trade".into();
+                            alt.confidence = confidence(total, false).into();
+                            alt.mods = filters.iter().map(|f| f.text.clone()).collect();
+                            alt.notes.push(format!(
+                                "Rolagens altas ({pct}% do máximo): preço pelos anúncios com rolagens parecidas. O poe.ninja dá {:.0} ex para qualquer rolagem.",
+                                u.exalted
+                            ));
+                            return Ok(alt);
+                        }
+                        out.notes.push(format!("Rolagens altas ({pct}% do máximo): pode valer mais que o preço médio do poe.ninja."));
+                    }
+                    Some(q) if q <= 1.0 - HIGH_ROLLS => {
+                        out.notes.push(format!("Rolagens baixas ({:.0}% do máximo): deve valer menos que o preço médio.", q * 100.0));
+                    }
+                    None if item.mods.iter().any(|m| m.kind == "explicit" && !numbers(&m.text).is_empty()) => {
+                        out.notes.push("Copie com Ctrl+Alt+C para o preço considerar as rolagens.".into());
+                    }
+                    _ => {}
+                }
                 return Ok(out);
             }
         } else {
@@ -687,6 +754,27 @@ mod tests {
         assert_eq!(loose["query"]["stats"][0]["type"], "count");
         assert_eq!(loose["query"]["stats"][0]["value"]["min"], 2);
         assert_eq!(loose["query"]["stats"][0]["filters"][2]["value"]["min"], 9.0);
+    }
+
+    #[test]
+    fn reads_how_good_the_rolls_are() {
+        let adv = parse_item(include_str!("../../../fixtures/items/boots-advanced.txt"));
+        // 65 in 60-69 (0.56), 22 in 21-25 (0.25), 12 in 11-15 (0.25).
+        let q = roll_quality(&adv).unwrap();
+        assert!((q - (5.0 / 9.0 + 0.25 + 0.25) / 3.0).abs() < 1e-9, "{q}");
+        // A plain copy has no ranges.
+        assert!(roll_quality(&parse_item(include_str!("../../../fixtures/items/boots-plain.txt"))).is_none());
+        let perfect = parse_item("Rarity: Unique\nX\nY\n--------\nItem Level: 80\n--------\n+30(20-30)% to Fire Resistance\n-10(-20--10)% to Cold Resistance\n");
+        assert_eq!(roll_quality(&perfect), Some(1.0));
+    }
+
+    #[test]
+    fn a_well_rolled_unique_is_searched_with_its_rolls() {
+        let f = vec![StatFilter { id: "explicit.stat_3299347043".into(), text: "+95 to maximum Life".into(), value: Some(95.0) }];
+        let q = unique_rolls_query("Bramblejack", "Hardleather Tunic", &f, STRICT, false);
+        assert_eq!(q["query"]["name"], "Bramblejack");
+        assert_eq!(q["query"]["stats"][0]["filters"][0]["value"]["min"], 85.0);
+        assert_eq!(q["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"], "false");
     }
 
     #[test]
