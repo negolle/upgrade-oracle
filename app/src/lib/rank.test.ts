@@ -147,3 +147,22 @@ test("one item per slot and cheaper equal items win", () => {
   const plan = bestPlan(ranked, 10);
   assert.deepEqual(plan?.picks.map((p) => p.listingId), ["b"]);
 });
+
+test("the plan falls back to a greedy set when the bounded search ends without a valid one", () => {
+  // 5050 life, target 5000: six slots, each +10% for 1 div and -20 life. Two fit, three break.
+  const targets = { goals: { life: 5000, energyShield: 0, chaosRes: 0 }, base: { life: 5050, energyShield: 0, chaosRes: 0 } };
+  const slots = ["Helmet", "Body Armour", "Gloves", "Boots", "Belt", "Amulet"];
+  const ups = slots.map((s) => ({ ...up(s, s, 10, 400), life: -20 }));
+  const ranked = rankUpgrades(ups, { divineEx: 400, budgetDiv: 0, minGain: 1, sort: "value", targets });
+  const plan = bestPlan(ranked, 10, targets);
+  assert.ok(plan);
+  assert.equal(plan.picks.length, 2);
+});
+
+test("an item pricier than the whole wallet cannot take the cell of one that fits", () => {
+  const ranked = rankUpgrades([up("Boots", "A", 50, 10002), up("Boots", "B", 40, 10000)], {
+    divineEx: 1000, budgetDiv: 0, minGain: 0, sort: "value",
+  });
+  const plan = bestPlan(ranked, 10);
+  assert.deepEqual(plan?.picks.map((p) => p.listingId), ["B"]);
+});

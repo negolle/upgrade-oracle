@@ -217,6 +217,8 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
     // Items that break an attribute requirement need another change first: not in the plan.
     // The other ring's copy of a listing is still a real option for that ring.
     if ((u.hidden && u.hidden !== "otherRing") || u.priceDiv == null || u.unusable) continue;
+    // Mais caro que a carteira inteira: nunca cabe, e na célula arredondada poderia tomar o lugar de um que cabe.
+    if (u.priceDiv > totalDiv * (1 + 1e-9)) continue;
     bySlot.set(u.slot, [...(bySlot.get(u.slot) ?? []), u]);
   }
   // Each group offers a few ways to spend: one item per slot, and for the rings also a pair
@@ -233,7 +235,9 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
     const group = rings.map((u) => [u]);
     for (const a of bySlot.get(RINGS[0]) ?? []) {
       for (const b of bySlot.get(RINGS[1]) ?? []) {
-        if (!a.listingId || a.listingId !== b.listingId) group.push([a, b]);
+        if (!a.listingId || a.listingId !== b.listingId) {
+          if (fits([a, b])) group.push([a, b]);
+        }
       }
     }
     options.push(group);
@@ -253,8 +257,12 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
       for (let w = cost; w <= cap; w++) {
         const g = best[w - cost] + worth;
         if (g > next[w] + 1e-9) {
+          // O custo real da combinação tem de caber: um item que só cabe pelo arredondamento
+          // não pode tomar a célula de um conjunto que cabe de verdade.
+          const combo = [...choice[w - cost], ...items];
+          if (!fits(combo)) continue;
           next[w] = g;
-          nextChoice[w] = [...choice[w - cost], ...items];
+          nextChoice[w] = combo;
         }
       }
     }
@@ -288,6 +296,8 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
   const seen = new Set<string>();
   const queue: { pool: Ranked[]; removed: number[] }[] = [{ pool: ranked, removed: [] }];
   let solves = 0;
+  let brokenBest: Ranked[] = [];
+  let brokenWorth = -Infinity;
   while (queue.length && solves < 24) {
     const { pool, removed } = queue.shift() as { pool: Ranked[]; removed: number[] };
     solves++;
@@ -302,8 +312,13 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
       }
       continue;
     }
+    const cw = worthOf(cand);
+    if (cw > brokenWorth) {
+      brokenWorth = cw;
+      brokenBest = cand;
+    }
     // Um conjunto que quebra meta vale no máximo o que vale; se já há válido melhor, não ramifica.
-    if (worthOf(cand) <= bestWorth) continue;
+    if (cw <= bestWorth) continue;
     for (const u of cand) {
       if (!broken.some((k) => u[k] < 0)) continue;
       const idx = ranked.indexOf(u);
@@ -313,6 +328,27 @@ export function bestPlan(ranked: Ranked[], totalDiv: number, targets?: { goals: 
       seen.add(key);
       queue.push({ pool: pool.filter((v) => v !== u), removed: rem });
     }
+  }
+  // A busca estourou o limite sem achar conjunto válido: parte do melhor que quebrava meta e tira,
+  // uma a uma, a peça que mais agride a meta quebrada (empate: a de menor ganho) até ficar válido.
+  if (!picks.length && brokenBest.length) {
+    let set = [...brokenBest];
+    for (;;) {
+      const broken = brokenBy(set);
+      if (!broken || !broken.length) break;
+      let victim = -1;
+      let vHurt = Infinity;
+      set.forEach((u, i) => {
+        const hurt = broken.reduce((s, k) => s + u[k], 0); // mais negativo = agride mais
+        if (hurt < vHurt || (hurt === vHurt && victim >= 0 && u.gain < set[victim].gain)) {
+          vHurt = hurt;
+          victim = i;
+        }
+      });
+      if (victim < 0) break;
+      set = set.filter((_, i) => i !== victim);
+    }
+    if (set.length && !brokenBy(set)?.length) picks = set;
   }
   if (!picks.length) return null;
   const sum = (f: (u: Ranked) => number) => picks.reduce((s, u) => s + f(u), 0);
