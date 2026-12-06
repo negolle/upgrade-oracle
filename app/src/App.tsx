@@ -257,7 +257,8 @@ function App() {
   // Presets: the weights and the enemy PoB calculates against, for what the player is doing.
   const [preset, setPreset] = useState<PresetId>("pob");
   const [presetBusy, setPresetBusy] = useState(false);
-  const searchSetup = useRef("");
+  // O que valia quando a busca começou: rótulo do ponto do histórico e pesos usados para classificar o snapshot.
+  const searchSetup = useRef({ label: "", dps: 1, ehp: 1 });
   async function applyPreset(p: Preset) {
     setDpsWeight(p.dps);
     setEhpWeight(p.ehp);
@@ -285,7 +286,7 @@ function App() {
       return;
     }
     // O setup vale o da hora em que a busca começou: mexer nos pesos durante ela não muda a consulta.
-    searchSetup.current = `${preset}|${budgetDiv}|${dpsWeight}|${ehpWeight}`;
+    searchSetup.current = { label: `${preset}|${budgetDiv}|${dpsWeight}|${ehpWeight}`, dps: dpsWeight, ehp: ehpWeight };
     setUpgrades([]);
     setSlotFilter("all");
     setSlotStatus(Object.fromEntries(selected.map((s) => [s, { message: "na fila", state: "queued" as const }])));
@@ -342,10 +343,11 @@ function App() {
       // list filters (minimum gain, dominated items), so two searches compare like for like;
       // what changes what the trade returns (budget, weights, enemy) goes in its setup.
       const complete = new Set(Object.entries(slotStatus).filter(([, v]) => v.state === "done").map(([k]) => k));
-      const all = rankUpgrades(upgrades, { divineEx, budgetDiv: 0, minGain: 0, sort: "value", weights: { dps: dpsWeight, ehp: ehpWeight } });
-      const now = Date.now();
+      // Pesos capturados no início da busca (os mesmos do rótulo), não os de agora.
       const setup = searchSetup.current;
-      const points = snapshot(all.filter((u) => complete.has(u.slot)), now, setup);
+      const all = rankUpgrades(upgrades, { divineEx, budgetDiv: 0, minGain: 0, sort: "value", weights: { dps: setup.dps, ehp: setup.ehp } });
+      const now = Date.now();
+      const points = snapshot(all.filter((u) => complete.has(u.slot)), now, setup.label);
       const h = addPoints(loadHistory(histKey), points, now);
       saveHistory(histKey, h);
       setHistory(h);

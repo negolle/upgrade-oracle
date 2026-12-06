@@ -37,10 +37,6 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
   }, []);
 
   useEffect(() => {
-    setScan((s) => s?.league === league ? s : null);
-  }, [league]);
-
-  useEffect(() => {
     const un = listen<FlipEvent>("flip", ({ payload: e }) => {
       switch (e.kind) {
         case "started":
@@ -127,7 +123,9 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
     setPin("");
   }
 
-  const currentScan = scan?.league === league ? scan : null;
+  // A busca fica presa à liga em que começou: trocar de liga em outro lugar não apaga os
+  // resultados nem faz os eventos da busca em andamento serem ignorados.
+  const currentScan = scan;
   const found = currentScan?.found;
   const list = useMemo(() => Object.values(found ?? {}).sort((a, b) => b.profitEx - a.profitEx), [found]);
   const counts = useMemo(() => {
@@ -264,7 +262,7 @@ export function Opportunities({ leagues, league, setLeague }: { leagues: string[
         </div>
         {source && (
           <p className="muted small flip-source">
-            Preços de referência: <b>{source.source}</b>
+            Liga da busca: <b>{currentScan?.league}</b> · Preços de referência: <b>{source.source}</b>
             {divineEx ? <> · 1 div = {num(divineEx)} ex</> : null}
           </p>
         )}
