@@ -383,6 +383,10 @@ impl std::fmt::Display for StopAll {
 
 impl std::error::Error for StopAll {}
 
+tokio::task_local! {
+    // Aplica o teto só aos pedidos feitos no escopo do vigia.
+    pub(crate) static MAX_LIMIT_WAIT: Duration;
+}
 
 
 // ---------------------------------------------------------------------------
@@ -445,21 +449,23 @@ impl TradeClient {
     }
 
     /// Waits for the limiter, reporting any wait longer than a second through `on_wait`.
-    async fn acquire(&self, policy: &'static str, on_wait: &(dyn Fn(Duration) + Send + Sync)) {
+    async fn acquire(&self, policy: &'static str, on_wait: &(dyn Fn(Duration) + Send + Sync)) -> Result<()> {
+        let deadline = MAX_LIMIT_WAIT.try_with(|max| Instant::now() + *max).ok();
         loop {
             let wait = {
                 let mut limiters = self.limiters.lock().await;
                 let lim = limiters.get_mut(policy).unwrap();
                 let now = Instant::now();
                 let w = lim.wait_time(now);
+                if deadline.is_some_and(|end| now > end || w > end.saturating_duration_since(now)) {
+                    return Err(StopAll("limite do trade".into(), None).into());
+                }
                 if w.is_zero() {
                     lim.record(now);
+                    return Ok(());
                 }
                 w
             };
-            if wait.is_zero() {
-                return;
-            }
             if wait > Duration::from_secs(1) {
                 on_wait(wait);
             }
@@ -511,7 +517,7 @@ impl TradeClient {
         req: reqwest::RequestBuilder,
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<String> {
-        self.acquire(policy, on_wait).await;
+        self.acquire(policy, on_wait).await?;
         let session = self.session.read().unwrap().clone();
         let req = match session {
             Some(id) => req.header(reqwest::header::COOKIE, format!("POESESSID={id}")),
@@ -573,7 +579,7 @@ impl TradeClient {
         if !host.starts_with("https://") || !host.ends_with(".pathofexile.com") {
             bail!("host de dados inesperado: {host}");
         }
-        self.acquire("data", &|_| {}).await;
+        self.acquire("data", &|_| {}).await?;
         let resp = self
             .http
             .get(format!("{host}/api/trade2/data/{kind}"))
@@ -660,7 +666,7 @@ impl TradeClient {
     /// One hour of the in-game Currency Exchange digest for PoE2, starting at `id` (a unix
     /// timestamp on the hour). Sent without the session cookie.
     pub async fn cx_digest(&self, id: u64) -> Result<Value> {
-        self.acquire("cx", &|_| {}).await;
+        self.acquire("cx", &|_| {}).await?;
         let resp = self
             .http
             .get(format!("{CX_HOST}/api/currency-exchange/poe2/{id}"))
@@ -723,6 +729,32 @@ mod tests {
             Rule { max: 15, period: Duration::from_secs(60) }
         ]);
         assert_eq!(parse_state("1:10:0,3:60:45")[1], (3, Duration::from_secs(60), 45));
+    }
+
+    #[tokio::test]
+    async fn vigia_desiste_quando_outra_busca_ocupa_a_cota_do_fetch() {
+        let trade = TradeClient::new("teste").unwrap();
+        trade.limiters.lock().await.insert("fetch", Limiter::with_rules(parse_rules("2:60:60")));
+        assert!(trade.wait_hint("fetch").await.is_zero());
+
+        // Outra busca ocupa a cota depois da checagem inicial.
+        trade.acquire("fetch", &|_| {}).await.unwrap();
+        let req = trade.http.get("url inválida");
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            MAX_LIMIT_WAIT.scope(Duration::from_secs(5), trade.send_once("fetch", req, &|_| {})),
+        )
+        .await
+        .unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.downcast_ref::<StopAll>().unwrap().0, "limite do trade");
+        assert_eq!(trade.limiters.lock().await["fetch"].history.len(), 1);
+
+        // Fora do vigia, a mesma política continua informando a espera.
+        let wait = std::sync::Mutex::new(Duration::ZERO);
+        let notify = |d| *wait.lock().unwrap() = d;
+        assert!(tokio::time::timeout(Duration::from_millis(50), trade.acquire("fetch", &notify)).await.is_err());
+        assert!(*wait.lock().unwrap() > Duration::from_secs(5));
     }
 
     #[tokio::test]

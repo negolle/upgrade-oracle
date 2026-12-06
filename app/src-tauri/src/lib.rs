@@ -1057,9 +1057,8 @@ async fn alert_loop(app: AppHandle) {
             if stale() || state.watch_wake.load(Ordering::SeqCst) || state.running.load(Ordering::SeqCst) {
                 break;
             }
-            // The watch never waits on the trade's limit: the upgrade search and the item
-            // panel come first. Try again next round.
-            let busy = std::time::Duration::from_secs(5);
+            // Se o trade estiver ocupado, deixa a cota para a busca de upgrades e o Alt+D.
+            let busy = alerts::MAX_TRADE_WAIT;
             if state.trade.wait_hint("search").await > busy || state.trade.wait_hint("fetch").await > busy {
                 stopped = Some("limite do trade".to_string());
                 break;

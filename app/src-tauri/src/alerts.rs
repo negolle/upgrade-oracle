@@ -71,6 +71,7 @@ impl AlertsState {
 
 /// Seconds between two slots of a round: leaves room in the trade's limits for the hotkey.
 pub const SLOT_PAUSE: Duration = Duration::from_secs(20);
+pub const MAX_TRADE_WAIT: Duration = Duration::from_secs(5);
 /// A hotkey reading this recent makes the watch wait (the player is pricing things).
 pub const QUIET_AFTER_READING: Duration = Duration::from_secs(30);
 /// Alerts kept, best first.
@@ -160,17 +161,10 @@ pub async fn watch_slot(analysis: &Analysis, slot: &str, opts: &AnalysisOptions)
             found.lock().unwrap().push(*upgrade);
         }
     };
-    // The watch never waits on the rate limit: it gives up the slot and tries next round.
-    let waited = std::sync::atomic::AtomicBool::new(false);
-    let on_wait = |d: Duration| {
-        if d > Duration::from_secs(5) {
-            waited.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    };
-    match analysis.run_slot(slot, opts, &emit, &on_wait).await {
+    match trade::MAX_LIMIT_WAIT.scope(MAX_TRADE_WAIT, analysis.run_slot(slot, opts, &emit, &|_| {})).await {
         Ok(()) => Ok(found.into_inner().unwrap()),
         Err(e) => {
-            let stop = e.downcast_ref::<trade::StopAll>().is_some() || waited.into_inner();
+            let stop = e.downcast_ref::<trade::StopAll>().is_some();
             Err((stop, format!("{e:#}")))
         }
     }
