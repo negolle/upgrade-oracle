@@ -37,6 +37,7 @@ local STAT_KEYS = {
 	"TotalEHP", "Armour", "Evasion",
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist",
 	"FireResistOverCap", "ColdResistOverCap", "LightningResistOverCap", "ChaosResistOverCap",
+	"MissingFireResist", "MissingColdResist", "MissingLightningResist", "MissingChaosResist",
 	"Str", "Dex", "Int", "ReqStr", "ReqDex", "ReqInt", "MovementSpeedMod",
 }
 
@@ -87,6 +88,84 @@ local function mainSkillName()
 	return ms and ms.activeEffect and ms.activeEffect.grantedEffect and ms.activeEffect.grantedEffect.name or nil
 end
 
+-- The character's level. Builds in PoB's "Auto" level mode keep a stale level in the file
+-- (often 1) until the GUI estimates it from the passive points, so estimate it here too.
+-- nil when unknown, so no level filter is applied.
+local function characterLevel()
+	if build.characterLevelAutoMode then
+		local ok, err = pcall(function() build:EstimatePlayerProgress() end)
+		if not ok then log("level estimate failed: " .. tostring(err)) end
+	end
+	local level = tonumber(build.characterLevel)
+	return level and level > 1 and level or nil
+end
+
+
+-- Where the character is in the game, for the two settings PoB leaves at endgame values
+-- unless the player changes them in the Configuration tab:
+--   * Elemental resistance penalty: PoB's default is -60% ("Endgame"). In PoE2 the penalty
+--     grows by 10% as the campaign goes (0% in act 1, -60% in maps), so a level 4 character
+--     showed -60% fire resistance it does not have in the game.
+--   * The enemy: PoB's default is a Guardian/Pinnacle boss of level 82 (armour 8000+,
+--     evasion 1175, hits of 965). A level 4 character hit it 29% of the time and showed 4 DPS,
+--     and its effective life was measured against boss hits.
+-- PoB's own account import tries to set the penalty by act, but compares the act ("Act 1",
+-- a string) to numbers, so it always falls back to -60%. The XML does not keep settings left
+-- at their default, so a setting still at its default is taken as "not chosen": for a
+-- character still in the campaign it becomes the act's penalty and a normal monster of the
+-- character's level. Anything the player picked in PoB is kept.
+local DEFAULT_PENALTY, DEFAULT_ENEMY = -60, "Pinnacle"
+
+-- The act of a character of this level, the way PoB estimates it from its quest table
+-- (build.acts: the area level where each act starts). Returns act, lastAct.
+local function campaignAct(level)
+	local acts = build.acts or {}
+	local last = #acts
+	if last == 0 or not level then return nil, last end
+	local act = 1
+	while act < last and level > acts[act + 1].level do act = act + 1 end
+	return act, last
+end
+
+-- The resistance penalty of an act, as in PoB's list: act 1 0%, act 2 -10% ... endgame -60%.
+local function actPenalty(act, last)
+	if not act or act >= last then return -60 end
+	return math.max(-50, (1 - act) * 10) -- not -10 * 0, which is -0
+end
+
+local function applyProgressDefaults()
+	local input = build.configTab.input
+	characterLevel() -- estimates the level of builds in "Auto" mode
+	local act, last = campaignAct(tonumber(build.characterLevel))
+	local info = {
+		act = act and (act >= last and "endgame" or act) or nil,
+		resistancePenalty = input.resistancePenalty or DEFAULT_PENALTY,
+		enemy = input.enemyIsBoss or DEFAULT_ENEMY,
+		adjusted = {},
+	}
+	if not act or act >= last then return info end
+	local changed = false
+	if (input.resistancePenalty or DEFAULT_PENALTY) == DEFAULT_PENALTY then
+		input.resistancePenalty = actPenalty(act, last)
+		info.resistancePenalty = input.resistancePenalty
+		table.insert(info.adjusted, "resistancePenalty")
+		changed = true
+	end
+	if (input.enemyIsBoss or DEFAULT_ENEMY) == DEFAULT_ENEMY then
+		input.enemyIsBoss = "None"
+		info.enemy = "None"
+		table.insert(info.adjusted, "enemy")
+		changed = true
+	end
+	if changed then
+		build.configTab:BuildModList()
+		build.buildFlag = true
+		runCallback("OnFrame")
+	end
+	info.enemyLevel = build.configTab.enemyLevel
+	return info
+end
+
 local handlers = {}
 
 function handlers.ping() return { pong = true } end
@@ -95,10 +174,12 @@ function handlers.ping() return { pong = true } end
 function handlers.load_build(p)
 	assert(type(p.xml) == "string", "xml is required")
 	loadBuildFromXML(p.xml, p.name or "imported")
+	local assumptions = applyProgressDefaults()
 	return {
 		className = build.spec and build.spec.curClassName,
 		ascendancy = build.spec and build.spec.curAscendClassName,
-		level = build.characterLevel,
+		level = characterLevel() or build.characterLevel,
+		assumptions = assumptions,
 		mainSkill = mainSkillName(),
 		stats = currentStats(),
 		items = equippedItems(),
@@ -152,6 +233,7 @@ function handlers.build_profile()
 		damage = damage,
 		usesCurses = curses,
 		stats = stats,
+		resistancePenalty = build.configTab.input.resistancePenalty,
 	}
 end
 
@@ -265,20 +347,24 @@ end
 
 -- Build a weighted-sum trade2 search for one slot using PoB's own Trader query generator.
 -- PoB tests every possible mod for that slot against the build and weights them by
--- how much they improve the chosen stats (default: Full DPS x1, EHP x0.5).
+-- how much they improve the chosen stats (default: DPS x1, EHP x0.5, or dpsWeight/ehpWeight).
 -- params: { slot = "Boots", statWeights = [{stat, weightMult}], maxPrice, maxPriceType, maxLevel (default: the build's level),
 --           tradeType = "securable"|"available"|"online"|..., includeCorrupted, includeRunes }
 -- returns: { query = <trade2 search body "query" object>, error }
--- The character's level. Builds in PoB's "Auto" level mode keep a stale level in the file
--- (often 1) until the GUI estimates it from the passive points, so estimate it here too.
--- nil when unknown, so no level filter is applied.
-local function characterLevel()
-	if build.characterLevelAutoMode then
-		local ok, err = pcall(function() build:EstimatePlayerProgress() end)
-		if not ok then log("level estimate failed: " .. tostring(err)) end
-	end
-	local level = tonumber(build.characterLevel)
-	return level and level > 1 and level or nil
+-- The DPS the app shows and scores: Full DPS when some skill is in it, else the main skill's.
+-- PoB's generator only falls back from FullDPS when the stat is missing, but builds with no
+-- skill marked "Include in Full DPS" have FullDPS = 0, so every damage mod weighed 0 and
+-- the search only looked for defences.
+local function dpsStat(output)
+	return (tonumber(output.FullDPS) or 0) > 0 and "FullDPS" or "CombinedDPS"
+end
+local function defaultStatWeights(dpsWeight, ehpWeight)
+	local weights = {}
+	local dw, ew = tonumber(dpsWeight) or 1.0, tonumber(ehpWeight) or 0.5
+	if dw > 0 then table.insert(weights, { stat = dpsStat(build.calcsTab.mainOutput), weightMult = dw }) end
+	if ew > 0 then table.insert(weights, { stat = "TotalEHP", weightMult = ew }) end
+	if #weights == 0 then weights = { { stat = dpsStat(build.calcsTab.mainOutput), weightMult = 1.0 } } end
+	return weights
 end
 
 local queryGen
@@ -293,8 +379,9 @@ function handlers.trade_query(p)
 	local result
 	queryGen.requesterCallback = function(_, query, errMsg) result = { query = query, error = errMsg } end
 	queryGen.requesterContext = {}
+	local statWeights = p.statWeights or defaultStatWeights(p.dpsWeight, p.ehpWeight)
 	queryGen:StartQuery(slot, {
-		statWeights = p.statWeights or { { stat = "FullDPS", weightMult = 1.0 }, { stat = "TotalEHP", weightMult = 0.5 } },
+		statWeights = statWeights,
 		maxPrice = p.maxPrice,
 		maxPriceType = p.maxPriceType,
 		includeCorrupted = p.includeCorrupted == true,
@@ -313,6 +400,7 @@ function handlers.trade_query(p)
 	assert(result, "query generator did not finish")
 	result.seconds = os.clock() - t0
 	result.maxLevel = p.maxLevel or characterLevel()
+	result.statWeights = statWeights
 	-- Typical roll of each mod (the generator's mean stat diff over its weight), so a search
 	-- without login can ask for values that matter instead of any roll of the mod.
 	result.mods = {}

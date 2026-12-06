@@ -63,7 +63,14 @@ export interface OracleEngine {
   maxSuffixes: number;
   buildLoaded: boolean;
   slot?: string;
-  current?: { gain: number; dpsPct: number; ehpPct: number; diff?: Record<string, number> };
+  current?: {
+    gain: number;
+    dpsPct: number;
+    ehpPct: number;
+    diff?: Record<string, number>;
+    /** Level or attribute requirements the character doesn't meet with it. */
+    warnings?: string[] | Record<string, never>;
+  };
   equipped?: { name: string; base: string };
   affixes: OracleAffix[] | Record<string, never>;
   pool: OraclePoolMod[] | Record<string, never>;

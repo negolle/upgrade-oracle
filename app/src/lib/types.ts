@@ -18,6 +18,20 @@ export interface BuildSummary {
   items: EquippedItem[];
   /** Set when the build came from a file saved by Path of Building. */
   source?: BuildSource;
+  /** Where the character is in the game and what the numbers are calculated against. */
+  assumptions?: BuildAssumptions;
+}
+
+export interface BuildAssumptions {
+  /** Campaign act (1 to 6) or "endgame"; missing when the level is unknown. */
+  act?: number | "endgame";
+  /** Elemental resistance penalty in use (0, -10 ... -60). */
+  resistancePenalty: number;
+  /** PoB's enemy: "None" (a normal monster), "Boss", "Pinnacle" or "Uber". */
+  enemy: string;
+  enemyLevel?: number;
+  /** Settings the app chose because the build left them at PoB's endgame defaults. */
+  adjusted: string[];
 }
 
 export interface BuildSource {

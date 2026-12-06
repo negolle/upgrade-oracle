@@ -51,11 +51,16 @@ export function OracleReport({ result, compact, hideCompare }: { result: OracleR
           <h2>{report.verdict}</h2>
           {!hideCompare && engine.buildLoaded && engine.current && (
             <div className="vs-equipped">
-              <span className={engine.current.gain >= 0 ? "better" : "worse-than"}>
-                {engine.current.gain >= 0 ? "Melhor" : "Pior"} que {engine.equipped ? <b>{engine.equipped.name}</b> : "o equipado"}
+              {/* Same threshold as the item panel: an identical item is not "better". */}
+              <span className={engine.current.gain > 0.5 ? "better" : engine.current.gain < -0.5 ? "worse-than" : ""}>
+                {engine.current.gain > 0.5 ? "Melhor que" : engine.current.gain < -0.5 ? "Pior que" : "Parecido com"}{" "}
+                {engine.equipped ? <b>{engine.equipped.name}</b> : "o equipado"}
               </span>
               <span><Glyph.Dps className="dps" /> {fmt(engine.current.dpsPct)}% DPS</span>
               <span><Glyph.Ehp className="def" /> {fmt(engine.current.ehpPct)}% vida efetiva</span>
+              {list(engine.current.warnings).map((w) => (
+                <span key={w} className="worse-than">{w}</span>
+              ))}
             </div>
           )}
         </div>

@@ -970,3 +970,4 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
 .results.dim .up { opacity: .62; }
 .results.dim .up:hover { opacity: 1; }
 .empty-list { margin: 14px 4px; }
+.sheet-note { margin: 10px 0 0; }

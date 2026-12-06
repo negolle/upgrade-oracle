@@ -235,7 +235,7 @@ impl PriceSnapshot {
             (Some(x), Some(y)) => Some((x + y) / 2.0),
             (x, y) => x.or(y),
         };
-        let pairs: [(&str, Option<f64>); 23] = [
+        let pairs: [(&str, Option<f64>); 30] = [
             ("transmute", one("transmute")),
             ("greater_transmute", one("greater-orb-of-transmutation")),
             ("perfect_transmute", one("perfect-orb-of-transmutation")),
@@ -257,10 +257,28 @@ impl PriceSnapshot {
             ("omen_greater_exalt", one("omen-of-greater-exaltation")),
             ("omen_whittling", one("omen-of-whittling")),
             ("omen_side_annul", avg("omen-of-sinistral-annulment", "omen-of-dextral-annulment")),
+            // Each side has its own price (one can cost twice the other), and the Chaos Orb
+            // omens are Erasure, not Annulment.
+            ("omen_sinistral_exalt", one("omen-of-sinistral-exaltation")),
+            ("omen_dextral_exalt", one("omen-of-dextral-exaltation")),
+            ("omen_sinistral_annul", one("omen-of-sinistral-annulment")),
+            ("omen_dextral_annul", one("omen-of-dextral-annulment")),
+            ("omen_side_erasure", avg("omen-of-sinistral-erasure", "omen-of-dextral-erasure")),
+            ("omen_sinistral_erasure", one("omen-of-sinistral-erasure")),
+            ("omen_dextral_erasure", one("omen-of-dextral-erasure")),
             ("vaal", one("vaal")),
             ("alch", one("alch")),
         ];
-        pairs.into_iter().filter_map(|(k, v)| v.filter(|x| *x > 0.0).map(|x| (k.to_string(), x))).collect()
+        let mut out: HashMap<String, f64> =
+            pairs.into_iter().filter_map(|(k, v)| v.filter(|x| *x > 0.0).map(|x| (k.to_string(), x))).collect();
+        // Every essence by its own price ("ess:greater-essence-of-the-body"): one essence can
+        // cost 1 ex and another of the same tier hundreds.
+        for c in &self.currency {
+            if c.id.contains("essence-of-") && c.exalted > 0.0 {
+                out.insert(format!("ess:{}", c.id), c.exalted);
+            }
+        }
+        out
     }
 }
 

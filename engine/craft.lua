@@ -322,12 +322,31 @@ end
 local STAT_KEYS = {
 	"FullDPS", "CombinedDPS", "Life", "EnergyShield", "Mana", "Spirit", "TotalEHP", "Armour", "Evasion",
 	"FireResist", "ColdResist", "LightningResist", "ChaosResist", "Str", "Dex", "Int", "MovementSpeedMod",
+	"ReqStr", "ReqDex", "ReqInt",
 }
 local function pick(output)
 	local out = {}
 	for _, k in ipairs(STAT_KEYS) do
 		local v = output[k]
 		if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then out[k] = v end
+	end
+	return out
+end
+
+-- Why the character can't use the item as the numbers suggest: its level requirement is
+-- above the character's, or wearing it leaves an attribute short (in PoE2 the item or gem
+-- whose requirement is not met stops working, but PoB still counts it).
+local function wearWarnings(base, st, levelReq)
+	local out = {}
+	local level = build and tonumber(build.characterLevel)
+	if level and level > 1 and (levelReq or 0) > level then
+		t_insert(out, string.format("pede nível %d e o personagem é nível %d", levelReq, level))
+	end
+	for _, a in ipairs({ { "Str", "força" }, { "Dex", "destreza" }, { "Int", "inteligência" } }) do
+		local missing = (st["Req" .. a[1]] or 0) - (st[a[1]] or 0)
+		if missing > 0 and (base[a[1]] or 0) >= (base["Req" .. a[1]] or 0) then
+			t_insert(out, string.format("falta %d de %s para os requisitos", math.ceil(missing), a[2]))
+		end
 	end
 	return out
 end
@@ -518,7 +537,8 @@ function M.analyze(p)
 	if current then
 		local g, dps, ehp = gainOf(current.stats)
 		result.slot = slot
-		result.current = { gain = g, dpsPct = dps, ehpPct = ehp, diff = delta(current.stats, base) }
+		result.current = { gain = g, dpsPct = dps, ehpPct = ehp, diff = delta(current.stats, base),
+			warnings = wearWarnings(base, current.stats, result.item.levelReq) }
 		local equipped = build.itemsTab.slots[slot] and build.itemsTab.items[build.itemsTab.slots[slot].selItemId]
 		result.equipped = equipped and { name = equipped.name, base = equipped.baseName } or nil
 	else
@@ -661,7 +681,8 @@ function M.compare(p)
 	end
 	result.buildLoaded = true
 	result.slot = best.slot
-	result.current = { gain = best.gain, dpsPct = best.dps, ehpPct = best.ehp, diff = diff }
+	result.current = { gain = best.gain, dpsPct = best.dps, ehpPct = best.ehp, diff = diff,
+		warnings = wearWarnings(base, best.stats, result.item.levelReq) }
 	local equipped = build.itemsTab.slots[best.slot] and build.itemsTab.items[build.itemsTab.slots[best.slot].selItemId]
 	result.equipped = equipped and { name = equipped.name, base = equipped.baseName } or nil
 	return result

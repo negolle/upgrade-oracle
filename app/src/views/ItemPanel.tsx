@@ -2,7 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
-  SLOT_PT,
+  SLOT_PT, list,
   type OracleResult, type OracleState, type PriceCheck, type PriceState,
 } from "../lib/oracle";
 import { fmtPrice, ago, SOURCE_LABEL } from "../lib/price";
@@ -152,6 +152,15 @@ function EquipCard({ state }: { state: Reading }) {
     );
   const better = c.gain > 0.5;
   const worse = c.gain < -0.5;
+  const blocked = list(c.warnings);
+  // Better on paper, but the character can't use it yet: say so instead of "Melhor".
+  if (better && blocked.length)
+    return (
+      <Card label="Equipar?" cls="">
+        <span className="sum-v">Ainda não</span>
+        <span className="sum-s">{blocked[0]}</span>
+      </Card>
+    );
   return (
     <Card label="Equipar?" cls={better ? "good" : worse ? "bad" : ""}>
       <span className="sum-v">{better ? "Melhor" : worse ? "Pior" : "Parecido"}</span>
@@ -203,13 +212,16 @@ function Advice({ result, price, loading }: { result?: OracleResult; price: Pric
     });
   }
   if (c && c.gain > 0.5) {
+    const blocked = list(c.warnings);
     opts.push({
       key: "equip",
-      title: `Equipar${slot ? ` (${slot.toLowerCase()})` : ""}`,
+      title: blocked.length ? `Guardar para equipar${slot ? ` (${slot.toLowerCase()})` : ""}` : `Equipar${slot ? ` (${slot.toLowerCase()})` : ""}`,
       detail:
         `Melhor que ${result?.engine.equipped?.name ?? "o que você usa"}: ${mainGains(result!).join(", ")}.` +
+        (blocked.length ? ` Mas ${blocked.join(" e ")}.` : "") +
         (resistDiff(result!) <= -10 ? " Cuidado: confira se as resistências continuam no teto." : ""),
-      score: 100 + c.gain,
+      // Usable now beats selling; usable later only beats what is worth little.
+      score: blocked.length ? 30 + Math.min(c.gain, 10) : 100 + c.gain,
     });
   }
   if (ex != null && price?.kind !== "currency") {

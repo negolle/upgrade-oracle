@@ -116,8 +116,10 @@ export const PLAN_MIN_PER_DIV = 1;
 
 export function bestPlan(ranked: Ranked[], totalDiv: number): Plan | null {
   if (!(totalDiv > 0)) return null;
-  const step = 0.05;
-  const cap = Math.min(4000, Math.floor(totalDiv / step + 1e-9));
+  // 1/20 div steps, coarser for budgets over 200 div so the table stays at 4000 cells (a
+  // fixed 4000-cell cap silently cut every budget above 200 div down to 200).
+  const step = Math.max(0.05, totalDiv / 4000);
+  const cap = Math.floor(totalDiv / step + 1e-9);
   const bySlot = new Map<string, Ranked[]>();
   for (const u of ranked) {
     // Items that break an attribute requirement need another change first: not in the plan.

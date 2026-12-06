@@ -134,7 +134,7 @@ pub fn judge(en: &str, p: Option<&BuildProfile>) -> Option<(Level, String)> {
         };
     }
     if has("maximum") && has("resistance") && (has("players") || has("player") || l.starts_with('-')) {
-        let worst = p.map(|p| ELEMENTS.iter().map(|(e, _)| p.missing_res(e)).fold(0.0, f64::max)).unwrap_or(0.0);
+        let worst = p.map(|p| ELEMENTS.iter().map(|(e, _)| p.missing_res_in_maps(e)).fold(0.0, f64::max)).unwrap_or(0.0);
         return if worst > 0.0 {
             Some((Grave, format!("suas resistências já estão até {} abaixo do teto e o teto ainda cai", pct(worst))))
         } else {
@@ -148,7 +148,7 @@ pub fn judge(en: &str, p: Option<&BuildProfile>) -> Option<(Level, String)> {
         if has("elemental weakness") {
             return match p {
                 Some(p) => {
-                    let low = ELEMENTS.iter().map(|(e, _)| p.overcap(e)).fold(f64::MAX, f64::min);
+                    let low = ELEMENTS.iter().map(|(e, _)| p.overcap_in_maps(e)).fold(f64::MAX, f64::min);
                     if low < 30.0 {
                         Some((Perigo, format!("Fraqueza Elemental tira resistência e você só tem {} acima do teto", pct(low.max(0.0)))))
                     } else {
@@ -306,7 +306,7 @@ fn res_check(p: Option<&BuildProfile>, element: &str, what: &str, when_low: Leve
     let pt = ELEMENTS.iter().find(|(e, _)| *e == element).map(|(_, p)| *p).unwrap_or(element);
     match p {
         Some(p) => {
-            let missing = p.missing_res(element);
+            let missing = p.missing_res_in_maps(element);
             if missing > 0.0 {
                 Some((when_low, format!("{what} e sua resistência a {pt} está {} abaixo do teto", pct(missing))))
             } else {

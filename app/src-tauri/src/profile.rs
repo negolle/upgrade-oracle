@@ -25,6 +25,10 @@ pub struct BuildProfile {
     /// Numbers straight from PoB's output (`PROFILE_KEYS` in the bridge).
     #[serde(default)]
     pub stats: HashMap<String, f64>,
+    /// Elemental resistance penalty the numbers were calculated with (0 in act 1 ... -60 in
+    /// maps). Missing means -60.
+    #[serde(default)]
+    pub resistance_penalty: Option<f64>,
 }
 
 pub const ELEMENTS: [(&str, &str); 3] = [("Fire", "fogo"), ("Cold", "frio"), ("Lightning", "raio")];
@@ -109,6 +113,22 @@ impl BuildProfile {
         self.stat(&format!("Missing{element}Resist")).max(0.0)
     }
 
+    /// How much more resistance the character loses in maps than in the numbers: a build
+    /// still in the campaign is calculated with its act's penalty, maps take the full -60%.
+    pub fn maps_penalty_shift(&self) -> f64 {
+        (self.resistance_penalty.unwrap_or(-60.0) + 60.0).max(0.0)
+    }
+
+    /// Resistance missing to the cap inside a map (waystones).
+    pub fn missing_res_in_maps(&self, element: &str) -> f64 {
+        (self.missing_res(element) - self.overcap(element) + self.maps_penalty_shift()).max(0.0)
+    }
+
+    /// Resistance above the cap inside a map (waystones).
+    pub fn overcap_in_maps(&self, element: &str) -> f64 {
+        (self.overcap(element) - self.missing_res(element) - self.maps_penalty_shift()).max(0.0)
+    }
+
     pub fn crit_based(&self) -> bool {
         self.stat("CritChance") >= 30.0
     }
@@ -172,6 +192,26 @@ mod tests {
         assert_eq!(p.missing_res("Cold"), 65.0);
         assert!(!p.es_based());
         assert_eq!(p.label(), "Lightning Arrow (ataque, raio)");
+    }
+
+    /// A campaign character's numbers carry its act's penalty; a map takes the full -60%.
+    #[test]
+    fn waystones_use_the_maps_penalty() {
+        let mut p = BuildProfile::default();
+        p.stats.insert("MissingFireResist".into(), 0.0);
+        p.stats.insert("FireResistOverCap".into(), 30.0);
+        p.stats.insert("MissingColdResist".into(), 25.0);
+        p.stats.insert("ColdResistOverCap".into(), 0.0);
+        // Already calculated at -60%: nothing changes.
+        assert_eq!(p.missing_res_in_maps("Fire"), 0.0);
+        assert_eq!(p.overcap_in_maps("Fire"), 30.0);
+        // Act 3 (-20%): 40% more is lost in maps.
+        p.resistance_penalty = Some(-20.0);
+        assert_eq!(p.missing_res_in_maps("Fire"), 10.0);
+        assert_eq!(p.overcap_in_maps("Fire"), 0.0);
+        assert_eq!(p.missing_res_in_maps("Cold"), 65.0);
+        // The vendor search (still leveling) keeps the numbers as they are.
+        assert_eq!(p.missing_res("Cold"), 25.0);
     }
 }
 

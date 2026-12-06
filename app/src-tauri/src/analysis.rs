@@ -83,20 +83,21 @@ pub enum Progress {
     Done,
 }
 
-/// Default exchange values in exalted orbs. Rough and meant to be edited in the app until
-/// the price source is wired in (Phase 2).
+/// Exchange values in exalted orbs when no price list loads (poe.ninja, Forbidden Rites,
+/// 6 Dec 2026). The old table had chaos at 10 ex and annulment at 3: in PoE2 a chaos orb is
+/// worth about 30 exalts and an annulment about 200, so listings in those were mispriced.
 pub fn default_rates() -> HashMap<String, f64> {
     [
         ("exalted", 1.0),
-        ("chaos", 10.0),
-        ("divine", 300.0),
-        ("regal", 0.3),
-        ("alch", 0.2),
-        ("aug", 0.05),
-        ("transmute", 0.02),
-        ("vaal", 1.0),
-        ("annul", 3.0),
-        ("mirror", 100000.0),
+        ("chaos", 31.5),
+        ("divine", 383.0),
+        ("regal", 1.8),
+        ("alch", 2.7),
+        ("aug", 0.1),
+        ("transmute", 0.4),
+        ("vaal", 5.7),
+        ("annul", 209.0),
+        ("mirror", 3_000_000.0),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
@@ -111,11 +112,23 @@ fn pct(diff: f64, base: f64) -> f64 {
     if base.abs() < f64::EPSILON { 0.0 } else { 100.0 * diff / base }
 }
 
-const RES_CAP: f64 = 75.0;
+/// The resistance cap of the build: what it has plus what it misses to the maximum
+/// (75% unless something raises it). PoB's `FireResist` is already capped.
+fn res_cap(stats: &Value, key: &str) -> f64 {
+    match stats.get(format!("Missing{key}")).and_then(Value::as_f64) {
+        Some(missing) => num(stats, key) + missing,
+        None => 75.0,
+    }
+}
+
+/// The DPS stat to compare: Full DPS when some skill is in it, else the main skill's.
+pub fn dps_key(base: &Value) -> &'static str {
+    if num(base, "FullDPS") > 0.0 { "FullDPS" } else { "CombinedDPS" }
+}
 
 /// Scores one simulated swap. `base` and `stats` are PoB outputs before/after.
 pub fn score_swap(base: &Value, stats: &Value, opts: &AnalysisOptions, price_ex: Option<f64>) -> (f64, f64, Vec<String>) {
-    let dps_key = if num(base, "FullDPS") > 0.0 { "FullDPS" } else { "CombinedDPS" };
+    let dps_key = dps_key(base);
     let dps_pct = pct(num(stats, dps_key) - num(base, dps_key), num(base, dps_key));
     let ehp_pct = pct(num(stats, "TotalEHP") - num(base, "TotalEHP"), num(base, "TotalEHP"));
     let gain = dps_pct * opts.dps_weight + ehp_pct * opts.ehp_weight;
@@ -123,7 +136,7 @@ pub fn score_swap(base: &Value, stats: &Value, opts: &AnalysisOptions, price_ex:
     let mut warnings = Vec::new();
     for (key, label) in [("FireResist", "fogo"), ("ColdResist", "frio"), ("LightningResist", "raio")] {
         let (b, n) = (num(base, key), num(stats, key));
-        if n < RES_CAP && n < b - 0.5 {
+        if n < res_cap(base, key) && n < b - 0.5 {
             warnings.push(format!("resistência de {label} cai para {n:.0}%"));
         }
     }
@@ -242,7 +255,14 @@ impl Analysis {
         let say = |m: &str| emit(Progress::Slot { slot: slot.to_string(), message: m.to_string() });
 
         say("calculando quais mods ajudam a build");
-        let generated = self.engine.call("trade_query", json!({ "slot": slot, "tradeType": "securable" })).await?;
+        // The same weights as the score, so the search looks for what the list will rank.
+        let generated = self
+            .engine
+            .call(
+                "trade_query",
+                json!({ "slot": slot, "tradeType": "securable", "dpsWeight": opts.dps_weight, "ehpWeight": opts.ehp_weight }),
+            )
+            .await?;
         if let Some(err) = generated["error"].as_str() {
             anyhow::bail!("{err}");
         }
@@ -303,7 +323,7 @@ impl Analysis {
                         good += 1;
                     }
                     let d = &result["diff"];
-                    let dps_key = if num(base, "FullDPS") > 0.0 { "FullDPS" } else { "CombinedDPS" };
+                    let dps_key = dps_key(base);
                     emit(Progress::Result {
                         upgrade: Box::new(Upgrade {
                             slot: slot.to_string(),
@@ -428,8 +448,16 @@ mod pipeline_tests {
         engine.call("set_level", json!({ "level": 85 })).await.unwrap();
         let generated = engine.call("trade_query", json!({ "slot": "Boots" })).await.unwrap();
         assert_eq!(generated["query"]["filters"]["req_filters"]["filters"]["lvl"]["max"], 85);
-        // Vortex Spur (+100 life, 1 transmute) must be the best value of the three.
-        let best = scored.iter().enumerate().max_by(|a, b| a.1.1.total_cmp(&b.1.1)).unwrap().0;
-        assert_eq!(listings[best]["item_string"].as_str().unwrap().lines().nth(1), Some("Vortex Spur"));
+        // Vortex Spur (+100 life, 1 transmute) is the cheapest, but it needs 39 more strength:
+        // in the game it or another item would stop working, so it can't be the best buy.
+        let name = |i: usize| listings[i]["item_string"].as_str().unwrap().lines().nth(1).unwrap();
+        let vortex = (0..3).find(|&i| name(i) == "Vortex Spur").unwrap();
+        assert!(breaks_requirements(&scored[vortex].2), "{:?}", scored[vortex].2);
+        // Of the usable ones, Gloom Tread (1 regal) gains the most per exalt.
+        let best = (0..3)
+            .filter(|&i| !breaks_requirements(&scored[i].2))
+            .max_by(|&a, &b| scored[a].1.total_cmp(&scored[b].1))
+            .unwrap();
+        assert_eq!(name(best), "Gloom Tread");
     }
 }
