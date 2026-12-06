@@ -12,6 +12,8 @@ export interface PricePoint {
   /** Biggest gain in the list and its price. */
   bestGain: number;
   bestDiv: number | null;
+  /** What shaped the search (focus, budget, weights): only points of the same setup compare. */
+  setup?: string;
 }
 
 export interface SlotItem {
@@ -26,7 +28,7 @@ const KEEP_PER_SLOT = 30;
 const KEEP_MS = 30 * 24 * 3600 * 1000;
 
 /** One point per slot from the list as it stands (only what the list shows and works as is). */
-export function snapshot(items: SlotItem[], at: number): PricePoint[] {
+export function snapshot(items: SlotItem[], at: number, setup = ""): PricePoint[] {
   const bySlot = new Map<string, SlotItem[]>();
   for (const u of items) {
     if (u.hidden || u.unusable || u.priceDiv == null || !(u.gain > 0)) continue;
@@ -35,7 +37,7 @@ export function snapshot(items: SlotItem[], at: number): PricePoint[] {
   return [...bySlot].map(([slot, list]) => {
     const cheapest = list.reduce((a, u) => ((u.priceDiv ?? Infinity) < (a.priceDiv ?? Infinity) ? u : a));
     const best = list.reduce((a, u) => (u.gain > a.gain ? u : a));
-    return { at, slot, cheapestDiv: cheapest.priceDiv, cheapestGain: cheapest.gain, bestGain: best.gain, bestDiv: best.priceDiv };
+    return { at, slot, cheapestDiv: cheapest.priceDiv, cheapestGain: cheapest.gain, bestGain: best.gain, bestDiv: best.priceDiv, setup };
   });
 }
 
@@ -56,13 +58,16 @@ export interface Trend {
   cheapestChangePct: number | null;
 }
 
-/** Latest point of each slot against the one before it (at least an hour earlier). */
+/**
+ * Latest point of each slot against the one before it (at least an hour earlier) made with the
+ * same setup: a search with another budget or other weights sees other listings.
+ */
 export function trends(history: PricePoint[]): Trend[] {
   const out: Trend[] = [];
   for (const slot of new Set(history.map((p) => p.slot))) {
     const list = history.filter((p) => p.slot === slot).sort((a, b) => a.at - b.at);
     const now = list[list.length - 1];
-    const then = [...list].reverse().find((p) => now.at - p.at >= 3600 * 1000);
+    const then = [...list].reverse().find((p) => now.at - p.at >= 3600 * 1000 && (p.setup ?? "") === (now.setup ?? ""));
     if (!then) continue;
     const change =
       then.cheapestDiv && now.cheapestDiv != null ? (100 * (now.cheapestDiv - then.cheapestDiv)) / then.cheapestDiv : null;

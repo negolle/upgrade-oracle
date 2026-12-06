@@ -22,7 +22,8 @@ import { walletDiv, type Wallet } from "./lib/wallet";
 import { addPoints, historyKey, loadHistory, saveHistory, snapshot, trends, type PricePoint } from "./lib/history";
 import "./theme.css";
 
-type SlotStatus = { message: string; state: SlotState };
+/** `checked`: listings simulated in a finished slot (its outcome line counts upgrades live). */
+type SlotStatus = { message: string; state: SlotState; checked?: number };
 type RatesInfo = { league: string; rates: Record<string, number>; source: string; updatedAt: number | null; divineInExalted: number; error: string | null };
 type View = "upgrades" | "oracle" | "flip";
 
@@ -103,6 +104,9 @@ function App() {
   useEffect(() => {
     if (!league) return;
     invoke("set_league", { league }).catch(() => {});
+    // Listings of another league were priced with its rates: they say nothing here.
+    setUpgrades([]);
+    setSlotStatus({});
     let live = true;
     invoke<RatesInfo>("currency_rates", { league })
       .then((r) => {
@@ -110,7 +114,17 @@ function App() {
         setRatesInfo(r);
         setRates(r.rates);
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (!live) return;
+        setRatesInfo((old) => ({
+          league,
+          rates: old?.rates ?? {},
+          source: "tabela",
+          updatedAt: null,
+          divineInExalted: 0,
+          error: String(e),
+        }));
+      });
     return () => {
       live = false;
     };
@@ -138,13 +152,9 @@ function App() {
           setSlotStatus((s) => ({
             ...s,
             [p.slot]: {
-              message:
-                p.checked === 0
-                  ? "nenhum anúncio com os mods que a build quer"
-                  : p.found === 0
-                    ? `nenhum dos ${p.checked} anúncios é melhor que o seu`
-                    : `${p.found} upgrade${p.found === 1 ? "" : "s"} em ${p.checked} anúncios`,
+              message: p.checked === 0 ? "nenhum anúncio com os mods que a build quer" : "",
               state: "done",
+              checked: p.checked,
             },
           }));
           break;
@@ -312,9 +322,17 @@ function App() {
   useEffect(() => setHistory(histKey ? loadHistory(histKey) : []), [histKey]);
   const [wasRunning, setWasRunning] = useState(false);
   useEffect(() => {
-    if (wasRunning && !running && histKey && ranked.length) {
+    if (wasRunning && !running && histKey && upgrades.length) {
+      // Only slots searched to the end: a stopped search saw part of the market, and its
+      // cheapest find would read as a price change next time. The point ignores the player's
+      // list filters (minimum gain, dominated items), so two searches compare like for like;
+      // what changes what the trade returns (budget, weights, enemy) goes in its setup.
+      const complete = new Set(Object.entries(slotStatus).filter(([, v]) => v.state === "done").map(([k]) => k));
+      const all = rankUpgrades(upgrades, { divineEx, budgetDiv: 0, minGain: 0, sort: "value", weights: { dps: dpsWeight, ehp: ehpWeight } });
       const now = Date.now();
-      const h = addPoints(loadHistory(histKey), snapshot(ranked, now), now);
+      const setup = `${preset}|${budgetDiv}|${dpsWeight}|${ehpWeight}`;
+      const points = snapshot(all.filter((u) => complete.has(u.slot)), now, setup);
+      const h = addPoints(loadHistory(histKey), points, now);
       saveHistory(histKey, h);
       setHistory(h);
     }
@@ -335,6 +353,12 @@ function App() {
   }, [ranked]);
   const resultSlots = SLOT_ORDER.filter((s) => found[s]);
   const visibleCount = ranked.filter((u) => !u.hidden).length;
+  // Counted from the list as it stands: new weights or filters change it without a new search.
+  const upgradesIn = (slot: string) => ranked.filter((u) => u.slot === slot && !u.hidden).length;
+  const slotOutcome = (checked: number, found: number) =>
+    found === 0
+      ? `nenhum dos ${checked} anúncios entra na lista com os filtros de agora`
+      : `${found} upgrade${found === 1 ? "" : "s"} em ${checked} anúncios`;
 
   const searchable = build?.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)) ?? [];
   const tracked = Object.values(slotStatus);
@@ -555,7 +579,13 @@ function App() {
                         Parar busca
                       </button>
                     ) : (
-                      <button className="btn primary" onClick={startAnalysis} disabled={!selected.length || !league}>
+                      <button
+                        className="btn primary"
+                        onClick={startAnalysis}
+                        // Not while the build or the enemy is being reloaded, nor before the
+                        // league's own prices are in (the budget is sent in exalts).
+                        disabled={!selected.length || !league || !!importing || presetBusy || ratesInfo?.league !== league}
+                      >
                         <Glyph.Eye /> Buscar upgrades
                       </button>
                     )}
@@ -566,7 +596,7 @@ function App() {
                         .filter(([, v]) => v.state === "done" || v.state === "error")
                         .map(([slot, v]) => (
                           <li key={slot} className={v.state}>
-                            <b>{SLOT_LABELS[slot] ?? slot}:</b> {v.message}
+                            <b>{SLOT_LABELS[slot] ?? slot}:</b> {v.checked ? slotOutcome(v.checked, upgradesIn(slot)) : v.message}
                           </li>
                         ))}
                     </ul>
