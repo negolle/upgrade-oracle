@@ -6,13 +6,13 @@
 //! pasted code. This is how a character imported in PoB with the official login reaches
 //! the app: import it in PoB, save, and pick it here.
 
+use crate::buildcode::{MAX_BUILD_BYTES, validate_root};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// Largest build file read (PoB builds are a few hundred KB).
-const MAX_FILE: u64 = 20 * 1024 * 1024;
 /// Subfolder depth PoB users create inside Builds.
 const MAX_DEPTH: usize = 4;
 const MAX_BUILDS: usize = 300;
@@ -86,7 +86,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PobBuild>) {
             }
             continue;
         }
-        if !is_xml(&path) || meta.len() > MAX_FILE {
+        if !is_xml(&path) || meta.len() > MAX_BUILD_BYTES {
             continue;
         }
         let Some(build) = describe(root, &path, &meta) else { continue };
@@ -104,13 +104,10 @@ fn modified(meta: &std::fs::Metadata) -> u64 {
 
 /// Reads the `<Build>` tag at the top of the file for class, ascendancy and level.
 fn describe(root: &Path, path: &Path, meta: &std::fs::Metadata) -> Option<PobBuild> {
-    use std::io::Read;
     let mut head = Vec::with_capacity(8192);
     std::fs::File::open(path).ok()?.take(8192).read_to_end(&mut head).ok()?;
     let head = String::from_utf8_lossy(&head);
-    if !head.contains("<PathOfBuilding") {
-        return None;
-    }
+    validate_root(&head).ok()?;
     let folder = path
         .parent()
         .and_then(|p| p.strip_prefix(root).ok())
@@ -144,13 +141,14 @@ fn read_in(dir: &Path, path: &Path) -> Result<String> {
     if !file.starts_with(&dir) || !is_xml(&file) {
         bail!("só dá para abrir builds da pasta do Path of Building");
     }
-    if std::fs::metadata(&file)?.len() > MAX_FILE {
-        bail!("o arquivo da build é grande demais");
+    let mut xml = Vec::new();
+    std::fs::File::open(&file).and_then(|f| f.take(MAX_BUILD_BYTES + 1).read_to_end(&mut xml))
+        .context("não foi possível ler o arquivo da build")?;
+    if xml.len() as u64 > MAX_BUILD_BYTES {
+        bail!("o arquivo da build excede o limite de 20 MiB");
     }
-    let xml = std::fs::read_to_string(&file).context("não foi possível ler o arquivo da build")?;
-    if !xml.contains("<PathOfBuilding") {
-        bail!("o arquivo não parece ser uma build do Path of Building");
-    }
+    let xml = String::from_utf8(xml).context("o XML da build não está em UTF-8")?;
+    validate_root(&xml)?;
     Ok(xml)
 }
 
@@ -195,7 +193,7 @@ mod tests {
 
     #[test]
     fn reads_attributes() {
-        let xml = r#"<?xml version="1.0"?><PathOfBuilding><Builder/><Build level="92" className="Ranger" ascendClassName="Deadeye" mainSocketGroup="1"><PlayerStat/></Build></PathOfBuilding>"#;
+        let xml = r#"<?xml version="1.0"?><PathOfBuilding2><Builder/><Build level="92" className="Ranger" ascendClassName="Deadeye" mainSocketGroup="1"><PlayerStat/></Build></PathOfBuilding2>"#;
         assert_eq!(tag_attr(xml, "Build", "level").as_deref(), Some("92"));
         assert_eq!(tag_attr(xml, "Build", "className").as_deref(), Some("Ranger"));
         assert_eq!(tag_attr(xml, "Build", "ascendClassName").as_deref(), Some("Deadeye"));
@@ -236,6 +234,16 @@ mod tests {
         assert!(read_in(&root, &root.join("nada.xml")).is_err());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn rejects_local_poe1_builds() {
+        let root = temp_dir("poe1");
+        let file = root.join("PoE1.xml");
+        std::fs::write(&file, "<PathOfBuilding/>").unwrap();
+        assert!(read_in(&root, &file).unwrap_err().to_string().contains("PoE1"));
+        assert!(list(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
