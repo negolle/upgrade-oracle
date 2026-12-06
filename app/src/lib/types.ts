@@ -37,7 +37,7 @@ export interface BuildAssumptions {
 export interface BuildSource {
   path: string;
   name: string | null;
-  /** Last save of the file when it was imported (seconds since 1970). */
+  /** Last save of the file when it was imported (milliseconds since 1970). */
   modified: number | null;
 }
 

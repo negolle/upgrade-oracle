@@ -133,7 +133,7 @@ export function ImportPanel({
                       </span>
                       <span className="pob-sub">
                         {[b.ascendancy || b.className, b.level ? `nível ${b.level}` : null].filter(Boolean).join(" · ")}
-                        {(b.ascendancy || b.className || b.level) && " · "}salva {ago(b.modified)}
+                        {(b.ascendancy || b.className || b.level) && " · "}salva {ago(b.modified / 1000)}
                       </span>
                       <span className="btn small pob-go">
                         {importing === b.path ? "Lendo build…" : <><Glyph.Rune /> Importar</>}

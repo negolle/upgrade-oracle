@@ -237,7 +237,7 @@ function App() {
     if (!src?.modified) return;
     const check = () =>
       invoke<number | null>("pob_build_modified", { path: src.path })
-        .then((m) => setSavedAgain(m != null && m > (src.modified ?? 0)))
+        .then((m) => setSavedAgain(m != null && m !== src.modified))
         .catch(() => {});
     const t = setInterval(check, 5000);
     window.addEventListener("focus", check);

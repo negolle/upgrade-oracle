@@ -25,7 +25,7 @@ pub struct PobBuild {
     pub name: String,
     /// Subfolder inside the builds folder ("" at the top).
     pub folder: String,
-    /// Last save, in seconds since 1970.
+    /// Last save, in milliseconds since 1970 (seconds miss a save made in the same second).
     pub modified: u64,
     pub class_name: Option<String>,
     pub ascendancy: Option<String>,
@@ -99,7 +99,7 @@ fn is_xml(path: &Path) -> bool {
 }
 
 fn modified(meta: &std::fs::Metadata) -> u64 {
-    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Reads the `<Build>` tag at the top of the file for class, ascendancy and level.
