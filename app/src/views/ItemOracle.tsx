@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ItemPanel, ItemPanelWaiting } from "./ItemPanel";
 import { Glyph, Sigil } from "../ui/icons";
@@ -28,19 +28,31 @@ export function ItemOracle({ hasBuild }: { hasBuild: boolean }) {
   const [paste, setPaste] = useState("");
   const [opts, setOpts] = useState<OracleOptions | null>(null);
   const [optsMsg, setOptsMsg] = useState<string | null>(null);
+  const confirmed = useRef<Promise<OracleOptions | null>>(Promise.resolve(null));
 
   useEffect(() => {
-    invoke<OracleOptions>("oracle_options").then(setOpts).catch(() => {});
+    confirmed.current = invoke<OracleOptions>("oracle_options").then((options) => {
+      setOpts(options);
+      return options;
+    }).catch(() => null);
   }, []);
 
-  async function saveOptions(next: OracleOptions) {
-    setOpts(next);
-    try {
-      setOpts(await invoke<OracleOptions>("set_oracle_options", { options: next }));
-      setOptsMsg(null);
-    } catch (e) {
-      setOptsMsg(String(e));
-    }
+  function saveOptions(changes: Partial<Omit<OracleOptions, "alerts">> & { alerts?: Partial<AlertOptions> }) {
+    confirmed.current = confirmed.current.then(async (current) => {
+      if (!current) return null;
+      const options = { ...current, ...changes, alerts: { ...current.alerts, ...changes.alerts } };
+      try {
+        const saved = await invoke<OracleOptions>("set_oracle_options", { options });
+        setOpts(saved);
+        setOptsMsg(null);
+        return saved;
+      } catch (e) {
+        const restored = await invoke<OracleOptions>("oracle_options").catch(() => current);
+        setOpts(restored);
+        setOptsMsg(String(e));
+        return restored;
+      }
+    });
   }
 
   const hotkey = opts?.hotkey ?? "Alt+D";
@@ -108,22 +120,22 @@ export function ItemOracle({ hasBuild }: { hasBuild: boolean }) {
           <details className="oracle-settings">
             <summary>Ajustes do Oráculo</summary>
             <div className="settings-grid">
-              <HotkeyField label="Atalho do item" value={opts.hotkey} onChange={(hotkey) => saveOptions({ ...opts, hotkey })} />
-              <HotkeyField label="Atalho do vendedor" value={opts.regexHotkey} onChange={(regexHotkey) => saveOptions({ ...opts, regexHotkey })} />
+              <HotkeyField label="Atalho do item" value={opts.hotkey} onChange={(hotkey) => saveOptions({ hotkey })} />
+              <HotkeyField label="Atalho do vendedor" value={opts.regexHotkey} onChange={(regexHotkey) => saveOptions({ regexHotkey })} />
               <label className="field">
                 <span className="field-label">Peso do dano <b>{opts.dpsWeight.toFixed(1)}</b></span>
-                <input type="range" min="0" max="2" step="0.1" value={opts.dpsWeight} onChange={(e) => saveOptions({ ...opts, dpsWeight: +e.target.value })} />
+                <input type="range" min="0" max="2" step="0.1" value={opts.dpsWeight} onChange={(e) => saveOptions({ dpsWeight: +e.target.value })} />
               </label>
               <label className="field">
                 <span className="field-label">Peso da defesa <b>{opts.ehpWeight.toFixed(1)}</b></span>
-                <input type="range" min="0" max="2" step="0.1" value={opts.ehpWeight} onChange={(e) => saveOptions({ ...opts, ehpWeight: +e.target.value })} />
+                <input type="range" min="0" max="2" step="0.1" value={opts.ehpWeight} onChange={(e) => saveOptions({ ehpWeight: +e.target.value })} />
               </label>
               <label className="field">
                 <span className="field-label">Peso da velocidade <b>{opts.moveWeight.toFixed(1)}</b></span>
-                <input type="range" min="0" max="2" step="0.1" value={opts.moveWeight} onChange={(e) => saveOptions({ ...opts, moveWeight: +e.target.value })} />
+                <input type="range" min="0" max="2" step="0.1" value={opts.moveWeight} onChange={(e) => saveOptions({ moveWeight: +e.target.value })} />
               </label>
             </div>
-            <AlertSettings value={opts.alerts} hasBuild={hasBuild} onChange={(alerts) => saveOptions({ ...opts, alerts })} />
+            <AlertSettings value={opts.alerts} hasBuild={hasBuild} onChange={(alerts) => saveOptions({ alerts })} />
             {optsMsg && <span className="error small">{optsMsg}</span>}
             <p className="muted small">
               O padrão Alt+D dá para apertar só com a mão esquerda, sem tirar a direita do mouse. O atalho funciona com o jogo
@@ -185,12 +197,12 @@ function HotkeyField({ label, value, onChange }: { label: string; value: string;
 }
 
 /** Cheap-upgrade alerts: off by default, slow on purpose (the trade site's limits are shared with Alt+D). */
-function AlertSettings({ value, hasBuild, onChange }: { value: AlertOptions; hasBuild: boolean; onChange: (v: AlertOptions) => void }) {
+function AlertSettings({ value, hasBuild, onChange }: { value: AlertOptions; hasBuild: boolean; onChange: (v: Partial<AlertOptions>) => void }) {
   const slots = Object.keys(SLOT_LABELS);
   return (
     <div className="alert-settings">
       <label className="check">
-        <input type="checkbox" checked={value.enabled} onChange={(e) => onChange({ ...value, enabled: e.target.checked })} />
+        <input type="checkbox" checked={value.enabled} onChange={(e) => onChange({ enabled: e.target.checked })} />
         <span>
           <b>Avisar quando aparecer upgrade barato</b>
           <span className="muted small"> O Oráculo olha o trade devagar, um espaço por vez, e mostra um aviso discreto aqui e no painel do item.{!hasBuild && " Precisa da build importada."}</span>
@@ -200,21 +212,21 @@ function AlertSettings({ value, hasBuild, onChange }: { value: AlertOptions; has
         <div className="settings-grid">
           <label className="field">
             <span className="field-label">Pagar no máximo (ex)</span>
-            <input type="number" min="0.5" step="1" value={value.maxPriceEx} onChange={(e) => onChange({ ...value, maxPriceEx: +e.target.value || 1 })} />
+            <input type="number" min="0.5" step="1" value={value.maxPriceEx} onChange={(e) => onChange({ maxPriceEx: +e.target.value || 1 })} />
           </label>
           <label className="field">
             <span className="field-label">Ganho mínimo <b>{value.minGain.toFixed(0)}</b></span>
-            <input type="range" min="1" max="30" step="1" value={value.minGain} onChange={(e) => onChange({ ...value, minGain: +e.target.value })} style={{ "--p": `${((value.minGain - 1) / 29) * 100}%` } as React.CSSProperties} />
+            <input type="range" min="1" max="30" step="1" value={value.minGain} onChange={(e) => onChange({ minGain: +e.target.value })} style={{ "--p": `${((value.minGain - 1) / 29) * 100}%` } as React.CSSProperties} />
           </label>
           <label className="field">
             <span className="field-label">Olhar a cada</span>
-            <select value={value.everyMinutes} onChange={(e) => onChange({ ...value, everyMinutes: +e.target.value })}>
+            <select value={value.everyMinutes} onChange={(e) => onChange({ everyMinutes: +e.target.value })}>
               {[5, 10, 15, 30, 60].map((m) => <option key={m} value={m}>{m} min</option>)}
             </select>
           </label>
           <label className="field">
             <span className="field-label">Espaços</span>
-            <select value={value.slots.length === 1 ? value.slots[0] : ""} onChange={(e) => onChange({ ...value, slots: e.target.value ? [e.target.value] : [] })}>
+            <select value={value.slots.length === 1 ? value.slots[0] : ""} onChange={(e) => onChange({ slots: e.target.value ? [e.target.value] : [] })}>
               <option value="">Todos da build</option>
               {slots.map((s) => <option key={s} value={s}>{SLOT_LABELS[s]}</option>)}
             </select>
