@@ -10,6 +10,7 @@ export interface EquippedItem {
 
 export interface BuildSummary {
   pobVersion: string;
+  buildId: string;
   className?: string;
   ascendancy?: string;
   level?: number;
@@ -97,7 +98,7 @@ export type Progress =
   | { kind: "slot"; slot: string; message: string }
   | { kind: "waiting"; seconds: number }
   | { kind: "result"; upgrade: Upgrade }
-  | { kind: "slotDone"; slot: string; found: number; checked: number; message: string }
+  | { kind: "slotDone"; slot: string; found: number; checked: number; message: string; cached: boolean }
   | { kind: "slotError"; slot: string; message: string }
   | { kind: "done" };
 

@@ -447,7 +447,7 @@ pub struct TradeClient {
     offline_fetch: Option<String>,
     /// The user's own trade-site session (POESESSID), read from the login window's cookie
     /// store. Kept in memory only and sent only to www.pathofexile.com.
-    session: std::sync::RwLock<Option<String>>,
+    session: std::sync::RwLock<(Option<String>, u64)>,
 }
 
 impl TradeClient {
@@ -474,11 +474,20 @@ impl TradeClient {
     }
 
     pub fn set_session(&self, poesessid: Option<String>) {
-        *self.session.write().unwrap() = poesessid.filter(|s| !s.is_empty());
+        let mut session = self.session.write().unwrap();
+        let poesessid = poesessid.filter(|s| !s.is_empty());
+        if session.0 != poesessid {
+            session.0 = poesessid;
+            session.1 += 1;
+        }
     }
 
     pub fn logged_in(&self) -> bool {
-        self.session.read().unwrap().is_some()
+        self.session.read().unwrap().0.is_some()
+    }
+
+    pub fn session_revision(&self) -> u64 {
+        self.session.read().unwrap().1
     }
 
     /// How long the next request of this policy would wait, without sending anything.
@@ -558,7 +567,7 @@ impl TradeClient {
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<String> {
         self.acquire(policy, on_wait).await?;
-        let session = self.session.read().unwrap().clone();
+        let session = self.session.read().unwrap().0.clone();
         let req = match session {
             Some(id) => req.header(reqwest::header::COOKIE, format!("POESESSID={id}")),
             None => req,

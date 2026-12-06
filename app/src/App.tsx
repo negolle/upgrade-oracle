@@ -16,15 +16,15 @@ import { TooltipProvider } from "./ui/Tooltip";
 import { RARITY_COLOR } from "./lib/item";
 import { ArtProvider } from "./lib/art";
 import { ago, SOURCE_LABEL } from "./lib/price";
-import { bestPlan, rankUpgrades, type Ranked, type SortMode } from "./lib/rank";
+import { bestPlan, rankUpgrades, type Ranked, type RankOptions, type SortMode } from "./lib/rank";
 import { listingKey, togglePin } from "./lib/compare";
 import { NumField } from "./views/Opportunities";
-import { walletDiv, type Wallet } from "./lib/wallet";
-import { addPoints, historyKey, loadHistory, saveHistory, snapshot, trends, type PricePoint } from "./lib/history";
+import { searchPriceLimit, walletDiv, walletEx, type Wallet } from "./lib/wallet";
+import { addPoints, historyKey, loadHistory, recommendedSlot, saveHistory, snapshot, trends, withSearchPriority, type PricePoint } from "./lib/history";
 import "./theme.css";
 
 /** `checked`: listings simulated in a finished slot (its outcome line counts upgrades live). */
-type SlotStatus = { message: string; state: SlotState; checked?: number };
+type SlotStatus = { message: string; state: SlotState; checked?: number; cached?: boolean };
 type RatesInfo = { league: string; rates: Record<string, number>; source: string; updatedAt: number | null; divineInExalted: number; error: string | null };
 type View = "upgrades" | "oracle" | "flip";
 
@@ -66,6 +66,7 @@ function App() {
   const [hotkey, setHotkey] = useState("Alt+D");
 
   const [running, setRunning] = useState(false);
+  const [completedSearches, setCompletedSearches] = useState(0);
   const [waiting, setWaiting] = useState<number | null>(null);
   const [slotStatus, setSlotStatus] = useState<Record<string, SlotStatus>>({});
   const [upgrades, setUpgrades] = useState<Upgrade[]>([]);
@@ -160,12 +161,14 @@ function App() {
           setUpgrades((u) => [...u, p.upgrade]);
           break;
         case "slotDone":
+          setWaiting(null);
           setSlotStatus((s) => ({
             ...s,
             [p.slot]: {
               message: p.message,
               state: "done",
               checked: p.checked,
+              cached: p.cached,
             },
           }));
           break;
@@ -181,6 +184,7 @@ function App() {
           );
           setRunning(false);
           setWaiting(null);
+          setCompletedSearches((n) => n + 1);
           break;
       }
     });
@@ -262,7 +266,7 @@ function App() {
   const [preset, setPreset] = useState<PresetId>("pob");
   const [presetBusy, setPresetBusy] = useState(false);
   // O que valia quando a busca começou: rótulo do ponto do histórico e pesos usados para classificar o snapshot.
-  const searchSetup = useRef({ label: "", dps: 1, ehp: 1 });
+  const searchSetup = useRef<{ label: string; priority: string; rank: RankOptions } | null>(null);
   async function applyPreset(p: Preset) {
     setDpsWeight(p.dps);
     setEhpWeight(p.ehp);
@@ -284,32 +288,32 @@ function App() {
     }
   }
 
-  async function startAnalysis() {
+  async function startAnalysis(slots = selected, refresh = false) {
     if (!(dpsWeight > 0) && !(ehpWeight > 0)) {
       setError("Dê algum peso ao dano ou à defesa: com os dois em 0 nenhum item ganha nada.");
       return;
     }
     // O setup vale o da hora em que a busca começou: mexer nos pesos durante ela não muda a consulta.
-    searchSetup.current = { label: `${preset}|${budgetDiv}|${dpsWeight}|${ehpWeight}|${minGain}`, dps: dpsWeight, ehp: ehpWeight };
+    searchSetup.current = { label: searchLabel, priority: prioritySetup, rank: rankOptions };
     setUpgrades([]);
     setSlotFilter("all");
-    setSlotStatus(Object.fromEntries(selected.map((s) => [s, { message: "na fila", state: "queued" as const }])));
+    setSlotStatus(Object.fromEntries(slots.map((s) => [s, { message: "na fila", state: "queued" as const }])));
     setError(null);
     const options: AnalysisOptions = {
       league,
-      slots: selected,
+      slots,
       dpsWeight,
       ehpWeight,
       // Até 10 anúncios por nível e três buscas por espaço.
       listingsPerSlot: 10,
       tiers: 3,
-      maxPriceEx: budgetDiv > 0 ? budgetDiv * divineEx : null,
+      maxPriceEx: maxPriceEx > 0 ? maxPriceEx : null,
       minGain,
       rates,
     };
     try {
       setRunning(true);
-      await invoke("start_analysis", { options });
+      await invoke("start_analysis", { options, refresh });
     } catch (e) {
       setRunning(false);
       setError(String(e));
@@ -326,49 +330,59 @@ function App() {
         : undefined,
     [build, lifeGoal, esGoal, chaosGoal],
   );
+  const wallet: Wallet = { divine: walletDivines, exalted: walletExalts, chaos: walletChaos };
+  const walletTotalEx = walletEx(wallet, rates, divineEx);
+  const walletTotal = walletDiv(wallet, rates, divineEx);
+  const maxPriceEx = searchPriceLimit(budgetDiv * divineEx, walletTotalEx);
+  const itemBudget = searchPriceLimit(budgetDiv, walletTotal);
+  const searchLabel = `${preset}|${itemBudget}|${dpsWeight}|${ehpWeight}|${minGain}`;
+  const prioritySetup = JSON.stringify([build?.buildId, league, searchLabel, loggedIn, lifeGoal, esGoal, chaosGoal]);
+  const rankOptions = useMemo<RankOptions>(
+    () => ({ divineEx, budgetDiv: itemBudget, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight }, targets }),
+    [divineEx, itemBudget, minGain, sortMode, dpsWeight, ehpWeight, targets],
+  );
   const ranked = useMemo(
     // The weights re-weigh the list live: no new search needed to favour damage or defence.
-    () => rankUpgrades(upgrades, { divineEx, budgetDiv, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight }, targets }),
-    [upgrades, divineEx, budgetDiv, minGain, sortMode, dpsWeight, ehpWeight, targets],
+    () => rankUpgrades(upgrades, rankOptions),
+    [upgrades, rankOptions],
   );
   const comparison = pins.map(({ key, upgrade, preset: pinnedPreset }) => {
     const live = ranked.find((u) => u.slot === upgrade.slot && listingKey(u) === key);
     const listing = live ?? upgrade;
     const result = live ?? (pinnedPreset === preset
-      ? rankUpgrades([upgrade], { divineEx, budgetDiv, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight } })[0]
+      ? rankUpgrades([upgrade], { ...rankOptions, targets: undefined })[0]
       : undefined);
     return { key, listing, result };
   });
   // The whole purchase is limited by the wallet when the player filled it in, else by the budget.
-  const wallet: Wallet = { divine: walletDivines, exalted: walletExalts, chaos: walletChaos };
-  const walletTotal = walletDiv(wallet, rates, divineEx);
   const planBudget = walletTotal > 0 ? walletTotal : budgetDiv;
   const plan = useMemo(() => bestPlan(ranked, planBudget, targets), [ranked, planBudget, targets]);
   // Price history per slot: each finished search adds a point (cheapest upgrade, biggest gain).
   const histKey = build ? historyKey(league, build) : null;
   const [history, setHistory] = useState<PricePoint[]>([]);
   useEffect(() => setHistory(histKey ? loadHistory(histKey) : []), [histKey]);
-  const [wasRunning, setWasRunning] = useState(false);
   useEffect(() => {
-    if (wasRunning && !running && histKey && upgrades.length) {
+    const setup = searchSetup.current;
+    if (completedSearches && histKey && setup) {
       // Only slots searched to the end: a stopped search saw part of the market, and its
       // cheapest find would read as a price change next time. The point ignores the player's
       // list filters (minimum gain, dominated items), so two searches compare like for like;
       // what changes what the trade returns (budget, weights, enemy) goes in its setup.
-      const complete = new Set(Object.entries(slotStatus).filter(([, v]) => v.state === "done").map(([k]) => k));
-      // Pesos capturados no início da busca (os mesmos do rótulo), não os de agora.
-      const setup = searchSetup.current;
-      const all = rankUpgrades(upgrades, { divineEx, budgetDiv: 0, minGain: 0, sort: "value", weights: { dps: setup.dps, ehp: setup.ehp } });
-      const now = Date.now();
-      const points = snapshot(all.filter((u) => complete.has(u.slot)), now, setup.label);
-      const h = addPoints(loadHistory(histKey), points, now);
-      saveHistory(histKey, h);
-      setHistory(h);
+      const complete = new Set(Object.entries(slotStatus).filter(([, v]) => v.state === "done" && !v.cached).map(([k]) => k));
+      if (complete.size) {
+        const fresh = upgrades.filter((u) => complete.has(u.slot));
+        const all = rankUpgrades(fresh, { ...setup.rank, budgetDiv: 0, minGain: 0, sort: "value", targets: undefined });
+        const now = Date.now();
+        const points = snapshot(all, now, setup.label);
+        const priority = rankUpgrades(fresh, { ...setup.rank, sort: "value" });
+        const h = addPoints(loadHistory(histKey), withSearchPriority(points, [...complete], priority, now, setup.label, setup.priority), now);
+        saveHistory(histKey, h);
+        setHistory(h);
+      }
     }
-    setWasRunning(running);
     // Only the end of a search records; the list re-sorting afterwards does not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running]);
+  }, [completedSearches]);
   const priceTrends = useMemo(() => trends(history), [history]);
 
   const shown = useMemo(
@@ -390,6 +404,8 @@ function App() {
       : `${found} upgrade${found === 1 ? "" : "s"} em ${checked} anúncios`;
 
   const searchable = build?.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)) ?? [];
+  const suggested = recommendedSlot(history, searchable, prioritySetup, Date.now());
+  const searchReady = !!league && !importing && !presetBusy && ratesInfo?.league === league;
   const tracked = Object.values(slotStatus);
   const finished = tracked.filter((t) => t.state === "done" || t.state === "error").length;
   const current = Object.entries(slotStatus).find(([, v]) => v.state === "running");
@@ -561,7 +577,7 @@ function App() {
                     <NumField label="Chaos" hint="que você tem" suffix="c" value={walletChaos} onChange={setWalletChaos} />
                     <span className="muted small budget-hint">
                       {walletTotal > 0
-                        ? `A melhor compra usa a carteira: ${fmtDiv(walletTotal, divineEx)} no total, e avisa a moeda que falta trocar.`
+                        ? `Busca até ${fmtDiv(itemBudget, divineEx)} por item. Plano até ${fmtDiv(walletTotal, divineEx)} no total.`
                         : "Preencha o que você tem e a melhor compra cabe na carteira (com tudo em 0, usa o orçamento)."}
                     </span>
                   </div>
@@ -611,15 +627,32 @@ function App() {
                     ) : (
                       <button
                         className="btn primary"
-                        onClick={startAnalysis}
+                        onClick={() => startAnalysis()}
                         // Not while the build or the enemy is being reloaded, nor before the
                         // league's own prices are in (the budget is sent in exalts).
-                        disabled={!selected.length || !league || !!importing || presetBusy || ratesInfo?.league !== league}
+                        disabled={!selected.length || !searchReady}
                       >
                         <Glyph.Eye /> Buscar upgrades
                       </button>
                     )}
                   </div>
+                  {!running && (suggested || (finished > 0 && selected.length > 0)) && (
+                    <div className="ritual-row">
+                      {suggested && (
+                        <button className="btn small" disabled={!searchReady} onClick={() => {
+                          setSelected([suggested]);
+                          void startAnalysis([suggested]);
+                        }}>
+                          Priorizar {SLOT_LABELS[suggested] ?? suggested} · pelo histórico
+                        </button>
+                      )}
+                      {finished > 0 && selected.length > 0 && (
+                        <button className="btn small ghost" disabled={!searchReady} onClick={() => startAnalysis(selected, true)}>
+                          Atualizar no trade
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {tracked.length > 0 && finished > 0 && (
                     <ul className="slot-outcomes">
                       {Object.entries(slotStatus)
@@ -628,6 +661,7 @@ function App() {
                           <li key={slot} className={v.state}>
                             <b>{SLOT_LABELS[slot] ?? slot}:</b> {v.checked ? slotOutcome(v.checked, upgradesIn(slot)) : v.message}
                             {!!v.checked && !!v.message && <>. {v.message}</>}
+                            {v.cached && <> · busca recente</>}
                           </li>
                         ))}
                     </ul>
@@ -648,7 +682,7 @@ function App() {
                   sort={sortMode}
                   setSort={setSortMode}
                   plan={slotFilter === "all" ? plan : null}
-                  budgetDiv={budgetDiv}
+                  budgetDiv={itemBudget}
                   planBudget={planBudget}
                   wallet={walletTotal > 0 ? wallet : null}
                   minGain={minGain}

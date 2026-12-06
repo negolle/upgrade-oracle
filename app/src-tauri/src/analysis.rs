@@ -6,11 +6,12 @@ use crate::trade::{self, TradeClient};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisOptions {
     pub league: String,
@@ -91,9 +92,43 @@ pub enum Progress {
     Slot { slot: String, message: String },
     Waiting { seconds: u64 },
     Result { upgrade: Box<Upgrade> },
-    SlotDone { slot: String, found: usize, checked: usize, message: String },
+    SlotDone { slot: String, found: usize, checked: usize, message: String, cached: bool },
     SlotError { slot: String, message: String },
     Done,
+}
+
+const CACHE_TTL: Duration = Duration::from_secs(180);
+const CACHE_CAPACITY: usize = 32;
+
+struct CachedGroup {
+    options: AnalysisOptions,
+    session: u64,
+    started: Instant,
+    events: Vec<Progress>,
+}
+
+#[derive(Default)]
+pub(crate) struct SearchCache(VecDeque<CachedGroup>);
+
+impl SearchCache {
+    fn get(&self, options: &AnalysisOptions, session: u64, now: Instant) -> Option<Vec<Progress>> {
+        self.0.iter().find(|entry| {
+            entry.options == *options && entry.session == session && now.duration_since(entry.started) < CACHE_TTL
+        }).map(|entry| entry.events.clone())
+    }
+
+    fn insert(&mut self, entry: CachedGroup, now: Instant) {
+        self.0.retain(|old| {
+            now.duration_since(old.started) < CACHE_TTL
+                && old.session == entry.session && old.options != entry.options
+        });
+        if now.duration_since(entry.started) < CACHE_TTL {
+            self.0.push_back(entry);
+        }
+        if self.0.len() > CACHE_CAPACITY {
+            self.0.pop_front();
+        }
+    }
 }
 
 /// Exchange values in exalted orbs when no price list loads (poe.ninja, Forbidden Rites,
@@ -336,12 +371,14 @@ impl Analysis {
         self.engine.lock().unwrap().clone()
     }
 
-    pub async fn run(&self, opts: AnalysisOptions, emit: impl Fn(Progress) + Send + Sync) -> Result<()> {
+    pub(crate) async fn run(
+        &self, opts: AnalysisOptions, cache: &Mutex<SearchCache>, refresh: bool, emit: impl Fn(Progress) + Send + Sync,
+    ) -> Result<()> {
         let on_wait = |d: std::time::Duration| emit(Progress::Waiting { seconds: d.as_secs().max(1) });
         // Fila de grupos: um grupo cujos slots precisam de atributos diferentes é expandido em
         // grupos de um slot antes do ciclo de erro/cancelamento/reinício, para que cada anel
         // tenha o seu (um erro no Ring 2 não pode sobrescrever o SlotDone do Ring 1).
-        let mut queue: std::collections::VecDeque<Vec<String>> = search_groups(&opts.slots).into();
+        let mut queue: VecDeque<Vec<String>> = search_groups(&opts.slots).into();
         while let Some(group) = queue.pop_front() {
             if self.cancel.load(Ordering::Relaxed) {
                 break;
@@ -352,7 +389,7 @@ impl Analysis {
                 }
                 continue;
             }
-            let mut result = self.run_group(&group, &opts, &emit, &on_wait).await;
+            let mut result = self.run_cached_group(&group, &opts, cache, refresh, &emit, &on_wait).await;
             // PoB crashed or hung on this slot: start it again (with the build) and redo the slot
             // once, instead of failing this and every slot after it.
             if result.is_err() && !self.pob().is_alive() && !self.cancel.load(Ordering::Relaxed) {
@@ -363,7 +400,7 @@ impl Analysis {
                     match restart().await {
                         Ok(engine) => {
                             *self.engine.lock().unwrap() = engine;
-                            result = self.run_group(&group, &opts, &emit, &on_wait).await;
+                            result = self.run_cached_group(&group, &opts, cache, refresh, &emit, &on_wait).await;
                         }
                         Err(e) => result = Err(anyhow::anyhow!("o Path of Building caiu e não reabriu: {e}")),
                     }
@@ -386,6 +423,50 @@ impl Analysis {
                     break;
                 }
             }
+        }
+        Ok(())
+    }
+
+    async fn run_cached_group(
+        &self,
+        slots: &[String],
+        opts: &AnalysisOptions,
+        cache: &Mutex<SearchCache>,
+        refresh: bool,
+        emit: &(impl Fn(Progress) + Send + Sync),
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+    ) -> Result<()> {
+        let started = Instant::now();
+        let session = self.trade.session_revision();
+        let mut options = opts.clone();
+        options.slots = slots.to_vec();
+        let cached = if refresh { None } else { cache.lock().unwrap().get(&options, session, started) };
+        if let Some(events) = cached {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(trade::Cancelled.into());
+            }
+            if session == self.trade.session_revision() {
+                for mut event in events {
+                    if let Progress::SlotDone { cached, .. } = &mut event {
+                        *cached = true;
+                    }
+                    emit(event);
+                }
+                return Ok(());
+            }
+        }
+
+        let events = Mutex::new(Vec::new());
+        let capture = |event: Progress| {
+            if matches!(event, Progress::Result { .. } | Progress::SlotDone { .. }) {
+                events.lock().unwrap().push(event.clone());
+            }
+            emit(event);
+        };
+        self.run_group(slots, opts, &capture, on_wait).await?;
+        if !self.cancel.load(Ordering::Relaxed) && session == self.trade.session_revision() {
+            let entry = CachedGroup { options, session, started, events: events.into_inner().unwrap() };
+            cache.lock().unwrap().insert(entry, Instant::now());
         }
         Ok(())
     }
@@ -567,6 +648,7 @@ impl Analysis {
                 found,
                 checked,
                 message: slot_outcome(found, checked, relaxed, opts),
+                cached: false,
             });
         }
         Ok(())
@@ -695,6 +777,54 @@ mod tests {
             min_gain: 0.0,
             tiers: 3,
         }
+    }
+
+    #[test]
+    fn search_cache_matches_exact_group_options_and_session_until_expiry() {
+        let now = Instant::now();
+        let mut options = opts();
+        options.slots = vec!["Boots".into()];
+        options.max_price_ex = Some(25.0);
+        let events = vec![Progress::SlotDone {
+            slot: "Boots".into(), found: 0, checked: 0, message: String::new(), cached: false,
+        }];
+        let mut cache = SearchCache::default();
+        cache.insert(CachedGroup { options: options.clone(), session: 1, started: now, events }, now);
+
+        let hit = cache.get(&options, 1, now + CACHE_TTL - Duration::from_secs(1));
+        assert!(matches!(hit.as_deref(), Some([Progress::SlotDone { found: 0, .. }])));
+        assert!(cache.get(&options, 1, now + CACHE_TTL).is_none());
+        assert!(cache.get(&options, 2, now).is_none());
+        let mut changed = options.clone();
+        changed.max_price_ex = Some(35.0);
+        assert!(cache.get(&changed, 1, now).is_none());
+        changed = options;
+        changed.slots = vec!["Ring 1".into(), "Ring 2".into()];
+        assert!(cache.get(&changed, 1, now).is_none());
+    }
+
+    #[test]
+    fn search_cache_replaces_a_group_and_keeps_only_recent_groups_up_to_capacity() {
+        let now = Instant::now();
+        let mut cache = SearchCache::default();
+        let insert = |cache: &mut SearchCache, slot: usize, started: Instant| {
+            let mut options = opts();
+            options.slots = vec![slot.to_string()];
+            cache.insert(CachedGroup { options, session: 0, started, events: vec![] }, started);
+        };
+        for slot in 0..CACHE_CAPACITY {
+            insert(&mut cache, slot, now);
+        }
+        insert(&mut cache, 0, now);
+        insert(&mut cache, CACHE_CAPACITY, now);
+        let mut options = opts();
+        options.slots = vec!["0".into()];
+        assert_eq!(cache.0.len(), CACHE_CAPACITY);
+        assert!(cache.get(&options, 0, now).is_some());
+        options.slots = vec!["1".into()];
+        assert!(cache.get(&options, 0, now).is_none());
+        insert(&mut cache, 0, now + CACHE_TTL);
+        assert_eq!(cache.0.len(), 1);
     }
 
     #[test]

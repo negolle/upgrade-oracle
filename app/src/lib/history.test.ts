@@ -1,7 +1,7 @@
 // Run with: npm test (Node 22.6+ strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addPoints, snapshot, trends, type SlotItem } from "./history.ts";
+import { addPoints, recommendedSlot, snapshot, trends, withSearchPriority, type SlotItem } from "./history.ts";
 
 const item = (slot: string, gain: number, priceDiv: number, hidden: string | null = null): SlotItem => ({
   slot, gain, priceDiv, hidden, unusable: false,
@@ -28,4 +28,27 @@ test("prices of each slot are followed from search to search", () => {
   // Points older than 30 days go away.
   h = addPoints(h, [], t0 + 40 * day);
   assert.equal(h.length, 0);
+});
+
+test("the next slot uses the best comparable recent value from completed searches", () => {
+  const day = 24 * 3600 * 1000;
+  const at = 10 * day;
+  const slots = ["Helmet", "Boots", "Ring 2"];
+  const ranked = [
+    { ...item("Boots", 5, 1), value: 4 },
+    { ...item("Helmet", 12, 2), value: 5 },
+    { ...item("Boots", 20, 1), value: 20, unusable: true },
+    { ...item("Ring 2", 30, 1, "target"), value: 30 },
+    { ...item("Gloves", 40, 1), value: 40 },
+  ];
+  const first = withSearchPriority(snapshot(ranked, at), slots, ranked, at, "setup", "buildA");
+  assert.equal(recommendedSlot(first, slots, "buildA", at), "Helmet");
+  assert.equal(recommendedSlot(first, ["Boots", "Ring 2"], "buildA", at), "Boots");
+  assert.equal(recommendedSlot(first, ["Ring 2", "Gloves"], "buildA", at), null);
+  assert.equal(recommendedSlot(first, slots, "buildB", at), null);
+  assert.equal(recommendedSlot(first, slots, "buildA", at + 7 * day), null);
+
+  const empty = withSearchPriority([], ["Helmet"], [], at + day, "setup", "buildA");
+  assert.equal(recommendedSlot([...first, ...empty], slots, "buildA", at + day), "Boots");
+  assert.deepEqual(trends(empty), []);
 });

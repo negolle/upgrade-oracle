@@ -20,6 +20,7 @@ use analysis::{Analysis, AnalysisOptions, Progress};
 use engine::{Engine, EngineConfig};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -72,6 +73,7 @@ struct AppState {
     enemy: std::sync::Mutex<Option<String>>,
     /// Protege a troca de build ou inimigo e as simulações do início de uma busca.
     build_change: Mutex<()>,
+    search_cache: Arc<std::sync::Mutex<analysis::SearchCache>>,
 }
 
 impl AppState {
@@ -186,7 +188,11 @@ async fn load_build_locked(app: &AppHandle, state: &AppState, xml: String) -> Re
         return Err("pare a busca de upgrades antes de trocar a build".into());
     }
     let engine = state.engine(app).await?;
+    *state.search_cache.lock().unwrap() = analysis::SearchCache::default();
     let mut build = engine.call("load_build", json!({ "xml": &xml })).await.map_err(|e| format!("{e:#}"))?;
+    let mut build_id = DefaultHasher::new();
+    (&xml, &engine.pob_version).hash(&mut build_id);
+    build["buildId"] = json!(format!("{:016x}", build_id.finish()));
     *state.last_build.lock().unwrap() = Some(xml);
     let enemy = state.enemy.lock().unwrap().clone();
     if let Some(enemy) = enemy {
@@ -363,7 +369,7 @@ fn set_league(app: AppHandle, state: State<'_, AppState>, league: String) {
 
 /// Starts the search in the background. Progress arrives as `analysis` events.
 #[tauri::command]
-async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: AnalysisOptions) -> Result<(), String> {
+async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: AnalysisOptions, refresh: Option<bool>) -> Result<(), String> {
     if state.running.swap(true, Ordering::SeqCst) {
         return Err("uma análise já está rodando".into());
     }
@@ -384,11 +390,12 @@ async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: Ana
     });
     let analysis = Analysis::new(engine, state.trade.clone(), state.cancel.clone(), Some(restart));
     let running = state.running.clone();
+    let cache = state.search_cache.clone();
     tauri::async_runtime::spawn(async move {
         let emit = |p: Progress| {
             let _ = app.emit("analysis", p);
         };
-        let _ = analysis.run(options, emit).await;
+        let _ = analysis.run(options, &cache, refresh.unwrap_or(false), emit).await;
         running.store(false, Ordering::SeqCst);
         let _ = app.emit("analysis", Progress::Done);
     });
@@ -1169,6 +1176,7 @@ pub fn run() {
                 last_build: std::sync::Mutex::new(None),
                 enemy: std::sync::Mutex::new(None),
                 build_change: Mutex::new(()),
+                search_cache: Default::default(),
             });
             if let Err(e) = register_hotkeys(&handle, &opts.hotkey, &opts.regex_hotkey) {
                 eprintln!("{e}");

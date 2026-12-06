@@ -14,6 +14,8 @@ export interface PricePoint {
   bestDiv: number | null;
   /** What shaped the search (focus, budget, weights): only points of the same setup compare. */
   setup?: string;
+  /** The value ranking for this build and its filters, or zero when no upgrade qualified. */
+  priority?: { setup: string; value: number };
 }
 
 export interface SlotItem {
@@ -42,6 +44,47 @@ export function snapshot(items: SlotItem[], at: number, setup = ""): PricePoint[
   });
 }
 
+export function withSearchPriority(
+  points: PricePoint[],
+  slots: string[],
+  items: (SlotItem & { value: number })[],
+  at: number,
+  setup: string,
+  prioritySetup: string,
+): PricePoint[] {
+  const bySlot = new Map(points.map((p) => [p.slot, p]));
+  return slots.map((slot) => {
+    let value = 0;
+    for (const u of items) {
+      if (u.slot !== slot || u.unusable || u.priceDiv == null || u.priceDiv <= 0) continue;
+      if (u.hidden && u.hidden !== "otherRing") continue;
+      value = Math.max(value, u.value);
+    }
+    const point = bySlot.get(slot) ?? { at, slot, cheapestDiv: null, cheapestGain: 0, bestGain: 0, bestDiv: null, setup };
+    return { ...point, priority: { setup: prioritySetup, value } };
+  });
+}
+
+const PRIORITY_MS = 7 * 24 * 3600 * 1000;
+
+export function recommendedSlot(history: PricePoint[], slots: string[], setup: string, now: number): string | null {
+  const latest = new Map<string, PricePoint>();
+  for (const p of history) {
+    if (p.priority?.setup !== setup || p.at > now || now - p.at >= PRIORITY_MS) continue;
+    if (p.at >= (latest.get(p.slot)?.at ?? -Infinity)) latest.set(p.slot, p);
+  }
+  let slot: string | null = null;
+  let best = 0;
+  for (const s of slots) {
+    const value = latest.get(s)?.priority?.value ?? 0;
+    if (value > best) {
+      best = value;
+      slot = s;
+    }
+  }
+  return slot;
+}
+
 export function addPoints(history: PricePoint[], points: PricePoint[], now: number): PricePoint[] {
   const all = [...history, ...points].filter((p) => now - p.at < KEEP_MS);
   const out: PricePoint[] = [];
@@ -66,8 +109,9 @@ export interface Trend {
 export function trends(history: PricePoint[]): Trend[] {
   const out: Trend[] = [];
   for (const slot of new Set(history.map((p) => p.slot))) {
-    const list = history.filter((p) => p.slot === slot).sort((a, b) => a.at - b.at);
+    const list = history.filter((p) => p.slot === slot && p.cheapestDiv != null).sort((a, b) => a.at - b.at);
     const now = list[list.length - 1];
+    if (!now) continue;
     const then = [...list].reverse().find((p) => now.at - p.at >= 3600 * 1000 && (p.setup ?? "") === (now.setup ?? ""));
     if (!then) continue;
     const change =

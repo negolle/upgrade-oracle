@@ -1,7 +1,7 @@
 // Run with: npm test (Node 22.6+ strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { shortfalls, walletDiv } from "./wallet.ts";
+import { searchPriceLimit, shortfalls, walletDiv, walletEx } from "./wallet.ts";
 
 test("the wallet sets the purchase budget and says what to exchange", () => {
   const rates = { exalted: 1, chaos: 30, divine: 400 };
@@ -17,4 +17,13 @@ test("the wallet sets the purchase budget and says what to exchange", () => {
   assert.deepEqual(s, [{ currency: "divine", need: 3, have: 2 }]);
   // A seller asking for regals: the wallet holds none of them.
   assert.deepEqual(shortfalls([{ priceAmount: 20, priceCurrency: "regal" }], w), [{ currency: "regal", need: 20, have: 0 }]);
+});
+
+test("trade uses the smaller configured item limit, even for an exalt-only wallet", () => {
+  const balance = walletEx({ divine: 0, exalted: 3, chaos: 0 }, {}, 400);
+  assert.equal(searchPriceLimit(4000, balance), 3);
+  assert.equal(searchPriceLimit(0, balance), 3);
+  assert.equal(searchPriceLimit(1, 4), 1);
+  assert.equal(searchPriceLimit(10, 0), 10);
+  assert.equal(searchPriceLimit(0, 0), 0);
 });

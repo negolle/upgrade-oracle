@@ -11,11 +11,19 @@ export interface Wallet {
 
 export const EMPTY_WALLET: Wallet = { divine: 0, exalted: 0, chaos: 0 };
 
+export function walletEx(w: Wallet, rates: Record<string, number>, divineEx: number): number {
+  return w.divine * divineEx + w.exalted + w.chaos * (rates.chaos ?? 0);
+}
+
 /** The wallet's worth in divines, at the rates in use (currency id -> exalts). */
 export function walletDiv(w: Wallet, rates: Record<string, number>, divineEx: number): number {
-  if (!(divineEx > 0)) return 0;
-  const ex = w.divine * divineEx + w.exalted + w.chaos * (rates.chaos ?? 0);
-  return ex / divineEx;
+  return divineEx > 0 ? walletEx(w, rates, divineEx) / divineEx : 0;
+}
+
+/** Both limits apply to each listing. Zero means that limit was left unset. */
+export function searchPriceLimit(budget: number, walletTotal: number): number {
+  if (budget > 0 && walletTotal > 0) return Math.min(budget, walletTotal);
+  return budget > 0 ? budget : Math.max(0, walletTotal);
 }
 
 export interface Shortfall {
