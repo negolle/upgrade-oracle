@@ -80,13 +80,17 @@ export function parseItemText(raw: string, fallbackName = "", fallbackRarity?: s
       else if (/^(Armour|Evasion|Energy Shield|Ward|Spirit)$/i.test(k) && n > 0) out.properties.push(`${k}: ${v}`);
       continue;
     }
-    if (/^(Corrupted|Mirrored|Unidentified)$/i.test(line) || /^Requires /i.test(line)) continue;
+    if (/^(Corrupted|Mirrored|Unidentified|Sanctified|Double Corrupted)$/i.test(line) || /^Requires /i.test(line)) continue;
     const tags = [...line.matchAll(/\{([^}]*)\}/g)].map((m) => m[1].toLowerCase());
     const text = line.replace(/\{[^}]*\}/g, "").replace(/\s*\((crafted|enchant|rune|fractured|implicit|desecrated)\)\s*$/i, "").trim();
     if (!text) continue;
+    // PoB counts rune and enchant lines in "Implicits: N" (they come first): they are
+    // neither implicits nor explicit mods, so show them as what they are.
     if (implicitCount > 0) {
-      out.implicits.push(text);
       implicitCount--;
+      if (tags.some((t) => t.startsWith("rune")) || /\(rune\)$/i.test(line)) out.mods.push({ text, kind: "rune" });
+      else if (tags.some((t) => t.startsWith("enchant")) || /\(enchant\)$/i.test(line)) out.mods.push({ text, kind: "enchant" });
+      else out.implicits.push(text);
       continue;
     }
     const kind: ModLine["kind"] = tags.some((t) => t.startsWith("crafted")) || /\(crafted\)$/i.test(line)

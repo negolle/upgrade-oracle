@@ -49,7 +49,7 @@ function App() {
   const [sortMode, setSortMode] = useState<SortMode>("value");
   const [rates, setRates] = useState<Record<string, number>>({});
   const [ratesInfo, setRatesInfo] = useState<RatesInfo | null>(null);
-  const divineEx = ratesInfo?.divineInExalted || rates.divine || 300;
+  const divineEx = ratesInfo?.divineInExalted || rates.divine || 383;
   const [hotkey, setHotkey] = useState("Alt+D");
 
   const [running, setRunning] = useState(false);

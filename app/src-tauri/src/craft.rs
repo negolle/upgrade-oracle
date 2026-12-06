@@ -517,31 +517,35 @@ impl Model {
 
 /// Currency values in exalted orbs. Rough defaults; the app lets the player edit them.
 pub fn default_craft_rates() -> HashMap<String, f64> {
+    // poe.ninja, Forbidden Rites, 6 Dec 2026 (divine = 383 ex). Only used when no price
+    // list loads; the old table had chaos at 10 ex (31), annulment at 3 (209) and the
+    // perfect orbs at a fraction of their price, which made those crafts look cheap.
     [
-        ("transmute", 0.02),
+        ("transmute", 0.4),
         ("greater_transmute", 0.3),
-        ("perfect_transmute", 3.0),
-        ("aug", 0.05),
-        ("greater_aug", 0.5),
-        ("perfect_aug", 5.0),
-        ("regal", 0.3),
-        ("greater_regal", 2.0),
-        ("perfect_regal", 10.0),
+        ("perfect_transmute", 12.0),
+        ("aug", 0.1),
+        ("greater_aug", 1.0),
+        ("perfect_aug", 97.0),
+        ("regal", 1.8),
+        ("greater_regal", 25.0),
+        ("perfect_regal", 31.0),
         ("exalted", 1.0),
-        ("greater_exalted", 4.0),
-        ("perfect_exalted", 25.0),
-        ("chaos", 10.0),
-        ("greater_chaos", 15.0),
-        ("perfect_chaos", 40.0),
-        ("annul", 3.0),
-        ("divine", 300.0),
-        ("essence", 1.0),
-        ("greater_essence", 3.0),
-        ("perfect_essence", 30.0),
-        ("omen_side_exalt", 15.0),
-        ("omen_greater_exalt", 60.0),
-        ("omen_whittling", 30.0),
-        ("omen_side_annul", 20.0),
+        ("greater_exalted", 50.0),
+        ("perfect_exalted", 1475.0),
+        ("chaos", 31.5),
+        ("greater_chaos", 106.0),
+        ("perfect_chaos", 4900.0),
+        ("annul", 209.0),
+        ("divine", 383.0),
+        ("essence", 3.0),
+        ("greater_essence", 25.0),
+        ("perfect_essence", 60.0),
+        ("omen_side_exalt", 22.0),
+        ("omen_greater_exalt", 14.0),
+        ("omen_whittling", 8000.0),
+        ("omen_side_annul", 10000.0),
+        ("omen_side_erasure", 10900.0),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
@@ -576,6 +580,21 @@ fn rate(rates: &HashMap<String, f64>, key: &str) -> f64 {
     rates.get(key).copied().or_else(|| default_craft_rates().get(key).copied()).unwrap_or(1.0)
 }
 
+/// Price of the omen of one side ("exalt", "annul", "erasure"): that side's own price, else
+/// the average of the two.
+fn side_rate(rates: &HashMap<String, f64>, side: Side, kind: &str) -> f64 {
+    let name = match side {
+        Side::Prefix => "sinistral",
+        Side::Suffix => "dextral",
+    };
+    rates.get(&format!("omen_{name}_{kind}")).copied().unwrap_or_else(|| rate(rates, &format!("omen_side_{kind}")))
+}
+
+/// poe.ninja/trade id of an item name: "Greater Essence of the Body" -> "greater-essence-of-the-body".
+fn item_slug(name: &str) -> String {
+    name.to_lowercase().replace('\'', "").split_whitespace().collect::<Vec<_>>().join("-")
+}
+
 fn step_label_cost(step: &Step, rates: &HashMap<String, f64>, essences: &[EssenceMod], ess_idx: &[usize], open: u32) -> (String, f64) {
     match *step {
         Step::Transmute(t) => (format!("Orbe de Transmutação{}", tier_pt(t)), rate(rates, &tier_key(t, "transmute"))),
@@ -589,7 +608,7 @@ fn step_label_cost(step: &Step, rates: &HashMap<String, f64>, essences: &[Essenc
                     Side::Prefix => "Presságio da Exaltação Sinistra + ",
                     Side::Suffix => "Presságio da Exaltação Destra + ",
                 });
-                cost += rate(rates, "omen_side_exalt");
+                cost += side_rate(rates, s, "exalt");
             }
             if greater_omen {
                 label.push_str("Presságio da Exaltação Maior + ");
@@ -614,7 +633,7 @@ fn step_label_cost(step: &Step, rates: &HashMap<String, f64>, essences: &[Essenc
                     Side::Prefix => "Presságio da Erosão Sinistra + ",
                     Side::Suffix => "Presságio da Erosão Destra + ",
                 });
-                cost += rate(rates, "omen_side_annul");
+                cost += side_rate(rates, s, "erasure");
             }
             label.push_str(&format!("Orbe do Caos{}", tier_pt(tier)));
             (label, cost)
@@ -627,7 +646,7 @@ fn step_label_cost(step: &Step, rates: &HashMap<String, f64>, essences: &[Essenc
                     Side::Prefix => "Presságio da Anulação Sinistra + ",
                     Side::Suffix => "Presságio da Anulação Destra + ",
                 });
-                cost += rate(rates, "omen_side_annul");
+                cost += side_rate(rates, s, "annul");
             }
             label.push_str("Orbe de Anulação");
             (label, cost)
@@ -641,7 +660,9 @@ fn step_label_cost(step: &Step, rates: &HashMap<String, f64>, essences: &[Essenc
             } else {
                 "essence"
             };
-            (e.name.clone(), rate(rates, key))
+            // The essence's own price when poe.ninja has it, else the tier's rough value.
+            let own = rates.get(&format!("ess:{}", item_slug(&e.name))).copied();
+            (e.name.clone(), own.unwrap_or_else(|| rate(rates, key)))
         }
         Step::Divine => ("Orbe Divino".into(), rate(rates, "divine")),
     }
@@ -1278,6 +1299,31 @@ fn tips(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Omens are priced by side (Sinistral and Dextral can differ a lot), the Chaos Orb's
+    /// omens are Erasure, and each essence has its own price.
+    #[test]
+    fn crafting_costs_use_each_items_own_price() {
+        let rates: HashMap<String, f64> = [
+            ("omen_sinistral_exalt", 28.0),
+            ("omen_dextral_exalt", 16.0),
+            ("omen_side_annul", 10000.0),
+            ("omen_sinistral_erasure", 10100.0),
+            ("omen_dextral_erasure", 11600.0),
+            ("ess:greater-essence-of-the-body", 9.3),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        assert_eq!(side_rate(&rates, Side::Prefix, "exalt"), 28.0);
+        assert_eq!(side_rate(&rates, Side::Suffix, "exalt"), 16.0);
+        assert_eq!(side_rate(&rates, Side::Suffix, "erasure"), 11600.0);
+        // No side price: the average of both.
+        assert_eq!(side_rate(&rates, Side::Prefix, "annul"), 10000.0);
+        assert_eq!(item_slug("Greater Essence of the Body"), "greater-essence-of-the-body");
+        assert_eq!(item_slug("Omen of Dextral Erasure"), "omen-of-dextral-erasure");
+    }
+
     use serde_json::json;
 
     fn pool_mod(id: &str, side: &str, group: &str, tier: u32, level: u32, value: f64) -> Value {

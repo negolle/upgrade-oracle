@@ -59,6 +59,10 @@ jobs:
         working-directory: app
         run: npm ci
 
+      - name: Testes do front (lista de custo-benefício, leitura de itens)
+        working-directory: app
+        run: npm test
+
       - name: Preparar engine
         run: node scripts/stage-engine.mjs
 

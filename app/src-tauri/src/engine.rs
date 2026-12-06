@@ -226,4 +226,80 @@ mod tests {
             .unwrap();
         assert!(cmp["results"][0]["diff"]["Life"].as_f64().unwrap() > 0.0);
     }
+
+    /// The fixture's build at another level, optionally with Configuration inputs saved.
+    fn fixture_at(level: u32, inputs: &str) -> String {
+        let xml = crate::buildcode::decode(include_str!("../../../fixtures/ranger-lightning-arrow.txt")).unwrap();
+        let start = xml.find("<Build ").unwrap();
+        let end = start + xml[start..].find('>').unwrap();
+        let tag = format!("<Build level=\"{level}\" characterLevelAutoMode=\"false\" mainSocketGroup=\"1\" targetVersion=\"0_1\" className=\"Ranger\" ascendClassName=\"None\">");
+        let mut xml = format!("{}{}{}", &xml[..start], tag, &xml[end + 1..]);
+        if !inputs.is_empty() {
+            let at = xml.find("<ConfigSet").unwrap();
+            let close = at + xml[at..].find('>').unwrap() + 1;
+            xml.insert_str(close, inputs);
+        }
+        xml
+    }
+
+    /// A character in the campaign is calculated with its act's resistance penalty and against
+    /// monsters of its level, not PoB's endgame defaults (-60% and a level 82 pinnacle boss):
+    /// a level 4 Huntress showed -60% fire resistance and 4 DPS.
+    #[tokio::test]
+    #[ignore]
+    async fn campaign_characters_use_their_act() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+
+        let low = engine.call("load_build", json!({ "xml": fixture_at(4, "") })).await.unwrap();
+        let a = &low["assumptions"];
+        assert_eq!(a["act"], 1, "{a}");
+        assert_eq!(a["resistancePenalty"], 0);
+        assert_eq!(a["enemy"], "None");
+        assert_eq!(a["enemyLevel"], 4);
+        // Uncapped resistance: what counts against the cap plus what goes over it.
+        let total = |b: &Value| b["stats"]["FireResist"].as_f64().unwrap() + b["stats"]["FireResistOverCap"].as_f64().unwrap_or(0.0);
+        let fire = total(&low);
+        assert!(low["stats"]["FireResist"].as_f64().unwrap() > -10.0, "{}", low["stats"]);
+
+        // Act 3 by level: -20%.
+        let mid = engine.call("load_build", json!({ "xml": fixture_at(35, "") })).await.unwrap();
+        assert_eq!(mid["assumptions"]["act"], 3, "{}", mid["assumptions"]);
+        assert_eq!(mid["assumptions"]["resistancePenalty"], -20);
+        let fire_mid = total(&mid);
+        assert!((fire - fire_mid - 20.0).abs() < 1.0, "{fire} vs {fire_mid}");
+
+        // Endgame: PoB's own defaults stay.
+        let high = engine.call("load_build", json!({ "xml": fixture_at(90, "") })).await.unwrap();
+        assert_eq!(high["assumptions"]["act"], "endgame");
+        assert_eq!(high["assumptions"]["resistancePenalty"], -60);
+        assert_eq!(high["assumptions"]["enemy"], "Pinnacle");
+        assert_eq!(high["assumptions"]["adjusted"].as_array().unwrap().len(), 0);
+
+        // What the player chose in PoB is kept, even in the campaign.
+        let chosen = r#"<Input name="resistancePenalty" number="-30"/><Input name="enemyIsBoss" string="Boss"/>"#;
+        let kept = engine.call("load_build", json!({ "xml": fixture_at(4, chosen) })).await.unwrap();
+        assert_eq!(kept["assumptions"]["resistancePenalty"], -30, "{}", kept["assumptions"]);
+        assert_eq!(kept["assumptions"]["enemy"], "Boss");
+        assert_eq!(kept["assumptions"]["adjusted"].as_array().unwrap().len(), 0);
+
+        // The waystone check knows the penalty the numbers carry.
+        let profile = engine.call("build_profile", json!({})).await.unwrap();
+        assert_eq!(profile["resistancePenalty"], -30);
+    }
+
+    /// Builds with no skill in Full DPS (FullDPS = 0) still search for damage: the trade
+    /// query weighs the main skill's DPS, with the weights the app scores with.
+    #[tokio::test]
+    #[ignore]
+    async fn trade_query_weighs_the_dps_the_app_scores() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        let build = engine.call("load_build", json!({ "xml": fixture_at(30, "") })).await.unwrap();
+        let full = build["stats"]["FullDPS"].as_f64().unwrap_or(0.0);
+        let q = engine.call("trade_query", json!({ "slot": "Gloves", "dpsWeight": 2.0, "ehpWeight": 0.25 })).await.unwrap();
+        let w = q["statWeights"].as_array().unwrap();
+        assert_eq!(w[0]["stat"], if full > 0.0 { "FullDPS" } else { "CombinedDPS" }, "{w:?}");
+        assert_eq!(w[0]["weightMult"], 2.0);
+        assert_eq!(w[1]["stat"], "TotalEHP");
+        assert_eq!(w[1]["weightMult"], 0.25);
+    }
 }
