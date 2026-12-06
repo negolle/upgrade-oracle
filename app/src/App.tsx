@@ -489,6 +489,7 @@ function App() {
                   budgetDiv={budgetDiv}
                   minGain={minGain}
                   divineEx={divineEx}
+                  weights={{ dps: dpsWeight, ehp: ehpWeight }}
                 />
               )}
 

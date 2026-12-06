@@ -323,6 +323,50 @@ function handlers.slot_needs(p)
 	return need
 end
 
+-- Simulate several swaps at once (a whole purchase): each item goes into its slot together,
+-- so stacking multipliers and shared caps (two items both giving resistance over the cap) come
+-- out as in the game instead of adding single-swap gains. The build is put back afterwards.
+-- params: { swaps = { { slot = "Boots", item = "Rarity: RARE\n..." }, ... } }
+-- returns: { base = stats, stats = stats, diff = diff, names = { ... } }
+function handlers.compare_set(p)
+	assert(type(p.swaps) == "table" and #p.swaps > 0, "swaps is required")
+	local _, baseOutput = build.calcsTab:GetMiscCalculator()
+	local base = pickStats(baseOutput)
+	local itemsTab = build.itemsTab
+	local added, previous, names = {}, {}, {}
+	local ok, err = pcall(function()
+		for i, s in ipairs(p.swaps) do
+			local slot = itemsTab.slots[s.slot]
+			assert(slot, "unknown slot " .. tostring(s.slot))
+			local item = new("Item"):Item(s.item)
+			if not item.base then error("PoB could not read item " .. i) end
+			itemsTab:AddItem(item, true)
+			added[#added + 1] = item
+			previous[#previous + 1] = { slot = slot, id = slot.selItemId }
+			slot:SetSelItemId(item.id)
+			names[i] = item.name
+		end
+		build.buildFlag = true
+		runCallback("OnFrame")
+	end)
+	local stats
+	if ok then
+		local _, output = build.calcsTab:GetMiscCalculator()
+		stats = pickStats(output)
+	end
+	-- Put the build back as it was, whatever happened.
+	for i = #previous, 1, -1 do
+		previous[i].slot:SetSelItemId(previous[i].id or 0)
+	end
+	for _, item in ipairs(added) do
+		itemsTab:DeleteItem(item, true)
+	end
+	build.buildFlag = true
+	runCallback("OnFrame")
+	assert(ok, err)
+	return { base = base, stats = stats, diff = diffStats(base, stats), names = names }
+end
+
 -- Simulate swapping one or more candidate items into a slot without changing the build.
 -- params: { slot = "Boots", items = { "Rarity: RARE\n...", ... } }
 -- returns: { base = stats, results = [ { ok, name, stats, diff, error } ] }

@@ -183,6 +183,26 @@ async fn load_build_xml(app: &AppHandle, state: &AppState, xml: String) -> Resul
     Ok(build)
 }
 
+#[derive(serde::Deserialize)]
+struct Swap {
+    slot: String,
+    item: String,
+}
+
+/// The purchase plan simulated in PoB as one change (every item in its slot at once): the plan
+/// adds single-swap gains, which miss stacking multipliers, shared resistance caps and an
+/// attribute two items both took away.
+#[tauri::command]
+async fn simulate_purchase(app: AppHandle, state: State<'_, AppState>, swaps: Vec<Swap>, dps_weight: f64, ehp_weight: f64) -> Result<analysis::PurchaseSim, String> {
+    if swaps.is_empty() {
+        return Err("nada para simular".into());
+    }
+    let engine = state.engine(&app).await?;
+    let list: Vec<Value> = swaps.iter().map(|s| json!({ "slot": s.slot, "item": s.item })).collect();
+    let sim = engine.call("compare_set", json!({ "swaps": list })).await.map_err(|e| format!("{e:#}"))?;
+    Ok(analysis::purchase_sim(&sim, dps_weight, ehp_weight))
+}
+
 /// Slots the trade search supports (same list as the app's `SEARCHABLE`).
 const SEARCHABLE: &[&str] =
     &["Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt"];
@@ -1058,7 +1078,8 @@ pub fn run() {
             copy_text,
             vendor_search,
             alerts_state,
-            dismiss_alert
+            dismiss_alert,
+            simulate_purchase
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

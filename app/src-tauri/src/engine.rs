@@ -296,6 +296,28 @@ rl.on("line", (l) => {
         assert!(cmp["results"][0]["diff"]["Life"].as_f64().unwrap() > 0.0);
     }
 
+    /// A whole purchase in one simulation, and the build is left exactly as it was.
+    #[tokio::test]
+    #[ignore]
+    async fn compares_a_set_of_swaps_and_restores_the_build() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        let xml = crate::buildcode::decode(include_str!("../../../fixtures/ranger-lightning-arrow.txt")).unwrap();
+        engine.call("load_build", json!({ "xml": xml })).await.unwrap();
+        let before = engine.call("stats", json!({})).await.unwrap();
+        let boots = "Rarity: RARE\nX\nRough Greaves\nImplicits: 0\n+100 to maximum Life";
+        let gloves = "Rarity: RARE\nY\nStocky Mitts\nImplicits: 0\n+50 to maximum Life";
+        let set = engine
+            .call("compare_set", json!({ "swaps": [{ "slot": "Boots", "item": boots }, { "slot": "Gloves", "item": gloves }] }))
+            .await
+            .unwrap();
+        let one = engine.call("compare", json!({ "slot": "Boots", "items": [boots] })).await.unwrap();
+        // Both items count: more life than the boots alone.
+        assert!(set["diff"]["Life"].as_f64().unwrap() > one["results"][0]["diff"]["Life"].as_f64().unwrap(), "{set}");
+        let after = engine.call("stats", json!({})).await.unwrap();
+        assert_eq!(before["stats"]["Life"], after["stats"]["Life"]);
+        assert_eq!(before["stats"]["CombinedDPS"], after["stats"]["CombinedDPS"]);
+    }
+
     /// The fixture's build at another level, optionally with Configuration inputs saved.
     fn fixture_at(level: u32, inputs: &str) -> String {
         let xml = crate::buildcode::decode(include_str!("../../../fixtures/ranger-lightning-arrow.txt")).unwrap();

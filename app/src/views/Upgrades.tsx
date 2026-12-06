@@ -1,4 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import type { Upgrade } from "../lib/types";
 import type { Plan, Ranked, SortMode } from "../lib/rank";
@@ -59,9 +60,10 @@ function fmtDiv(div: number, divineEx: number) {
 }
 
 export function UpgradeList({
-  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, minGain, divineEx,
+  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, minGain, divineEx, weights,
 }: {
   liveRates?: boolean;
+  weights: { dps: number; ehp: number };
   upgrades: Ranked[];
   filter: string;
   setFilter: (s: string) => void;
@@ -100,7 +102,7 @@ export function UpgradeList({
           ))}
         </nav>
       </header>
-      {plan && plan.picks.length > 0 && <PlanCard plan={plan} budgetDiv={budgetDiv} divineEx={divineEx} />}
+      {plan && plan.picks.length > 0 && <PlanCard plan={plan} budgetDiv={budgetDiv} divineEx={divineEx} weights={weights} />}
       <nav className="subtabs" role="tablist">
         <button role="tab" aria-selected={filter === "all"} className={filter === "all" ? "on" : ""} onClick={() => setFilter("all")}>
           Todos
@@ -175,13 +177,41 @@ function whyHidden(u: Ranked, minGain: number, divineEx: number): string {
   }
 }
 
-function PlanCard({ plan, budgetDiv, divineEx }: { plan: Plan; budgetDiv: number; divineEx: number }) {
+type PurchaseSim = {
+  dpsPct: number;
+  ehpPct: number;
+  gain: number;
+  life: number;
+  fireRes: number;
+  coldRes: number;
+  lightningRes: number;
+  chaosRes: number;
+  warnings: string[];
+  unusable: boolean;
+};
+
+function PlanCard({ plan, budgetDiv, divineEx, weights }: { plan: Plan; budgetDiv: number; divineEx: number; weights: { dps: number; ehp: number } }) {
+  // The real total of the purchase, from PoB with every item in place (null until asked).
+  const key = plan.picks.map((u) => `${u.slot}:${u.listingId}`).join("|") + `|${weights.dps}|${weights.ehp}`;
+  const [sim, setSim] = useState<{ key: string; result?: PurchaseSim; error?: string; busy?: boolean } | null>(null);
+  const current = sim?.key === key ? sim : null;
+  const simulate = () => {
+    setSim({ key, busy: true });
+    invoke<PurchaseSim>("simulate_purchase", {
+      swaps: plan.picks.map((u) => ({ slot: u.slot, item: u.itemText })),
+      dpsWeight: weights.dps,
+      ehpWeight: weights.ehp,
+    })
+      .then((result) => setSim({ key, result }))
+      .catch((e) => setSim({ key, error: String(e) }));
+  };
+  const r = current?.result;
   return (
     <div className="plan">
       <span className="plan-title">
         Melhor compra com até {fmtNum(budgetDiv)} div
         <b>
-          ≈ +{fmtNum(plan.gain, 1)}% por {fmtDiv(plan.costDiv, divineEx)}
+          {r ? `+${fmtNum(r.gain, 1)}%` : `≈ +${fmtNum(plan.gain, 1)}%`} por {fmtDiv(plan.costDiv, divineEx)}
         </b>
       </span>
       <span className="plan-items">
@@ -192,12 +222,33 @@ function PlanCard({ plan, budgetDiv, divineEx }: { plan: Plan; budgetDiv: number
           </span>
         ))}
       </span>
-      <span className="muted small">
-        DPS +{fmtNum(plan.dpsPct, 1)}% · vida efetiva +{fmtNum(plan.ehpPct, 1)}%
-        {plan.picks.length > 1 ? ", somando os itens (juntos rendem um pouco mais, porque os multiplicadores se acumulam)." : "."}
-      </span>
+      {r ? (
+        <span className="muted small">
+          No Path of Building, com tudo equipado junto: DPS {signed(r.dpsPct)}% · vida efetiva {signed(r.ehpPct)}%
+          {Math.abs(r.life) >= 1 ? ` · vida ${signed(r.life, 0)}` : ""}
+          {r.warnings.length > 0 && <span className="warn"> · {r.warnings.join("; ")}</span>}
+        </span>
+      ) : (
+        <span className="muted small">
+          DPS +{fmtNum(plan.dpsPct, 1)}% · vida efetiva +{fmtNum(plan.ehpPct, 1)}%
+          {plan.picks.length > 1 ? ", somando os itens um a um." : "."}
+          {plan.picks.length > 1 && (
+            <>
+              {" "}
+              <button className="btn small" disabled={current?.busy} onClick={simulate} title="Equipa todos os itens do plano juntos no Path of Building">
+                {current?.busy ? "Simulando…" : "Simular juntos"}
+              </button>
+            </>
+          )}
+          {current?.error && <span className="warn"> {current.error}</span>}
+        </span>
+      )}
     </div>
   );
+}
+
+function signed(v: number, d = 1) {
+  return `${v >= 0 ? "+" : "−"}${fmtNum(Math.abs(v), d)}`;
 }
 
 function UpgradeRow({

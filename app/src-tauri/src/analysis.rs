@@ -183,6 +183,53 @@ pub fn worth_keeping(base: &Value, stats: &Value, gain: f64) -> bool {
     gain > 0.0 || dps > 0.05 || ehp > 0.05
 }
 
+/// A whole purchase simulated at once in PoB (every item in its slot together).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurchaseSim {
+    pub dps_pct: f64,
+    pub ehp_pct: f64,
+    /// Weighted like the list.
+    pub gain: f64,
+    pub life: f64,
+    pub fire_res: f64,
+    pub cold_res: f64,
+    pub lightning_res: f64,
+    pub chaos_res: f64,
+    pub warnings: Vec<String>,
+    /// Together the items break an attribute requirement.
+    pub unusable: bool,
+}
+
+/// Scores PoB's `compare_set` answer with the list's weights.
+pub fn purchase_sim(sim: &Value, dps_weight: f64, ehp_weight: f64) -> PurchaseSim {
+    let (base, stats, d) = (&sim["base"], &sim["stats"], &sim["diff"]);
+    let o = AnalysisOptions {
+        league: String::new(),
+        slots: vec![],
+        dps_weight,
+        ehp_weight,
+        listings_per_slot: 0,
+        rates: HashMap::new(),
+        max_price_ex: None,
+        tiers: 1,
+    };
+    let (gain, _, warnings) = score_swap(base, stats, &o, None);
+    let key = dps_key(base);
+    PurchaseSim {
+        dps_pct: pct(num(d, key), num(base, key)),
+        ehp_pct: pct(num(d, "TotalEHP"), num(base, "TotalEHP")),
+        gain,
+        life: num(d, "Life"),
+        fire_res: num(d, "FireResist"),
+        cold_res: num(d, "ColdResist"),
+        lightning_res: num(d, "LightningResist"),
+        chaos_res: num(d, "ChaosResist"),
+        unusable: breaks_requirements(&warnings),
+        warnings,
+    }
+}
+
 /// True when a warning says the swap breaks an attribute requirement.
 pub fn breaks_requirements(warnings: &[String]) -> bool {
     warnings.iter().any(|w| w.starts_with("falta"))
@@ -524,6 +571,21 @@ mod tests {
         assert!((gain - 15.0).abs() < 1e-9); // 10% DPS + 0.5 * 10% EHP
         assert!((score - 3.0).abs() < 1e-9);
         assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn a_purchase_is_scored_as_one_swap() {
+        // Two items that each give +10% DPS: together +21% (more multipliers), and the
+        // pair also costs 20 dexterity the build needs.
+        let sim = json!({
+            "base": { "CombinedDPS": 100.0, "TotalEHP": 1000.0, "Dex": 100, "ReqDex": 90, "FireResist": 75 },
+            "stats": { "CombinedDPS": 121.0, "TotalEHP": 1000.0, "Dex": 80, "ReqDex": 90, "FireResist": 75 },
+            "diff": { "CombinedDPS": 21.0, "TotalEHP": 0.0, "Dex": -20 },
+        });
+        let s = purchase_sim(&sim, 1.0, 0.5);
+        assert!((s.dps_pct - 21.0).abs() < 1e-9);
+        assert!((s.gain - 21.0).abs() < 1e-9);
+        assert!(s.unusable, "{:?}", s.warnings);
     }
 
     #[test]
