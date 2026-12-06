@@ -1,6 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import { shortfalls, type Wallet } from "../lib/wallet";
+import type { Trend } from "../lib/history";
 import { useState } from "react";
 import type { Upgrade } from "../lib/types";
 import type { Plan, Ranked, SortMode } from "../lib/rank";
@@ -61,8 +62,9 @@ function fmtDiv(div: number, divineEx: number) {
 }
 
 export function UpgradeList({
-  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, planBudget, wallet, minGain, divineEx, weights,
+  upgrades, filter, setFilter, slots, liveRates, sort, setSort, plan, budgetDiv, planBudget, wallet, minGain, divineEx, weights, trends,
 }: {
+  trends: Trend[];
   planBudget: number;
   wallet: Wallet | null;
   liveRates?: boolean;
@@ -117,6 +119,7 @@ export function UpgradeList({
           </button>
         ))}
       </nav>
+      <PriceTrends trends={trends.filter((t) => filter === "all" || t.slot === filter)} divineEx={divineEx} />
       {visible.length === 0 && (
         <p className="muted small empty-list">
           Nenhum anúncio ganha pelo menos {fmtNum(minGain)}% dentro do orçamento. Baixe o ganho mínimo ou aumente o orçamento.
@@ -155,6 +158,30 @@ export function UpgradeList({
         para abrir a busca no trade. Preços convertidos {liveRates ? "pela cotação do poe.ninja" : "com cotação aproximada"} (1 div = {Math.round(divineEx)} ex).
       </p>
     </section>
+  );
+}
+
+/** How the cheapest upgrade of each slot moved since an earlier search. */
+function PriceTrends({ trends, divineEx }: { trends: Trend[]; divineEx: number }) {
+  const shown = trends.filter((t) => t.cheapestChangePct != null && Math.abs(t.cheapestChangePct) >= 5);
+  if (!shown.length) return null;
+  const days = (ms: number) => {
+    const d = ms / (24 * 3600 * 1000);
+    return d >= 1 ? `${Math.round(d)} dia${Math.round(d) > 1 ? "s" : ""}` : `${Math.max(1, Math.round(d * 24))} h`;
+  };
+  return (
+    <ul className="price-trends muted small">
+      {shown.map((t) => {
+        const c = t.cheapestChangePct ?? 0;
+        return (
+          <li key={t.slot} className={c < 0 ? "down" : "up"}>
+            <b>{SLOT_LABELS[t.slot] ?? t.slot}:</b> o upgrade mais barato {c < 0 ? "caiu" : "subiu"} {fmtNum(Math.abs(c), 0)}% em{" "}
+            {days(t.now.at - t.then.at)} ({fmtDiv(t.then.cheapestDiv ?? 0, divineEx)} → {fmtDiv(t.now.cheapestDiv ?? 0, divineEx)})
+            {c > 0 ? ". Se precisa, compre logo." : ". Esperar pode compensar."}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

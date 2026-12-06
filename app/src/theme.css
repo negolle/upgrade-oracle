@@ -820,6 +820,11 @@ footer { text-align: center; margin-top: auto; padding-top: 6px; font-size: 12px
 .ws-mod p { margin: 1px 0 0; font-size: 12.5px; color: var(--ink-2); }
 .ws-mod.l-grave p { color: #d8a596; }
 
+/* Price of each slot's cheapest upgrade, search after search */
+.price-trends { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.price-trends li.down b { color: var(--good); }
+.price-trends li.up b { color: var(--warn); }
+
 /* Focus presets (campaign, maps, bosses) */
 .ritual-row.presets { align-items: center; gap: 6px; flex-wrap: wrap; }
 .ritual-row.presets .field-label { margin-right: 4px; }

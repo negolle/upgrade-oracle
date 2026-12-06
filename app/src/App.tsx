@@ -19,6 +19,7 @@ import { ago, SOURCE_LABEL } from "./lib/price";
 import { bestPlan, rankUpgrades, type SortMode } from "./lib/rank";
 import { NumField } from "./views/Opportunities";
 import { walletDiv, type Wallet } from "./lib/wallet";
+import { addPoints, historyKey, loadHistory, saveHistory, snapshot, trends, type PricePoint } from "./lib/history";
 import "./theme.css";
 
 type SlotStatus = { message: string; state: SlotState };
@@ -305,6 +306,24 @@ function App() {
   const walletTotal = walletDiv(wallet, rates, divineEx);
   const planBudget = walletTotal > 0 ? walletTotal : budgetDiv;
   const plan = useMemo(() => bestPlan(ranked, planBudget), [ranked, planBudget]);
+  // Price history per slot: each finished search adds a point (cheapest upgrade, biggest gain).
+  const histKey = build ? historyKey(league, build) : null;
+  const [history, setHistory] = useState<PricePoint[]>([]);
+  useEffect(() => setHistory(histKey ? loadHistory(histKey) : []), [histKey]);
+  const [wasRunning, setWasRunning] = useState(false);
+  useEffect(() => {
+    if (wasRunning && !running && histKey && ranked.length) {
+      const now = Date.now();
+      const h = addPoints(loadHistory(histKey), snapshot(ranked, now), now);
+      saveHistory(histKey, h);
+      setHistory(h);
+    }
+    setWasRunning(running);
+    // Only the end of a search records; the list re-sorting afterwards does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running]);
+  const priceTrends = useMemo(() => trends(history), [history]);
+
   const shown = useMemo(
     () => ranked.filter((u) => slotFilter === "all" || u.slot === slotFilter),
     [ranked, slotFilter],
@@ -572,6 +591,7 @@ function App() {
                   minGain={minGain}
                   divineEx={divineEx}
                   weights={{ dps: dpsWeight, ehp: ehpWeight }}
+                  trends={priceTrends}
                 />
               )}
 
