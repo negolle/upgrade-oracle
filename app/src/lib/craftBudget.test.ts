@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { craftBudget, craftWalletEx } from "./craftBudget.ts";
+import { compareCraftValue, craftBudget, craftWalletEx } from "./craftBudget.ts";
 
 const strategy = { costEx: 10, replacementBaseEx: 0, pExcellent: 0.25 };
 
@@ -23,10 +23,19 @@ test("a priced replacement is charged for each attempt after the original item",
   assert.equal(craftBudget(60, withBase).attempts, 3);
 });
 
-test("a missing base quote leaves a currency-only estimate", () => {
+test("conta apenas a primeira tentativa quando falta a cotação da reposição", () => {
   assert.deepEqual(craftBudget(20, { ...strategy, replacementBaseEx: null }), {
-    attempts: 2, chance: 0.4375, unpricedBase: true,
+    attempts: 1, chance: 0.25, unpricedBase: true,
   });
+  assert.equal(craftBudget(9, { ...strategy, replacementBaseEx: null }).attempts, 0);
+});
+
+test("custo-benefício ordena custos completos antes de presságios sem cotação", () => {
+  const exalted = { expectedDelta: 2, costEx: 1, unpricedOmen: false };
+  const priced = { expectedDelta: 20, costEx: 100, unpricedOmen: false };
+  const greater = { expectedDelta: 19, costEx: 15, unpricedOmen: true };
+  const whittling = { expectedDelta: 10, costEx: 1, unpricedOmen: true };
+  assert.deepEqual([whittling, priced, greater, exalted].sort(compareCraftValue), [exalted, priced, greater, whittling]);
 });
 
 test("zero attempts, impossible results and certain results have the correct odds", () => {

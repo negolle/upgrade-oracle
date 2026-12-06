@@ -6,7 +6,7 @@ import {
 import { CurrencyOrb, Glyph, Silhouette, weaponKind, type SilhouetteKind } from "../ui/icons";
 import { RARITY_COLOR, rarityOf } from "../lib/item";
 import { currencyArt, useArt } from "../lib/art";
-import { craftBudget, craftWalletEx } from "../lib/craftBudget";
+import { compareCraftValue, craftBudget, craftWalletEx } from "../lib/craftBudget";
 import type { Wallet } from "../lib/wallet";
 
 /** Real currency art when known, the drawn orb otherwise. `tier` marks Greater/Perfect. */
@@ -316,11 +316,10 @@ function Strategies({ strategies, rates, buildLoaded, alreadyExcellent }: {
       strategy,
       budget: strategy.unpricedOmen ? null : craftBudget(walletEx, strategy),
     }));
-    const value = (s: Strategy) => s.expectedDelta / Math.max(0.1, s.costEx);
     if (sort === "wallet") rows.sort((a, b) => (b.budget?.chance ?? -1) - (a.budget?.chance ?? -1));
     else if (sort === "excellent") rows.sort((a, b) => b.strategy.pExcellent - a.strategy.pExcellent);
     else if (sort === "improve") rows.sort((a, b) => b.strategy.pImprove - a.strategy.pImprove);
-    else rows.sort((a, b) => value(b.strategy) - value(a.strategy));
+    else rows.sort((a, b) => compareCraftValue(a.strategy, b.strategy));
     return rows;
   }, [strategies, sort, walletEx]);
   const lo = Math.min(...strategies.map((s) => s.p10));
@@ -386,7 +385,7 @@ function Strategies({ strategies, rates, buildLoaded, alreadyExcellent }: {
             {walletEx > 0 && budget && (
               <span className="muted small" style={{ gridColumn: "1 / -1" }}>
                 Com sua carteira: {budget.attempts.toLocaleString("pt-BR")} {budget.attempts === 1 ? "tentativa" : "tentativas"}, {pct(budget.chance)} de chance
-                {budget.unpricedBase && " (só moedas, base sem cotação)"}
+                {budget.unpricedBase && " (reposição sem cotação)"}
               </span>
             )}
           </div>

@@ -1095,8 +1095,8 @@ pub fn analyze(data: &EngineItem, opts: &Options) -> CraftReport {
             omen_strategies.push(strategy);
         }
     }
-    let value = |s: &Strategy| s.expected_delta / s.cost_ex.max(0.1);
-    omen_strategies.sort_by(|a, b| value(b).total_cmp(&value(a)));
+    let value = |s: &Strategy| if s.unpriced_omen { s.expected_delta } else { s.expected_delta / s.cost_ex.max(0.1) };
+    omen_strategies.sort_by(|a, b| a.unpriced_omen.cmp(&b.unpriced_omen).then_with(|| value(b).total_cmp(&value(a))));
     strategies.extend(omen_strategies.into_iter().take(3));
 
     // Targets: the most valuable mods that can still roll, with the odds of one currency.
@@ -1560,11 +1560,18 @@ mod tests {
         ]);
         let r = analyze(&d, &opts);
         let omens: Vec<_> = r.strategies.iter().filter(|s| s.steps[0].starts_with("Presságio")).collect();
-        assert_eq!(omens.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-            ["chaos-whittling", "exalt-side", "annul-exalt-prefixo"]);
-        assert_eq!((omens[1].cost_ex, omens[1].unpriced_omen), (1.0, true));
-        assert!(omens[1].cost_to_finish_ex.is_none());
-        assert_eq!((omens[2].cost_ex, omens[2].unpriced_omen), (4.0, false));
+        assert_eq!(omens.len(), 3);
+        assert!(omens.iter().all(|s| !s.unpriced_omen));
+        assert_eq!(omens[0].id, "annul-exalt-prefixo");
+        assert_eq!(omens[0].cost_ex, 4.0);
+        assert!(omens.iter().any(|s| s.id == "exalt-greater-omen"));
+
+        opts.rates.retain(|id, _| !id.starts_with("omen-"));
+        let r = analyze(&d, &opts);
+        let omens: Vec<_> = r.strategies.iter().filter(|s| s.unpriced_omen).collect();
+        assert_eq!(omens.len(), 3);
+        assert!(omens.iter().all(|s| s.cost_to_finish_ex.is_none()));
+        assert!(omens.windows(2).all(|pair| pair[0].expected_delta >= pair[1].expected_delta));
 
         // Three open slots still cannot accommodate the greater omen if only one family can roll.
         d.pool.retain(|m| m.group == "MS");
