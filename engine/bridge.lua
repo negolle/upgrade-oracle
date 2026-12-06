@@ -286,6 +286,11 @@ function handlers.set_enemy(p)
 	local allowed = { None = true, Boss = true, Pinnacle = true, Uber = true }
 	assert(allowed[p.enemy], "unknown enemy " .. tostring(p.enemy))
 	build.configTab.input.enemyIsBoss = p.enemy
+	-- Normal monsters don't use a boss's slam: a boss skill set in the build would keep its
+	-- damage and penetration on top of the "normal monsters" focus.
+	if p.enemy == "None" then
+		build.configTab.input.presetBossSkills = "None"
+	end
 	build.configTab:BuildModList()
 	build.buildFlag = true
 	runCallback("OnFrame")
@@ -345,6 +350,13 @@ function handlers.compare_set(p)
 	local base = pickStats(baseOutput)
 	local itemsTab = build.itemsTab
 	local added, previous, names = {}, {}, {}
+	-- A skill granted by an item (an amulet's Lightning Bolt) loses its group while that item is
+	-- out, and PoB makes a new group, at the end of the list, when it comes back: the main
+	-- skill would then point at another group. Remember it to find it again.
+	local groups = build.skillsTab.socketGroupList
+	local mainGroup = groups[build.mainSocketGroup]
+	local mainKey = mainGroup and (mainGroup.source or mainGroup.label)
+	local mainActive = mainGroup and mainGroup.mainActiveSkill
 	local ok, err = pcall(function()
 		for i, s in ipairs(p.swaps) do
 			local slot = itemsTab.slots[s.slot]
@@ -374,6 +386,27 @@ function handlers.compare_set(p)
 	end
 	build.buildFlag = true
 	runCallback("OnFrame")
+	if mainGroup then
+		local list = build.skillsTab.socketGroupList
+		local found
+		for i, g in ipairs(list) do
+			if g == mainGroup then found = i break end
+		end
+		if not found and mainKey then
+			for i, g in ipairs(list) do
+				if (g.source or g.label) == mainKey then
+					found = i
+					g.mainActiveSkill = mainActive or g.mainActiveSkill
+					break
+				end
+			end
+		end
+		if found and found ~= build.mainSocketGroup then
+			build.mainSocketGroup = found
+			build.buildFlag = true
+			runCallback("OnFrame")
+		end
+	end
 	assert(ok, err)
 	return { base = base, stats = stats, diff = diffStats(base, stats), names = names }
 end
