@@ -286,10 +286,9 @@ pub fn similar_query(scope: Scope, filters: &[StatFilter], factor: f64, min_coun
     } else {
         json!([{ "type": "and", "filters": list }])
     };
-    let mut misc = json!({});
-    if !corrupted {
-        misc["corrupted"] = json!({ "option": "false" });
-    }
+    // Corrupted and uncorrupted copies are different markets (a corrupted item can't be
+    // crafted any more): compare with the same kind only.
+    let misc = json!({ "corrupted": { "option": if corrupted { "true" } else { "false" } } });
     let mut type_filters = json!({ "rarity": { "option": "nonunique" } });
     let mut q = json!({
         "status": { "option": "online" },
@@ -520,7 +519,7 @@ pub async fn check(
         let loose = similar_query(Scope::Base(&base), &filters, LOOSE, loose_count, item.corrupted);
         let mut alt = out.clone();
         let t2 = search_and_price(trade, league, &loose, &rates, hooks, &mut alt).await?;
-        if t2 > total {
+        if better_sample(t2, &alt, total, &out) {
             out = alt;
             out.relaxed = true;
             total = t2;
@@ -536,7 +535,7 @@ pub async fn check(
             let wide = similar_query(Scope::Category(c), &filters, LOOSE, loose_count, item.corrupted);
             let mut alt = out.clone();
             let t3 = search_and_price(trade, league, &wide, &rates, hooks, &mut alt).await?;
-            if t3 > total {
+            if better_sample(t3, &alt, total, &out) {
                 out = alt;
                 out.relaxed = true;
                 out.wide = true;
@@ -549,6 +548,12 @@ pub async fn check(
         out.notes.push("Nenhum item parecido à venda: pode ser raro de verdade, ou valer pouco.".into());
     }
     Ok(out)
+}
+
+/// Whether a looser search should replace the current one: more listings, but never one
+/// whose sample came back with no usable price over one that had a price.
+fn better_sample(total: u64, alt: &PriceCheck, current_total: u64, current: &PriceCheck) -> bool {
+    total > current_total && (alt.estimate.is_some() || current.estimate.is_none())
 }
 
 /// Runs one search and reads the cheapest listings' prices into `out`. Returns the total.
@@ -660,6 +665,26 @@ mod tests {
         assert_eq!(loose["query"]["stats"][0]["type"], "count");
         assert_eq!(loose["query"]["stats"][0]["value"]["min"], 2);
         assert_eq!(loose["query"]["stats"][0]["filters"][2]["value"]["min"], 9.0);
+    }
+
+    #[test]
+    fn a_corrupted_item_is_compared_with_corrupted_ones() {
+        let f = vec![StatFilter { id: "explicit.stat_3299347043".into(), text: "+65 to maximum Life".into(), value: Some(65.0) }];
+        let q = similar_query(Scope::Base("Lizardscale Boots"), &f, STRICT, 1, true);
+        assert_eq!(q["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"], "true");
+        let q = similar_query(Scope::Base("Lizardscale Boots"), &f, STRICT, 1, false);
+        assert_eq!(q["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"], "false");
+    }
+
+    #[test]
+    fn a_looser_search_never_trades_a_price_for_none() {
+        let priced = PriceCheck { estimate: Some(21.0), ..Default::default() };
+        let unpriced = PriceCheck::default();
+        // 2 listings with a price beat 30 listings whose sample had no usable price.
+        assert!(!better_sample(30, &unpriced, 2, &priced));
+        assert!(better_sample(30, &priced, 2, &priced));
+        assert!(better_sample(30, &unpriced, 0, &unpriced));
+        assert!(!better_sample(2, &priced, 2, &unpriced));
     }
 
     #[test]

@@ -86,15 +86,25 @@ impl BuildProfile {
     }
 
     /// Damage over time from ailments as a share of all the damage.
+    /// PoB's `CombinedDPS` (and so `FullDPS`) already adds the ailments' DPS to the hits
+    /// (`CalcOffence.lua`, `TotalDotDPS`), so the share is the ailments over that total; adding
+    /// them again made a build with 35% of its damage in poison look like 26%.
     pub fn ailment_share(&self) -> f64 {
         let dot = self.stat("IgniteDPS") + self.stat("PoisonDPS") + self.stat("BleedDPS");
-        let hit = self.stat("CombinedDPS").max(self.stat("FullDPS"));
-        if dot <= 0.0 { 0.0 } else { dot / (hit + dot).max(1.0) }
+        let total = self.stat("CombinedDPS").max(self.stat("FullDPS"));
+        if dot <= 0.0 { 0.0 } else { (dot / total.max(dot).max(1.0)).min(1.0) }
     }
 
     /// Energy shield is the main pool.
     pub fn es_based(&self) -> bool {
         self.stat("EnergyShield") > self.stat("Life")
+    }
+
+    /// Life regeneration per second as a share of the pool. Leech and energy shield recharge
+    /// are not regeneration: a "cannot regenerate" map leaves them alone.
+    pub fn regen_share(&self) -> f64 {
+        let pool = (self.stat("Life") + self.stat("EnergyShield")).max(1.0);
+        self.stat("LifeRegenRecovery") / pool
     }
 
     /// Recovery per second (regeneration, leech, shield recharge) as a share of the pool.
@@ -212,6 +222,29 @@ mod tests {
         assert_eq!(p.missing_res_in_maps("Cold"), 65.0);
         // The vendor search (still leveling) keeps the numbers as they are.
         assert_eq!(p.missing_res("Cold"), 25.0);
+    }
+
+    #[test]
+    fn ailments_are_already_inside_combined_dps() {
+        // PoB's CombinedDPS of 1000 includes the 350 of poison: 35% of the damage.
+        let mut p = BuildProfile::default();
+        p.stats.insert("CombinedDPS".into(), 1000.0);
+        p.stats.insert("PoisonDPS".into(), 350.0);
+        assert!((p.ailment_share() - 0.35).abs() < 1e-9, "{}", p.ailment_share());
+        p.stats.insert("PoisonDPS".into(), 0.0);
+        assert_eq!(p.ailment_share(), 0.0);
+    }
+
+    #[test]
+    fn leech_and_shield_recharge_are_not_regeneration() {
+        let mut p = BuildProfile::default();
+        p.stats.insert("Life".into(), 1000.0);
+        p.stats.insert("LifeLeechGainRate".into(), 100.0);
+        p.stats.insert("EnergyShieldRecharge".into(), 200.0);
+        assert_eq!(p.regen_share(), 0.0);
+        assert!(p.recovery_share() > 0.1);
+        p.stats.insert("LifeRegenRecovery".into(), 30.0);
+        assert!((p.regen_share() - 0.03).abs() < 1e-9);
     }
 }
 

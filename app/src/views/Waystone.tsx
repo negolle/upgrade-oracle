@@ -46,7 +46,9 @@ export function WaystonePanel({ check, compact }: { check: WaystoneCheck; compac
             {m.reason && m.level !== "bom" && <p>{m.reason}</p>}
           </article>
         ))}
-        {!check.mods.length && <p className="muted small">Nenhum mod: waystone normal.</p>}
+        {!check.mods.length && (
+        <p className="muted small">{check.unidentified ? "Mods escondidos: identifique a waystone e copie de novo." : "Nenhum mod: waystone normal."}</p>
+      )}
       </section>
 
       {check.avoidSearch && <AvoidSearch text={check.avoidSearch} />}

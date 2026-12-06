@@ -12,7 +12,12 @@ import type { Upgrade } from "./types";
  */
 export type SortMode = "value" | "gain" | "price";
 
-export type Hidden = "small" | "dominated" | "budget";
+/**
+ * Why an item is out of the main list. "otherRing": the same listing shows up for both rings;
+ * the list keeps the ring where it gains more, but the purchase plan can still put it in the
+ * other ring.
+ */
+export type Hidden = "small" | "dominated" | "budget" | "otherRing";
 
 export interface Ranked extends Upgrade {
   /** Price in divine orbs (null when the currency has no known rate). */
@@ -52,7 +57,7 @@ export function rankUpgrades(ups: Upgrade[], o: RankOptions): Ranked[] {
       hidden: null,
     };
   });
-  // The same listing can come back for both rings: keep one.
+  // The same listing twice in one slot (an older search's copy): keep one.
   const seen = new Set<string>();
   const unique = list.filter((u) => {
     const k = `${u.slot}|${u.listingId}`;
@@ -88,6 +93,20 @@ export function rankUpgrades(ups: Upgrade[], o: RankOptions): Ranked[] {
       u.beatenBy = better;
     }
   }
+  // Both rings search the trade separately and usually get the same listings back. One item
+  // can only be bought once: the list shows it in the ring where it gains more (the weaker
+  // ring), and the copy for the other ring stays available to the purchase plan only.
+  // A copy that works as it is beats one that breaks an attribute requirement.
+  const preferred = (v: Ranked, u: Ranked) =>
+    v.unusable !== u.unusable ? !v.unusable : v.gain > u.gain || (v.gain === u.gain && v.slot < u.slot);
+  for (const u of unique) {
+    if (u.hidden || !u.listingId) continue;
+    const twin = unique.find((v) => v !== u && v.hidden == null && v.listingId === u.listingId && v.slot !== u.slot && preferred(v, u));
+    if (twin) {
+      u.hidden = "otherRing";
+      u.beatenBy = twin;
+    }
+  }
   const cmp: Record<SortMode, (a: Ranked, b: Ranked) => number> = {
     value: (a, b) => b.value - a.value || b.gain - a.gain,
     gain: (a, b) => b.gain - a.gain || (a.priceDiv ?? Infinity) - (b.priceDiv ?? Infinity),
@@ -114,6 +133,8 @@ export interface Plan {
 /** Gain (in % of the build) that each div in the plan must buy, at least. */
 export const PLAN_MIN_PER_DIV = 1;
 
+const RINGS = ["Ring 1", "Ring 2"];
+
 export function bestPlan(ranked: Ranked[], totalDiv: number): Plan | null {
   if (!(totalDiv > 0)) return null;
   // 1/20 div steps, coarser for budgets over 200 div so the table stays at 4000 cells (a
@@ -123,27 +144,44 @@ export function bestPlan(ranked: Ranked[], totalDiv: number): Plan | null {
   const bySlot = new Map<string, Ranked[]>();
   for (const u of ranked) {
     // Items that break an attribute requirement need another change first: not in the plan.
-    if (u.hidden || u.priceDiv == null || u.unusable) continue;
+    // The other ring's copy of a listing is still a real option for that ring.
+    if ((u.hidden && u.hidden !== "otherRing") || u.priceDiv == null || u.unusable) continue;
     bySlot.set(u.slot, [...(bySlot.get(u.slot) ?? []), u]);
   }
-  // Both rings may want the same listing: the second ring skips it in the plan.
+  // Each group offers a few ways to spend: one item per slot, and for the rings also a pair
+  // (one per ring). Both rings usually get the same listings back, and one listing can only be
+  // bought once, so the two rings are chosen together: picking them one after the other kept
+  // only the best single choice per budget step, and when both rings wanted the same listing
+  // the plan bought one ring instead of the best pair.
+  const options: Ranked[][][] = [];
+  const rings = [...(bySlot.get(RINGS[0]) ?? []), ...(bySlot.get(RINGS[1]) ?? [])];
+  for (const [slot, items] of bySlot) {
+    if (!RINGS.includes(slot)) options.push(items.map((u) => [u]));
+  }
+  if (rings.length) {
+    const group = rings.map((u) => [u]);
+    for (const a of bySlot.get(RINGS[0]) ?? []) {
+      for (const b of bySlot.get(RINGS[1]) ?? []) {
+        if (!a.listingId || a.listingId !== b.listingId) group.push([a, b]);
+      }
+    }
+    options.push(group);
+  }
   let best = new Array<number>(cap + 1).fill(0);
-  let choice: (Ranked[] | null)[] = new Array(cap + 1).fill(null).map(() => []);
-  for (const items of bySlot.values()) {
+  let choice: Ranked[][] = new Array(cap + 1).fill(null).map(() => []);
+  for (const group of options) {
     const next = [...best];
-    const nextChoice = choice.map((c) => c);
-    for (let w = 0; w <= cap; w++) {
-      for (const u of items) {
-        const cost = Math.ceil((u.priceDiv as number) / step - 1e-9);
-        if (cost > w) continue;
-        const prev = choice[w - cost];
-        if (!prev || prev.some((p) => p.listingId && p.listingId === u.listingId)) continue;
-        // Each div spent has to buy at least PLAN_MIN_PER_DIV % of gain, so the plan does not pay
-        // 2 div for an item that is only 0.6% better than one costing 0.1 div.
-        const g = best[w - cost] + u.gain - PLAN_MIN_PER_DIV * (u.priceDiv as number);
+    const nextChoice = [...choice];
+    for (const items of group) {
+      const cost = items.reduce((s, u) => s + Math.ceil((u.priceDiv as number) / step - 1e-9), 0);
+      // Each div spent has to buy at least PLAN_MIN_PER_DIV % of gain, so the plan does not pay
+      // 2 div for an item that is only 0.6% better than one costing 0.1 div.
+      const worth = items.reduce((s, u) => s + u.gain - PLAN_MIN_PER_DIV * (u.priceDiv as number), 0);
+      for (let w = cost; w <= cap; w++) {
+        const g = best[w - cost] + worth;
         if (g > next[w] + 1e-9) {
           next[w] = g;
-          nextChoice[w] = [...prev, u];
+          nextChoice[w] = [...choice[w - cost], ...items];
         }
       }
     }

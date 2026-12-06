@@ -25,6 +25,35 @@ test("a budget above 200 div is used whole", () => {
   assert.equal(plan.costDiv, 300);
 });
 
+test("a listing found for both rings is listed once, in the ring where it gains more", () => {
+  // The same ring (listing "r") comes back for both ring searches: it gains more replacing
+  // the weaker ring 2. Listing "s" only came back for ring 1.
+  const ranked = rankUpgrades(
+    [up("Ring 1", "r", 4, 100), up("Ring 2", "r", 9, 100), up("Ring 1", "s", 6, 200)],
+    { divineEx: 400, budgetDiv: 10, minGain: 1, sort: "value" },
+  );
+  const visible = ranked.filter((u) => !u.hidden);
+  assert.deepEqual(visible.map((u) => `${u.slot}:${u.listingId}`).sort(), ["Ring 1:s", "Ring 2:r"]);
+  const twin = ranked.find((u) => u.slot === "Ring 1" && u.listingId === "r");
+  assert.equal(twin?.hidden, "otherRing");
+  assert.equal(twin?.beatenBy?.slot, "Ring 2");
+  // The plan still buys one item per ring and never the same listing twice.
+  const plan = bestPlan(ranked, 10);
+  assert.deepEqual(plan?.picks.map((p) => `${p.slot}:${p.listingId}`).sort(), ["Ring 1:s", "Ring 2:r"]);
+});
+
+test("the other ring's copy of a listing can still fill that ring in the plan", () => {
+  // "r" is listed under ring 2, but buying it for ring 1 and "t" for ring 2 adds the most:
+  // the plan must still see "r" as an option for ring 1.
+  const ranked = rankUpgrades(
+    [up("Ring 1", "r", 10, 100), up("Ring 2", "r", 12, 100), up("Ring 2", "t", 11.5, 80)],
+    { divineEx: 400, budgetDiv: 10, minGain: 1, sort: "value" },
+  );
+  assert.equal(ranked.find((u) => u.slot === "Ring 1" && u.listingId === "r")?.hidden, "otherRing");
+  const plan = bestPlan(ranked, 10);
+  assert.deepEqual(plan?.picks.map((p) => `${p.slot}:${p.listingId}`).sort(), ["Ring 1:r", "Ring 2:t"]);
+});
+
 test("one item per slot and cheaper equal items win", () => {
   const ranked = rankUpgrades([up("Boots", "a", 10, 100), up("Boots", "b", 10, 50), up("Boots", "c", 5, 400)], {
     divineEx: 400, budgetDiv: 10, minGain: 1, sort: "value",

@@ -42,9 +42,9 @@ pub struct Limiter {
     rules: HashMap<String, Vec<Rule>>,
     /// When this app sent each request (newest last).
     history: VecDeque<Instant>,
-    /// Last count the server reported for each window, keyed by rule set and period:
-    /// (hits, when it was reported). Requests made elsewhere on the same IP (the browser,
-    /// other tools) only show up here.
+    /// What the server's last count for each window held beyond this app's own requests,
+    /// keyed by rule set and period: (requests made elsewhere, when it was reported). Requests
+    /// made elsewhere on the same IP (the browser, other tools) only show up here.
     server: HashMap<(String, Duration), (u32, Instant)>,
     blocked_until: Option<Instant>,
 }
@@ -75,6 +75,33 @@ pub fn parse_state(header: &str) -> Vec<(u32, Duration, u64)> {
             ))
         })
         .collect()
+}
+
+/// How long until one more request fits a window where, at `at`, the server counted `external`
+/// requests that this app did not make.
+///
+/// The server's count includes this app's own requests. Those are in `history`, so we know
+/// when each leaves the window; only the rest (the browser, other tools on the same IP) is
+/// unknown, and those are assumed to stay until the window that held them at the report has
+/// passed. Treating the whole count as unknown made one stale 6-hour count hold the app for up
+/// to six hours after its own requests had already left the window.
+fn server_wait(external: u32, at: Instant, history: &VecDeque<Instant>, period: Duration, allowed: usize, now: Instant) -> Duration {
+    let external = external as usize;
+    let external_until = at + period;
+    // When each of our requests still in the window leaves it.
+    let ours: Vec<Instant> = history.iter().filter(|t| now.duration_since(**t) < period).map(|t| *t + period).collect();
+    let count = |t: Instant| ours.iter().filter(|e| **e > t).count() + if t < external_until { external } else { 0 };
+    if count(now) < allowed {
+        return Duration::ZERO;
+    }
+    // The first moment, among the times something leaves the window, when one more fits.
+    let mut times: Vec<Instant> = ours.iter().copied().chain([external_until]).filter(|t| *t > now).collect();
+    times.sort();
+    times
+        .into_iter()
+        .find(|t| count(*t) < allowed)
+        .map(|t| t.saturating_duration_since(now))
+        .unwrap_or_else(|| external_until.saturating_duration_since(now))
 }
 
 impl Limiter {
@@ -108,12 +135,9 @@ impl Limiter {
                     wait = wait.max(w + Duration::from_millis(250));
                     continue;
                 }
-                if let Some(&(hits, at)) = self.server.get(&(set.clone(), rule.period)) {
-                    let since = self.history.iter().filter(|t| **t > at).count();
-                    if hits as usize + since >= allowed {
-                        // Requests we did not make: we can't know when they leave the
-                        // window, so assume the worst (right before the report).
-                        let w = (at + rule.period).saturating_duration_since(now);
+                if let Some(&(external, at)) = self.server.get(&(set.clone(), rule.period)) {
+                    let w = server_wait(external, at, &self.history, rule.period, allowed, now);
+                    if !w.is_zero() {
                         wait = wait.max(w + Duration::from_millis(250));
                     }
                 }
@@ -138,7 +162,10 @@ impl Limiter {
                 let until = now + Duration::from_secs(penalty);
                 self.blocked_until = Some(self.blocked_until.map_or(until, |b| b.max(until)));
             }
-            self.server.insert((set.clone(), period), (hits, now));
+            // Our own requests are counted on their own (`history`); keep only the rest.
+            let ours = self.history.iter().filter(|t| **t <= now && now.duration_since(**t) < period).count();
+            let external = (hits as usize).saturating_sub(ours) as u32;
+            self.server.insert((set.clone(), period), (external, now));
         }
     }
 
@@ -719,6 +746,45 @@ mod tests {
         let w = lim.wait_time(t0 + Duration::from_secs(1));
         assert!(w > Duration::from_secs(55) && w <= Duration::from_secs(60), "{w:?}");
         assert!(lim.wait_time(t0 + Duration::from_secs(61)).is_zero());
+    }
+
+    #[test]
+    fn our_own_requests_leaving_the_window_free_it_up() {
+        // 599 of 600 searches in 6 hours, all made by the app, one every 36 s. The server's
+        // count still says 599 a second after the oldest left the window: the app can search
+        // again now, not in six hours.
+        let rule = "600:21600:3600";
+        let mut lim = Limiter::with_rules(parse_rules(rule));
+        let t0 = Instant::now();
+        for i in 0..599u64 {
+            lim.record(t0 + Duration::from_secs(i * 36));
+        }
+        let at = t0 + Duration::from_secs(598 * 36) + Duration::from_millis(300);
+        lim.update_from_headers("Ip", rule, "599:21600:0", at);
+        // Right after the report it is full (599 with one of headroom): wait only until our
+        // oldest leaves, about 71 s later.
+        let w = lim.wait_time(at + Duration::from_secs(1));
+        assert!(w > Duration::from_secs(70) && w < Duration::from_secs(72), "{w:?}");
+        let now = t0 + Duration::from_secs(21_601);
+        assert!(lim.wait_time(now).is_zero(), "{:?}", lim.wait_time(now));
+    }
+
+    #[test]
+    fn requests_from_elsewhere_stay_until_the_reported_window_passes() {
+        // 10 searches by the browser, 3 of ours, 15 per minute (14 with headroom): the next
+        // waits for the browser's, which we can't see leave, so until the report's window ends.
+        let rule = "15:60:300";
+        let mut lim = Limiter::with_rules(parse_rules(rule));
+        let t0 = Instant::now();
+        for i in 0..3u64 {
+            lim.record(t0 + Duration::from_secs(i));
+        }
+        let at = t0 + Duration::from_secs(3);
+        lim.update_from_headers("Ip", rule, "13:60:0", at);
+        lim.record(at + Duration::from_millis(50));
+        let w = lim.wait_time(at + Duration::from_millis(100));
+        // Our first one leaves at 60 s from t0 (57 from the report): that is enough.
+        assert!(w > Duration::from_secs(56) && w < Duration::from_secs(58), "{w:?}");
     }
 
     #[test]

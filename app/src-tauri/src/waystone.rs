@@ -48,6 +48,8 @@ pub struct WaystoneCheck {
     pub tier: Option<u32>,
     pub item_level: Option<u32>,
     pub corrupted: bool,
+    /// Magic or rare and not identified: its mods are hidden, so nothing was judged.
+    pub unidentified: bool,
     /// "Item Rarity: +50%" and the like, as copied.
     pub properties: Vec<String>,
     /// Worst first, then in the waystone's order.
@@ -112,7 +114,7 @@ pub fn judge(en: &str, p: Option<&BuildProfile>) -> Option<(Level, String)> {
     }
     if has("cannot regenerate") {
         return match p {
-            Some(p) if p.recovery_share() > 0.01 => generic(Grave, "sua build se cura regenerando e aqui não regenera"),
+            Some(p) if p.regen_share() > 0.01 => generic(Grave, "sua build se cura regenerando e aqui não regenera"),
             _ => generic(Perigo, "sem regeneração de vida, mana e escudo"),
         };
     }
@@ -337,6 +339,8 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
     let mut item_level = None;
     let mut tier = None;
     let mut corrupted = false;
+    let mut unidentified = false;
+    let mut rarity = String::new();
     let mut section = 0;
     for raw in source.replace('\r', "").lines() {
         let line = raw.trim();
@@ -349,6 +353,9 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
         }
         if section == 0 {
             // Class and rarity lines, then the name and the base.
+            if let Some(r) = line.strip_prefix("Rarity:").or_else(|| line.strip_prefix("Raridade:")) {
+                rarity = r.trim().to_lowercase();
+            }
             if !line.contains(": ") {
                 name_lines.push(line.to_string());
                 if let Some(t) = line.rsplit_once(' ').and_then(|(_, t)| t.trim_end_matches(')').parse().ok()) {
@@ -361,7 +368,11 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
             corrupted = true;
             continue;
         }
-        if matches!(line, "Unidentified" | "Não Identificado" | "Mirrored" | "Espelhado") {
+        if matches!(line, "Unidentified" | "Não Identificado" | "Não identificado") {
+            unidentified = true;
+            continue;
+        }
+        if matches!(line, "Mirrored" | "Espelhado") {
             continue;
         }
         // "Label: value" lines: properties of the waystone (tier, rarity, pack size...).
@@ -401,7 +412,15 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
 
     let worst = mods.iter().map(|m| m.level).min().unwrap_or(Level::Neutro);
     let count = |l: Level| mods.iter().filter(|m| m.level == l).count();
+    // A magic or rare waystone that is not identified hides its mods: nothing to judge yet, and
+    // "no mods, a normal waystone" would be wrong.
+    let hidden = unidentified && !matches!(rarity.as_str(), "normal" | "");
     let (verdict, title, detail) = match worst {
+        _ if hidden => (
+            "cuidado",
+            "Identifique antes de rodar".to_string(),
+            "os mods desta waystone estão escondidos; identifique e copie de novo".to_string(),
+        ),
         Level::Grave => (
             "nao",
             "Não rode com esta build".to_string(),
@@ -428,6 +447,7 @@ pub fn check(source: &str, translator: Option<&Translator>, p: Option<&BuildProf
         tier,
         item_level,
         corrupted,
+        unidentified: hidden,
         properties,
         mods,
         verdict: verdict.into(),
@@ -528,6 +548,37 @@ Corrupted";
         if let Ok(dir) = std::env::var("UO_DUMP") {
             std::fs::write(format!("{dir}/waystone.json"), serde_json::to_string(&c).unwrap()).unwrap();
         }
+    }
+
+    #[test]
+    fn an_unidentified_waystone_is_not_called_safe() {
+        let rare = "Item Class: Waystones\nRarity: Rare\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\n--------\nItem Level: 79\n--------\nUnidentified";
+        let c = check(rare, None, Some(&ranger()));
+        assert!(c.unidentified);
+        assert!(c.mods.is_empty());
+        assert_ne!(c.verdict, "ok");
+        assert_eq!(c.verdict_title, "Identifique antes de rodar");
+        // A normal waystone has no hidden mods: nothing to identify.
+        let normal = "Item Class: Waystones\nRarity: Normal\nWaystone (Tier 15)\n--------\nWaystone Tier: 15\n--------\nItem Level: 79";
+        let c = check(normal, None, Some(&ranger()));
+        assert!(!c.unidentified);
+        assert_eq!(c.verdict, "ok");
+        // Portuguese client.
+        let pt = "Classe do Item: Pedras-Guia\nRaridade: Mágico\nPedra-Guia (Grau 15)\n--------\nItem Level: 79\n--------\nNão Identificado";
+        assert!(check(pt, None, None).unidentified);
+    }
+
+    #[test]
+    fn a_cannot_regenerate_map_is_grave_only_for_builds_that_regenerate() {
+        let mut p = ranger();
+        p.stats.insert("Life".into(), 1000.0);
+        p.stats.insert("EnergyShield".into(), 0.0);
+        p.stats.insert("LifeRegenRecovery".into(), 0.0);
+        p.stats.insert("LifeLeechGainRate".into(), 100.0);
+        let line = "Players cannot Regenerate Life, Mana or Energy Shield";
+        assert_eq!(judge(line, Some(&p)).unwrap().0, Level::Perigo);
+        p.stats.insert("LifeRegenRecovery".into(), 50.0);
+        assert_eq!(judge(line, Some(&p)).unwrap().0, Level::Grave);
     }
 
     #[test]

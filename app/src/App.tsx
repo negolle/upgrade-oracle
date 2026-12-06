@@ -182,6 +182,12 @@ function App() {
   }, [hotkey]);
 
   async function importBuild(command: "import_build" | "import_pob_file", args: Record<string, string>, key: string) {
+    // Each listing of a search is simulated in the build loaded in PoB: a new build in the
+    // middle would mix the two.
+    if (running) {
+      setError("Pare a busca de upgrades antes de trocar a build.");
+      return;
+    }
     setImporting(key);
     setError(null);
     try {

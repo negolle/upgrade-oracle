@@ -142,7 +142,11 @@ pub fn score_swap(base: &Value, stats: &Value, opts: &AnalysisOptions, price_ex:
     }
     for (have, req, label) in [("Str", "ReqStr", "força"), ("Dex", "ReqDex", "destreza"), ("Int", "ReqInt", "inteligência")] {
         let missing = num(stats, req) - num(stats, have);
-        if missing > 0.0 && num(base, have) >= num(base, req) {
+        // Short now and shorter than before. A build that was already short (some item or gem
+        // already off) still loses something more when the gap grows: the requirement of
+        // another item or gem may now fail too.
+        let missing_before = (num(base, req) - num(base, have)).max(0.0);
+        if missing > 0.0 && missing > missing_before + 0.5 {
             warnings.push(format!(
                 "falta {missing:.0} de {label} para os requisitos: pegue em outro item ou na árvore, senão um item ou gema para de funcionar"
             ));
@@ -153,6 +157,21 @@ pub fn score_swap(base: &Value, stats: &Value, opts: &AnalysisOptions, price_ex:
         None => 0.0,
     };
     (gain, score, warnings)
+}
+
+/// Logged in, the trade site takes PoB's weighted sum: the price ceiling and the order of each
+/// tier's search. The cheap tier asks for PoB's minimum cheapest first; the strong tier takes the
+/// highest sums within the budget, and the top tier the highest within a fifth of it. Without a
+/// budget the top tier would be the very same search as the strong one (same query, no price
+/// ceiling, same order) and only spend the trade's search limit, so there is none.
+pub fn logged_in_tier(tier: trade::Tier, max_price_ex: Option<f64>) -> Option<(Option<f64>, Value)> {
+    use trade::Tier;
+    let max = max_price_ex.filter(|m| *m > 0.0);
+    match tier {
+        Tier::Cheap => Some((max, json!({ "price": "asc" }))),
+        Tier::Strong => Some((max, json!({ "statgroup.0": "desc" }))),
+        Tier::Top => max.map(|m| (Some(m / 5.0), json!({ "statgroup.0": "desc" }))),
+    }
 }
 
 /// True when a warning says the swap breaks an attribute requirement.
@@ -212,13 +231,13 @@ impl Analysis {
                 self.trade.search(&opts.league, &body, on_wait).await
             }
         };
+        let logged_in = self.trade.logged_in();
+        let weighted = &logged_in_tier(tier, opts.max_price_ex);
+        if logged_in && weighted.is_none() {
+            return Ok(None);
+        }
         let search = |pob: Value| async move {
-            if self.trade.logged_in() {
-                let (max, sort) = match tier {
-                    Tier::Cheap => (opts.max_price_ex, json!({ "price": "asc" })),
-                    Tier::Strong => (opts.max_price_ex, json!({ "statgroup.0": "desc" })),
-                    Tier::Top => (opts.max_price_ex.map(|m| m / 5.0), json!({ "statgroup.0": "desc" })),
-                };
+            if let (true, Some((max, sort))) = (logged_in, weighted.clone()) {
                 run(json!({ "query": trade::with_max_price(&pob, max), "sort": sort })).await
             } else {
                 let q = trade::with_max_price(&trade::tier_query(&pob, &generated["mods"], tier), opts.max_price_ex);
@@ -392,11 +411,43 @@ mod tests {
     }
 
     #[test]
+    fn logged_in_top_tier_needs_a_budget() {
+        use trade::Tier;
+        // With a budget: three different searches.
+        let cheap = logged_in_tier(Tier::Cheap, Some(1000.0)).unwrap();
+        let strong = logged_in_tier(Tier::Strong, Some(1000.0)).unwrap();
+        let top = logged_in_tier(Tier::Top, Some(1000.0)).unwrap();
+        assert_eq!(cheap, (Some(1000.0), json!({ "price": "asc" })));
+        assert_eq!(strong, (Some(1000.0), json!({ "statgroup.0": "desc" })));
+        assert_eq!(top, (Some(200.0), json!({ "statgroup.0": "desc" })));
+        // Without one, the top search would repeat the strong one: skipped.
+        assert_eq!(logged_in_tier(Tier::Strong, None).unwrap().0, None);
+        assert!(logged_in_tier(Tier::Top, None).is_none());
+        assert!(logged_in_tier(Tier::Top, Some(0.0)).is_none());
+    }
+
+    #[test]
     fn warns_on_lost_resistance_and_attributes() {
         let base = json!({ "CombinedDPS": 100.0, "TotalEHP": 1000.0, "ColdResist": 75, "Dex": 100, "ReqDex": 90 });
         let new = json!({ "CombinedDPS": 120.0, "TotalEHP": 900.0, "ColdResist": 40, "Dex": 80, "ReqDex": 90 });
         let (_, _, warnings) = score_swap(&base, &new, &opts(), Some(1.0));
         assert_eq!(warnings.len(), 2, "{warnings:?}");
+    }
+
+    #[test]
+    fn a_build_already_short_of_an_attribute_still_warns_when_it_gets_worse() {
+        // 85 strength for 90: already 5 short. The swap leaves 80 (10 short): worse.
+        let base = json!({ "CombinedDPS": 100.0, "TotalEHP": 1000.0, "Str": 85, "ReqStr": 90 });
+        let worse = json!({ "CombinedDPS": 120.0, "TotalEHP": 1000.0, "Str": 80, "ReqStr": 90 });
+        let (_, _, warnings) = score_swap(&base, &worse, &opts(), Some(1.0));
+        assert!(breaks_requirements(&warnings), "{warnings:?}");
+        // Same gap as before (or smaller): the swap breaks nothing new.
+        let same = json!({ "CombinedDPS": 120.0, "TotalEHP": 1000.0, "Str": 85, "ReqStr": 90 });
+        let (_, _, warnings) = score_swap(&base, &same, &opts(), Some(1.0));
+        assert!(!breaks_requirements(&warnings), "{warnings:?}");
+        let better = json!({ "CombinedDPS": 120.0, "TotalEHP": 1000.0, "Str": 88, "ReqStr": 90 });
+        let (_, _, warnings) = score_swap(&base, &better, &opts(), Some(1.0));
+        assert!(!breaks_requirements(&warnings), "{warnings:?}");
     }
 }
 

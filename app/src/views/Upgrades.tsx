@@ -86,6 +86,7 @@ export function UpgradeList({
     count("small") && `${count("small")} com ganho abaixo de ${fmtNum(minGain)}%`,
     count("dominated") && `${count("dominated")} superados por um mais barato e melhor`,
     count("budget") && `${count("budget")} acima do orçamento`,
+    count("otherRing") && `${count("otherRing")} já listados no outro anel`,
   ].filter(Boolean);
   return (
     <section className="upgrades panel">
@@ -162,6 +163,12 @@ function whyHidden(u: Ranked, minGain: number, divineEx: number): string {
       return b
         ? `${parseItemText(b.itemText, b.name).title || b.name} ganha ${fmtNum(b.gain, 1)}% por ${b.priceDiv != null ? fmtDiv(b.priceDiv, divineEx) : "menos"}`
         : "outro item do mesmo espaço é melhor e mais barato";
+    }
+    case "otherRing": {
+      const b = u.beatenBy;
+      return b
+        ? `o mesmo anúncio está na lista no ${SLOT_LABELS[b.slot] ?? b.slot}, onde ganha ${fmtNum(b.gain, 1)}%`
+        : "o mesmo anúncio está na lista no outro anel";
     }
     default:
       return "";

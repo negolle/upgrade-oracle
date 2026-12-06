@@ -62,6 +62,9 @@ struct AppState {
     /// Cheap-upgrade alerts and a flag that wakes the watch early (new build, new options).
     watch: Arc<Watch>,
     watch_wake: Arc<AtomicBool>,
+    /// Bumped by a new build or new alert options: a round started before that is stale and
+    /// must not offer what it found (it was searched and simulated for the old setup).
+    watch_round: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -141,6 +144,11 @@ async fn import_pob_file(app: AppHandle, state: State<'_, AppState>, path: Strin
 }
 
 async fn load_build_xml(app: &AppHandle, state: &AppState, xml: String) -> Result<Value, String> {
+    // The search simulates every listing in the build loaded in PoB: loading another one in
+    // the middle would score the rest of the first build's listings against the new build.
+    if state.running.load(Ordering::SeqCst) {
+        return Err("pare a busca de upgrades antes de trocar a build".into());
+    }
     let engine = state.engine(app).await?;
     let mut build = engine.call("load_build", json!({ "xml": xml })).await.map_err(|e| format!("{e:#}"))?;
     build["pobVersion"] = json!(engine.pob_version);
@@ -156,6 +164,7 @@ async fn load_build_xml(app: &AppHandle, state: &AppState, xml: String) -> Resul
         .map(String::from)
         .collect();
     state.watch.reset();
+    state.watch_round.fetch_add(1, Ordering::SeqCst);
     state.watch_wake.store(true, Ordering::SeqCst);
     let _ = app.emit("alerts", state.watch.snapshot());
     Ok(build)
@@ -522,6 +531,7 @@ fn set_oracle_options(app: AppHandle, state: State<'_, AppState>, options: Oracl
     *state.oracle_options.lock().unwrap() = options.clone();
     save_oracle_options(&app, &options);
     if alerts_changed {
+        state.watch_round.fetch_add(1, Ordering::SeqCst);
         state.watch_wake.store(true, Ordering::SeqCst);
     }
     Ok(options)
@@ -848,6 +858,7 @@ async fn alert_loop(app: AppHandle) {
         let _ = app.emit("alerts", state.watch.snapshot());
     };
     loop {
+        let round = state.watch_round.load(Ordering::SeqCst);
         let all = state.oracle_options.lock().unwrap().clone();
         let opts = all.alerts.clone().clamped();
         let imported = state.build_imported.load(Ordering::SeqCst);
@@ -884,6 +895,9 @@ async fn alert_loop(app: AppHandle) {
         };
         let analysis = Analysis { engine, trade: state.trade.clone(), cancel: Arc::new(AtomicBool::new(false)) };
         let mut stopped = None;
+        // A new build or new options since the round began (alerts turned off, another price
+        // ceiling...): drop what this round found and start over with the new setup at once.
+        let stale = || state.watch_round.load(Ordering::SeqCst) != round;
         for slot in &slots {
             // The player is pricing items: leave the trade's limits to the hotkey.
             loop {
@@ -893,7 +907,7 @@ async fn alert_loop(app: AppHandle) {
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
-            if state.watch_wake.load(Ordering::SeqCst) || state.running.load(Ordering::SeqCst) {
+            if stale() || state.watch_wake.load(Ordering::SeqCst) || state.running.load(Ordering::SeqCst) {
                 break;
             }
             // The watch never waits on the trade's limit: the upgrade search and the item
@@ -917,6 +931,7 @@ async fn alert_loop(app: AppHandle) {
                 tiers: 1,
             };
             match alerts::watch_slot(&analysis, slot, &a).await {
+                Ok(_) if stale() => break,
                 Ok(found) => {
                     if state.watch.offer(found, &opts, alerts::now()) > 0 {
                         let _ = app.emit("alerts", state.watch.snapshot());
@@ -932,6 +947,9 @@ async fn alert_loop(app: AppHandle) {
                 Err((false, _)) => {}
             }
             watch_sleep(&state, alerts::SLOT_PAUSE.as_secs()).await;
+        }
+        if stale() {
+            continue;
         }
         state.watch.state.lock().unwrap().last_round = Some(alerts::now());
         let status = match stopped {
@@ -980,6 +998,7 @@ pub fn run() {
                 last_reading: std::sync::Mutex::new(None),
                 watch: Arc::new(Watch::default()),
                 watch_wake: Arc::new(AtomicBool::new(false)),
+                watch_round: Arc::new(AtomicU64::new(0)),
             });
             if let Err(e) = register_hotkeys(&handle, &opts.hotkey, &opts.regex_hotkey) {
                 eprintln!("{e}");

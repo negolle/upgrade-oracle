@@ -194,6 +194,8 @@ export interface WaystoneCheck {
   tier: number | null;
   itemLevel: number | null;
   corrupted: boolean;
+  /** Magic or rare and not identified: the mods are hidden. */
+  unidentified: boolean;
   properties: string[];
   mods: WaystoneMod[];
   verdict: "nao" | "cuidado" | "ok";

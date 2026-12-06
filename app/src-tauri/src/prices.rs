@@ -212,9 +212,10 @@ impl PriceSnapshot {
         let n = norm(name);
         let same: Vec<&UniquePrice> = self.uniques.iter().filter(|u| norm(&u.name) == n).collect();
         if let Some(b) = base.map(norm) {
-            if let Some(u) = same.iter().find(|u| norm(&u.base_type) == b) {
-                return Some(u);
-            }
+            // Another base of the same unique (Silk Robe vs Runemastered Silk Robe) can cost
+            // very differently: with a known base that isn't listed, there is no price here and
+            // the caller searches the trade site by name and base.
+            return same.into_iter().find(|u| norm(&u.base_type) == b);
         }
         // Otherwise the most listed one: the common version, not a rare variant.
         same.into_iter().max_by_key(|u| u.listings)
@@ -405,8 +406,13 @@ impl PriceService {
         let l = urlencoding::encode(league);
         let mut exchange = Vec::new();
         for kind in DIRECT_EXCHANGE_TYPES {
-            let v = self.get_json(&format!("{NINJA}/exchange/current/overview?league={l}&type={kind}")).await?;
-            exchange.push((*kind, v));
+            match self.get_json(&format!("{NINJA}/exchange/current/overview?league={l}&type={kind}")).await {
+                Ok(v) => exchange.push((*kind, v)),
+                // Currency carries the divine and exalt rates everything else needs.
+                Err(e) if *kind == "Currency" => return Err(e),
+                // One missing list (Soul Cores down...) only costs those prices, not all of them.
+                Err(_) => {}
+            }
         }
         let mut uniques = Vec::new();
         for kind in UNIQUE_TYPES {
@@ -481,6 +487,8 @@ mod tests {
         // Corrupted copies are left out.
         assert_eq!(s.unique("Atziri’s Step", Some("Cinched Boots")).unwrap().exalted, 275.0);
         assert!(s.unique("Nope", None).is_none());
+        // A base poe.ninja doesn't list is not priced as another base of the same unique.
+        assert!(s.unique("Temporalis", Some("Some Other Robe")).is_none());
     }
 
     #[test]

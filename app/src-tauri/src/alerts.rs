@@ -69,6 +69,9 @@ pub const SLOT_PAUSE: Duration = Duration::from_secs(20);
 pub const QUIET_AFTER_READING: Duration = Duration::from_secs(30);
 /// Alerts kept, best first.
 const MAX_ALERTS: usize = 12;
+/// An alert older than this is dropped: cheap good items sell fast, and without it the best
+/// finds of the morning kept all the places and hid everything found later.
+pub const ALERT_TTL_SECS: u64 = 2 * 60 * 60;
 
 /// Is this listing worth an alert?
 pub fn qualifies(u: &Upgrade, o: &AlertOptions) -> bool {
@@ -100,16 +103,26 @@ impl Watch {
     pub fn offer(&self, found: Vec<Upgrade>, o: &AlertOptions, now: u64) -> usize {
         let mut seen = self.seen.lock().unwrap();
         let mut s = self.state.lock().unwrap();
-        let mut added = 0;
+        s.alerts.retain(|a| now.saturating_sub(a.found_at) < ALERT_TTL_SECS);
+        let mut new_ids = Vec::new();
         for u in found {
             if !qualifies(&u, o) || u.listing_id.is_empty() || !seen.insert(u.listing_id.clone()) {
                 continue;
             }
+            new_ids.push(u.listing_id.clone());
             s.alerts.push(Alert { upgrade: u, found_at: now });
-            added += 1;
         }
         s.alerts.sort_by(|a, b| b.upgrade.score.total_cmp(&a.upgrade.score));
         s.alerts.truncate(MAX_ALERTS);
+        // A listing cut by the limit was never shown: it may alert later, when there is room.
+        let mut added = 0;
+        for id in new_ids {
+            if s.alerts.iter().any(|a| a.upgrade.listing_id == id) {
+                added += 1;
+            } else {
+                seen.remove(&id);
+            }
+        }
         added
     }
 
@@ -207,6 +220,22 @@ mod tests {
         assert_eq!(w.snapshot().alerts.len(), 1);
         w.reset();
         assert!(w.snapshot().alerts.is_empty());
+    }
+
+    #[test]
+    fn old_alerts_make_room_for_new_ones() {
+        let w = Watch::default();
+        let o = AlertOptions { enabled: true, max_price_ex: 100.0, min_gain: 1.0, ..Default::default() };
+        // Twelve great finds in the morning fill every place.
+        let morning: Vec<Upgrade> = (0..12).map(|i| up(&format!("m{i}"), 50.0, Some(1.0))).collect();
+        assert_eq!(w.offer(morning, &o, 1_000), 12);
+        // An hour later a smaller one doesn't fit: not shown, and not marked as seen either.
+        assert_eq!(w.offer(vec![up("a", 6.0, Some(1.0))], &o, 1_000 + 3600), 0);
+        assert!(w.snapshot().alerts.iter().all(|a| a.upgrade.listing_id != "a"));
+        // Three hours later the old ones are gone and the same listing alerts.
+        assert_eq!(w.offer(vec![up("a", 6.0, Some(1.0))], &o, 1_000 + 3 * 3600), 1);
+        let ids: Vec<String> = w.snapshot().alerts.iter().map(|a| a.upgrade.listing_id.clone()).collect();
+        assert_eq!(ids, ["a"]);
     }
 
     #[test]
