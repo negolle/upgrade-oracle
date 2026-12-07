@@ -1,5 +1,5 @@
 import type { EquippedItem } from "../lib/types";
-import { SEARCHABLE, SLOT_LABELS } from "../lib/format";
+import { SLOT_LABELS } from "../lib/format";
 import { RARITY_COLOR, rarityOf, splitName } from "../lib/item";
 import { Corner, Silhouette, weaponKind, type SilhouetteKind } from "../ui/icons";
 import { ItemCard, useTooltip } from "../ui/Tooltip";
@@ -44,6 +44,7 @@ const EXTRA_LABELS: Record<string, string> = {
 export interface DollProps {
   items: EquippedItem[];
   selected: string[];
+  searchable: string[];
   status: Record<string, { state: SlotState; message: string }>;
   found: Record<string, number>;
   locked: boolean;
@@ -74,8 +75,8 @@ export function PaperDoll(p: DollProps) {
   );
 }
 
-function SlotCell({ cell, item, selected, status, found, locked, focus, onToggle, onFocus }: { cell: Cell; item?: EquippedItem } & DollProps) {
-  const searchable = SEARCHABLE.includes(cell.slot);
+function SlotCell({ cell, item, selected, searchable: slots, status, found, locked, focus, onToggle, onFocus }: { cell: Cell; item?: EquippedItem } & DollProps) {
+  const searchable = slots.includes(cell.slot);
   const isSel = searchable && selected.includes(cell.slot);
   const st = status[cell.slot];
   const count = found[cell.slot] ?? 0;
@@ -101,7 +102,7 @@ function SlotCell({ cell, item, selected, status, found, locked, focus, onToggle
         }
       />
     ) : (
-      <div className="tip-empty">{label}: vazio</div>
+      <div className="tip-empty">{label} · vazio{searchable && (isSel ? " · clique para tirar" : " · clique para incluir")}</div>
     ),
   );
 

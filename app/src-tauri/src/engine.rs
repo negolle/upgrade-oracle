@@ -481,4 +481,27 @@ rl.on("line", (l) => {
         assert_eq!(w[1]["stat"], "TotalEHP");
         assert_eq!(w[1]["weightMult"], 0.25);
     }
+
+    #[tokio::test]
+    #[ignore]
+    async fn slot_strength_uses_the_weighted_query_and_preserves_the_build() {
+        let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
+        let build = engine.call("load_build", json!({ "xml": fixture_at(80, "") })).await.unwrap();
+        let params = json!({ "slot": "Boots", "dpsWeight": 1.0, "ehpWeight": 0.5, "tradeType": "securable" });
+        let strength = engine.call("slot_strength", params.clone()).await.unwrap();
+        let query = engine.call("upgrade_trade_query", params).await.unwrap();
+        assert_eq!(strength["itemLevel"], 80);
+        assert!(strength["typicalValue"].as_f64().unwrap() > 0.0, "{strength}");
+        assert!(strength["usefulMods"].as_u64().unwrap() > 0, "{strength}");
+        let equipped = query["query"]["stats"][0]["value"]["min"].as_f64().unwrap() * 2.0;
+        assert!((strength["equippedValue"].as_f64().unwrap() - equipped).abs() < 1e-9);
+
+        assert_eq!(build["canSearchOffhand"], true);
+        let query = engine.call("upgrade_trade_query", json!({
+            "slot": "Weapon 2", "dpsWeight": 1.0, "ehpWeight": 0.5, "tradeType": "securable",
+        })).await.unwrap();
+        assert_eq!(query["equipped"], false);
+        assert_eq!(query["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "armour.quiver");
+        assert_eq!(engine.call("items", json!({})).await.unwrap()["items"], build["items"]);
+    }
 }

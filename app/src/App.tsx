@@ -22,6 +22,7 @@ import { NumField } from "./views/Opportunities";
 import { searchPriceLimit, walletEx, walletSearchLimit, type Wallet } from "./lib/wallet";
 import { addPoints, historyKey, loadHistory, recommendedSlot, saveHistory, searchPriorityKey, snapshot, trends, withSearchPriority, type PricePoint } from "./lib/history";
 import { waitMessage, WAIT_HINT } from "./lib/wait";
+import { chooseFocusedSlots, FOCUS_COUNT_KEY, focusCount, loadSearchPreferences, SEARCH_MODE_KEY, type SearchMode, type SlotStrength } from "./lib/focusSearch";
 import "./theme.css";
 
 /** `checked`: listings simulated in a finished slot (its outcome line counts upgrades live). */
@@ -48,6 +49,12 @@ function App() {
   const [leagues, setLeagues] = useState<string[]>([]);
   const [league, setLeague] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
+  const [preferred, setPreferred] = useState<string[]>([]);
+  const [searchPreferences, setSearchPreferences] = useState(() => loadSearchPreferences(localStorage));
+  const { mode: searchMode, count: focusedCount } = searchPreferences;
+  const [strengthPreview, setStrengthPreview] = useState<{
+    build: BuildSummary; dps: number; ehp: number; strengths: Record<string, SlotStrength>; failed: boolean;
+  } | null>(null);
   const [dpsWeight, setDpsWeight] = useState(1);
   const [ehpWeight, setEhpWeight] = useState(0.5);
   // Budget in divines (per item and for the whole purchase) and the smallest gain worth
@@ -82,6 +89,41 @@ function App() {
   const authRevision = useRef(0);
   // Open until the first build is imported; the user can toggle it any time.
   const [tutorialOpen, setTutorialOpen] = useState(true);
+
+  const currentPreview = strengthPreview && strengthPreview.build === build &&
+    strengthPreview.dps === dpsWeight && strengthPreview.ehp === ehpWeight ? strengthPreview : null;
+  useEffect(() => {
+    if (!build || importing || running || searchMode === "all" || currentPreview) return;
+    const slots = build.items.map((item) => item.slot).filter((slot) => searchableSlots(build).includes(slot));
+    let live = true;
+    const update = (strengths: Record<string, SlotStrength>, failed = false) => {
+      if (live) setStrengthPreview({ build, dps: dpsWeight, ehp: ehpWeight, strengths, failed });
+    };
+    const timer = setTimeout(() => {
+      if (!slots.length) {
+        update({});
+        return;
+      }
+      invoke<Record<string, SlotStrength>>("slot_strengths", { slots, dpsWeight, ehpWeight })
+        .then((strengths) => update(strengths))
+        .catch(() => update({}, true));
+    }, 200);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [build, currentPreview, dpsWeight, ehpWeight, importing, running, searchMode]);
+
+  function setSearchMode(mode: SearchMode) {
+    setSearchPreferences((cur) => ({ ...cur, mode }));
+    localStorage.setItem(SEARCH_MODE_KEY, mode);
+  }
+
+  function setFocusedCount(value: number) {
+    const count = focusCount(value);
+    setSearchPreferences((cur) => ({ ...cur, count }));
+    localStorage.setItem(FOCUS_COUNT_KEY, String(count));
+  }
   // A new item analysis (hotkey in the game) brings the oracle tab forward.
   const oracle = useOracle();
   useEffect(() => {
@@ -248,7 +290,8 @@ function App() {
       setBuild(b);
       setTutorialOpen(false);
       setImportOpen(false);
-      setSelected(b.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)));
+      setSelected(searchableSlots(b));
+      setPreferred([]);
       setUpgrades([]);
       setPins([]);
       setSlotStatus({});
@@ -311,7 +354,7 @@ function App() {
     }
   }
 
-  async function startAnalysis(slots = selected) {
+  async function startAnalysis(slots = plannedSlots) {
     if (running || !searchReady || !histKey || !slots.length) return;
     if (!(dpsWeight > 0) && !(ehpWeight > 0)) {
       setError("Dê algum peso ao dano ou à defesa: com os dois em 0 nenhum item ganha nada.");
@@ -319,7 +362,6 @@ function App() {
     }
     // O setup vale o da hora em que a busca começou: mexer nos pesos durante ela não muda a consulta.
     searchSetup.current = { label: searchLabel, priority: prioritySetup, rank: rankOptions, buildLevel: build?.level, histKey, authRevision: authRevision.current };
-    setSelected(slots);
     setUpgrades([]);
     setSessionLost(false);
     setSlotFilter("all");
@@ -435,8 +477,13 @@ function App() {
     return `${sample} · ${found} upgrade${found === 1 ? "" : "s"} nos filtros atuais`;
   };
 
-  const searchable = build?.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)) ?? [];
-  const suggested = build?.buildId ? recommendedSlot(history, searchable, prioritySetup, Date.now()) : null;
+  const searchable = build ? searchableSlots(build) : [];
+  const eligible = selected.filter((slot) => searchable.includes(slot));
+  const suggested = build?.buildId ? recommendedSlot(history, eligible, prioritySetup, Date.now()) : null;
+  const focused = chooseFocusedSlots(eligible, build?.items ?? [], currentPreview?.strengths ?? {},
+    focusedCount, build?.level, suggested, preferred);
+  const preparingFocus = searchMode === "focused" && !currentPreview && eligible.length > 0;
+  const plannedSlots = searchMode === "all" ? eligible : preparingFocus ? [] : focused.map(({ slot }) => slot);
   const searchReady = !!league && !importing && !presetBusy && ratesInfo?.league === league;
   const tracked = Object.values(slotStatus);
   const completedSlots = useMemo(() => new Set(Object.keys(slotStatus).filter((slot) => slotStatus[slot].state === "done")), [slotStatus]);
@@ -455,8 +502,14 @@ function App() {
   }
 
   function toggleSlot(slot: string) {
-    if (!build || running || !SEARCHABLE.includes(slot)) return;
-    setSelected((cur) => (cur.includes(slot) ? cur.filter((x) => x !== slot) : [...cur, slot]));
+    if (!build || running || !searchable.includes(slot) || preparingFocus) return;
+    if (plannedSlots.includes(slot)) {
+      setSelected((cur) => cur.filter((s) => s !== slot));
+      setPreferred((cur) => cur.filter((s) => s !== slot));
+    } else {
+      setSelected((cur) => cur.includes(slot) ? cur : [...cur, slot]);
+      if (searchMode === "focused") setPreferred((cur) => [slot, ...cur.filter((s) => s !== slot)]);
+    }
   }
 
   return (
@@ -519,10 +572,11 @@ function App() {
             <aside className="left">
               <PaperDoll
                 items={build?.items ?? []}
-                selected={selected}
+                selected={plannedSlots}
+                searchable={searchable}
                 status={slotStatus}
                 found={found}
-                locked={!build || running}
+                locked={!build || running || preparingFocus}
                 focus={slotFilter}
                 onToggle={toggleSlot}
                 onFocus={setSlotFilter}
@@ -530,11 +584,11 @@ function App() {
               {build && (
                 <div className="doll-actions">
                   <span className="muted small">
-                    <b className="gold">{selected.length}</b> de {searchable.length} espaços na busca
+                    <b className="gold">{eligible.length}</b> de {searchable.length} espaços disponíveis
                   </span>
                   <span className="spacer" />
-                  <button className="link" disabled={running} onClick={() => setSelected(searchable)}>Todos</button>
-                  <button className="link" disabled={running} onClick={() => setSelected([])}>Nenhum</button>
+                  <button className="link" disabled={running} onClick={() => { setSelected(searchable); setPreferred([]); }}>Todos</button>
+                  <button className="link" disabled={running} onClick={() => { setSelected([]); setPreferred([]); }}>Nenhum</button>
                 </div>
               )}
               {!build && <p className="doll-hint muted small">Importe uma build para ver o seu equipamento aqui.</p>}
@@ -619,6 +673,19 @@ function App() {
                         />
                         <NumField label="Ganho mínimo" suffix="%" value={minGain} onChange={setMinGain} />
                         <NumField label="Anúncios por espaço" hint="1 a 100" suffix="" value={listingsPerSlot} onChange={setListingsPerSlot} disabled={running} />
+                        <label className="field">
+                          <span className="field-label">Modo de busca</span>
+                          <select value={searchMode} onChange={(e) => setSearchMode(e.target.value === "all" ? "all" : "focused")} disabled={running}>
+                            <option value="focused">Focada</option>
+                            <option value="all">Completa</option>
+                          </select>
+                        </label>
+                        <label className="field">
+                          <span className="field-label">Espaços na busca focada</span>
+                          <select value={focusedCount} onChange={(e) => setFocusedCount(Number(e.target.value))} disabled={running}>
+                            {SEARCHABLE.map((slot, index) => <option key={slot}>{index + 1}</option>)}
+                          </select>
+                        </label>
                         <span className="muted small budget-hint">
                           Ganho mínimo de {fmtNum(minGain)}% na lista.
                         </span>
@@ -650,6 +717,14 @@ function App() {
                       )}
                     </div>
                   </details>
+                  {searchMode === "focused" && (
+                    <p className="muted small" aria-live="polite">
+                      {preparingFocus ? "Avaliando o equipamento no PoB…"
+                        : focused.length ? <>Busca focada · {focused.map(({ slot, reason }) => `${SLOT_LABELS[slot]} (${reason})`).join(", ")}
+                          {currentPreview?.failed && " · Avaliação parcial do equipamento"}</>
+                          : "Marque espaços para a busca focada."}
+                    </p>
+                  )}
                   <div className="ritual-go">
                     {tracked.length > 0 ? (
                       <div className={`progress ${running ? "live" : ""}`}>
@@ -672,7 +747,7 @@ function App() {
                       </div>
                     ) : (
                       <span className="muted small go-hint">
-                        {selected.length} {selected.length === 1 ? "espaço na busca" : "espaços na busca"}
+                        {plannedSlots.length} {plannedSlots.length === 1 ? "espaço na busca" : "espaços na busca"}
                       </span>
                     )}
                     {running ? (
@@ -685,22 +760,30 @@ function App() {
                         onClick={() => startAnalysis()}
                         // Not while the build or the enemy is being reloaded, nor before the
                         // league's own prices are in (the budget is sent in exalts).
-                        disabled={!selected.length || !searchReady}
+                        disabled={!plannedSlots.length || !searchReady}
                       >
-                        <Glyph.Eye /> Buscar upgrades
+                        <Glyph.Eye /> {searchMode === "all" ? "Buscar em todos os espaços" : "Buscar upgrades"}
                       </button>
                     )}
                   </div>
-                  {!running && (suggested || (finished > 0 && selected.length > 0)) && (
+                  {!running && (
                     <div className="search-actions">
+                      {searchMode === "focused" ? (
+                        <button className="btn small" disabled={!searchReady || !eligible.length} onClick={() => {
+                          setSearchMode("all");
+                          void startAnalysis(eligible);
+                        }}>Buscar em todos os espaços</button>
+                      ) : (
+                        <button className="btn small" onClick={() => setSearchMode("focused")}>Voltar à busca focada</button>
+                      )}
                       {cached > 0 && <UpgradeNotice>Busca em cache · {cached} {cached === 1 ? "espaço" : "espaços"}</UpgradeNotice>}
                       {suggested && (
                         <button className="btn small" disabled={!searchReady} onClick={() => startAnalysis([suggested])}>
                           Priorizar {SLOT_LABELS[suggested] ?? suggested}
                         </button>
                       )}
-                      {finished > 0 && selected.length > 0 && (
-                        <button className="btn small ghost" disabled={!searchReady} onClick={() => startAnalysis(selected)}>
+                      {finished > 0 && plannedSlots.length > 0 && (
+                        <button className="btn small ghost" disabled={!searchReady} onClick={() => startAnalysis()}>
                           Atualizar resultados
                         </button>
                       )}
@@ -792,6 +875,10 @@ const PRESETS: Preset[] = [
   { id: "maps", label: "Mapas", title: "Contra monstros normais; dano e defesa pesam igual", dps: 1, ehp: 1, enemy: "None" },
   { id: "bosses", label: "Chefes", title: "Contra um chefe pináculo; o dano pesa bem mais", dps: 1.5, ehp: 0.5, enemy: "Pinnacle" },
 ];
+
+function searchableSlots(build: BuildSummary) {
+  return SEARCHABLE.filter((slot) => slot !== "Weapon 2" || build.canSearchOffhand !== false);
+}
 
 /** A number kept in localStorage. */
 function useStored(key: string, initial: number): [number, (v: number) => void] {

@@ -375,6 +375,26 @@ fn set_league(app: AppHandle, state: State<'_, AppState>, league: String) {
     save_oracle_options(&app, &opts);
 }
 
+/// Mede o equipamento no PoB antes de escolher os espaços. Nenhuma consulta ao trade.
+#[tauri::command]
+async fn slot_strengths(
+    app: AppHandle, state: State<'_, AppState>, slots: Vec<String>, dps_weight: f64, ehp_weight: f64,
+) -> Result<HashMap<String, Value>, String> {
+    let _change = state.build_change.lock().await;
+    if state.running.load(Ordering::SeqCst) {
+        return Err("aguarde a busca terminar".into());
+    }
+    let engine = state.engine(&app).await?;
+    let mut strengths = HashMap::new();
+    for slot in slots.into_iter().filter(|s| SEARCHABLE.contains(&s.as_str())) {
+        let strength = engine.call("slot_strength", json!({
+            "slot": slot, "dpsWeight": dps_weight, "ehpWeight": ehp_weight, "tradeType": "securable",
+        })).await.map_err(|e| format!("{e:#}"))?;
+        strengths.insert(slot, strength);
+    }
+    Ok(strengths)
+}
+
 /// Starts the search in the background. Progress arrives as `analysis` events.
 #[tauri::command]
 async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: AnalysisOptions) -> Result<(), String> {
@@ -1221,6 +1241,7 @@ pub fn run() {
             list_leagues,
             default_rates,
             start_analysis,
+            slot_strengths,
             cancel_analysis,
             auth_status,
             open_login,

@@ -83,6 +83,16 @@ local function equippedItems()
 	return list
 end
 
+-- Bases de referência para procurar um item que o PoB aceite na mão secundária vazia.
+local function emptyOffhandBase()
+	for _, name in ipairs({ "Broadhead Quiver", "Splintered Tower Shield", "Twig Focus", "Rattling Sceptre" }) do
+		local base = data.itemBases[name]
+		if base and build.itemsTab:IsItemValidForSlot({ base = base, type = base.type, rarity = "RARE" }, "Weapon 2") then
+			return name
+		end
+	end
+end
+
 local function mainSkillName()
 	local ms = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
 	return ms and ms.activeEffect and ms.activeEffect.grantedEffect and ms.activeEffect.grantedEffect.name or nil
@@ -191,6 +201,7 @@ function handlers.load_build(p)
 		mainSkill = mainSkillName(),
 		stats = currentStats(),
 		items = equippedItems(),
+		canSearchOffhand = not not (build.itemsTab.items[build.itemsTab.slots["Weapon 2"].selItemId] or emptyOffhandBase()),
 	}
 end
 
@@ -524,11 +535,20 @@ local function defaultStatWeights(dpsWeight, ehpWeight)
 end
 
 local queryGen
-function handlers.trade_query(p)
+local function tradeQuery(p, emptyBase)
 	local slot = build.itemsTab.slots[p.slot]
 	assert(slot, "unknown slot " .. tostring(p.slot))
 	queryGen = queryGen or new("TradeQueryGenerator"):TradeQueryGenerator({ itemsTab = build.itemsTab })
-	queryGen.itemsTab = build.itemsTab
+	local itemsTab = build.itemsTab
+	local equipped = itemsTab.items[slot.selItemId]
+	if emptyBase then
+		-- O gerador usa a base de referência para escolher a categoria e pesar mods.
+		-- A substituição fica só na visão do gerador, sem equipar nada na build.
+		local item = new("Item"):Item("Rarity: RARE\nReferência\n" .. emptyBase)
+		itemsTab = setmetatable({ items = { [-1] = item } }, { __index = itemsTab })
+		slot = setmetatable({ selItemId = -1 }, { __index = slot })
+	end
+	queryGen.itemsTab = itemsTab
 	queryGen.queryTab = { itemsTab = build.itemsTab }
 	local tradeTypes = { securable = 1, available = 2, onlineleague = 3, online = 4, any = 5 }
 	queryGen.tradeTypeIndex = tradeTypes[p.tradeType or "securable"] or 1
@@ -536,7 +556,6 @@ function handlers.trade_query(p)
 	queryGen.requesterCallback = function(_, query, errMsg) result = { query = query, error = errMsg } end
 	queryGen.requesterContext = {}
 	local statWeights = p.statWeights or defaultStatWeights(p.dpsWeight, p.ehpWeight)
-	local equipped = build.itemsTab.items[slot.selItemId]
 	local maxLevel = p.maxLevel or characterLevel()
 	queryGen:StartQuery(slot, {
 		statWeights = statWeights,
@@ -569,6 +588,67 @@ function handlers.trade_query(p)
 		end
 	end
 	result.filterCount = result.query and #result.query.stats[1].filters or 0
+	return result
+end
+
+function handlers.trade_query(p) return tradeQuery(p) end
+
+local upgradeQueries = {}
+local queryOutput, queryDpsWeight, queryEhpWeight
+function handlers.upgrade_trade_query(p)
+	local output = build.calcsTab.mainOutput
+	if queryOutput ~= output or queryDpsWeight ~= p.dpsWeight or queryEhpWeight ~= p.ehpWeight then
+		upgradeQueries = {}
+		queryOutput, queryDpsWeight, queryEhpWeight = output, p.dpsWeight, p.ehpWeight
+	end
+	local cached = upgradeQueries[p.slot]
+	if cached then return cached end
+	local slot = build.itemsTab.slots[p.slot]
+	local emptyBase
+	if p.slot == "Weapon 2" and not build.itemsTab.items[slot.selItemId] then
+		emptyBase = assert(emptyOffhandBase(), "a build não pode equipar um item neste espaço")
+	end
+	local result = tradeQuery(p, emptyBase)
+	if not result.error then upgradeQueries[p.slot] = result end
+	return result
+end
+
+local tradeHelpers = LoadModule("Classes/TradeHelpers")
+function handlers.slot_strength(p)
+	local slot = build.itemsTab.slots[p.slot]
+	local item = slot and build.itemsTab.items[slot.selItemId]
+	if not item then return {} end
+	local result = { itemLevel = item.itemLevel, requiredLevel = item.requirements.naturalLevel }
+	local ok, generated = pcall(handlers.upgrade_trade_query, p)
+	if not ok or not generated.query then return result end
+	-- O PoB define o piso da query como metade de currentStatDiff.
+	result.equippedValue = generated.query.stats[1].value.min * 2
+	local typical, count, useful = 0, 0, {}
+	-- O gerador já ordena por contribuição média. Use até seis rolagens de referência.
+	for _, mod in ipairs(generated.mods) do
+		local hash = mod.id:match("stat_(%d+)")
+		if hash and not useful[hash] then
+			useful[hash] = true
+			if count < 6 then
+				typical = typical + mod.weight * mod.mean
+				count = count + 1
+			end
+		end
+	end
+	result.typicalValue = typical
+	result.usefulMods = 0
+	for _, list in ipairs({ item.explicitModLines, item.implicitModLines }) do
+		for _, mod in ipairs(list) do
+			if item:CheckModLineVariant(mod) then
+				for _, hash in ipairs(tradeHelpers.findTradeHash(mod.line)) do
+					if useful[tostring(hash)] then
+						result.usefulMods = result.usefulMods + 1
+						break
+					end
+				end
+			end
+		end
+	end
 	return result
 end
 

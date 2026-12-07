@@ -17,6 +17,7 @@ export interface BuildSummary {
   mainSkill?: string;
   stats: Record<string, number>;
   items: EquippedItem[];
+  canSearchOffhand?: boolean;
   /** Set when the build came from a file saved by Path of Building. */
   source?: BuildSource;
   /** Where the character is in the game and what the numbers are calculated against. */

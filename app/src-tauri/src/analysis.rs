@@ -517,7 +517,7 @@ impl Analysis {
         let generated = self
             .pob()
             .call(
-                "trade_query",
+                "upgrade_trade_query",
                 json!({ "slot": slot, "tradeType": "securable", "dpsWeight": opts.dps_weight, "ehpWeight": opts.ehp_weight }),
             )
             .await?;
