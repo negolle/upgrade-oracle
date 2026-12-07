@@ -262,6 +262,15 @@ impl Tier {
 pub fn upgrade_query(
     generated: &Value, need: &Value, tier: Tier, price: Option<(f64, Option<&str>)>, logged_in: bool, relaxed: bool,
 ) -> Value {
+    upgrade_query_with_mods(generated, need, tier, price, logged_in, relaxed, 8)
+}
+
+/// Como `upgrade_query`, com o número de mods da busca `count` (8 normalmente; menos quando o
+/// trade recusa a consulta como complexa demais).
+pub fn upgrade_query_with_mods(
+    generated: &Value, need: &Value, tier: Tier, price: Option<(f64, Option<&str>)>, logged_in: bool, relaxed: bool,
+    max_mods: usize,
+) -> Value {
     let mut query = with_max_price(&generated["query"], price);
     if !relaxed {
         query = with_attributes(&query, need);
@@ -289,13 +298,30 @@ pub fn upgrade_query(
             Tier::Strong => Some(0.85),
             Tier::Top => Some(1.0),
         };
-        let min_count = count_threshold(&query, 8);
-        query = count_query(&query, 8, min_count, Some(&generated["mods"]), typical_min);
+        let min_count = count_threshold(&query, max_mods);
+        query = count_query(&query, max_mods, min_count, Some(&generated["mods"]), typical_min);
     }
     // Barato: os mais baratos que já são upgrade. Demais níveis: maior soma ponderada primeiro
     // (como o PoB), dentro do teto de preço. Sem login a consulta vira `count`, sem soma.
     let sort = if logged_in && tier != Tier::Cheap { json!({ "statgroup.0": "desc" }) } else { json!({ "price": "asc" }) };
     json!({ "query": query, "sort": sort })
+}
+
+/// O trade recusou a consulta como complexa demais ("Query is too complex...").
+pub fn is_too_complex(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<StopAll>().is_none() && format!("{err:#}").to_lowercase().contains("query is too complex")
+}
+
+/// A recusa por complexidade veio com a dica de login: o trade tratou o pedido como deslogado,
+/// ou seja, ignorou o cookie da sessão.
+pub fn suggests_login(err: &anyhow::Error) -> bool {
+    format!("{err:#}").to_lowercase().contains("logging in will increase")
+}
+
+/// O teto de preço de uma consulta já montada, para refazê-la sem login com o mesmo teto.
+pub fn body_price(body: &Value) -> Option<(f64, Option<String>)> {
+    let price = &body["query"]["filters"]["trade_filters"]["filters"]["price"];
+    Some((price["max"].as_f64()?, price["option"].as_str().map(String::from)))
 }
 
 /// Quantos dos mods importantes (até `max_mods`, só os que ajudam a build) o anúncio precisa
@@ -470,6 +496,9 @@ pub struct TradeClient {
     /// The user's own trade-site session (POESESSID), read from the login window's cookie
     /// store. Kept in memory only and sent only to www.pathofexile.com.
     session: std::sync::RwLock<(Option<String>, u64)>,
+    /// O trade tratou a sessão como deslogada nesta análise: as buscas seguintes já saem na forma
+    /// simples. Zera ao trocar de sessão e no início de cada análise.
+    session_ignored: std::sync::atomic::AtomicBool,
 }
 
 impl TradeClient {
@@ -492,7 +521,7 @@ impl TradeClient {
         // Hourly data: a handful of calls per hour at most.
         limiters.insert("cx", Limiter::with_rules(parse_rules("3:10:60")));
         let offline_fetch = std::env::var_os("UO_OFFLINE_FETCH").and_then(|p| std::fs::read_to_string(p).ok());
-        Ok(Self { http, limiters: std::sync::Arc::new(Mutex::new(limiters)), offline_fetch, session: Default::default() })
+        Ok(Self { http, limiters: std::sync::Arc::new(Mutex::new(limiters)), offline_fetch, session: Default::default(), session_ignored: Default::default() })
     }
 
     pub fn set_session(&self, poesessid: Option<String>) {
@@ -501,7 +530,21 @@ impl TradeClient {
         if session.0 != poesessid {
             session.0 = poesessid;
             session.1 += 1;
+            self.session_ignored.store(false, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    /// Há cookie E o trade ainda não o recusou nesta análise: vale a busca ponderada.
+    pub fn effective_login(&self) -> bool {
+        self.logged_in() && !self.session_ignored()
+    }
+
+    pub fn session_ignored(&self) -> bool {
+        self.session_ignored.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn set_session_ignored(&self, ignored: bool) {
+        self.session_ignored.store(ignored, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn logged_in(&self) -> bool {
@@ -786,11 +829,71 @@ impl TradeClient {
         let url = format!("{HOST}/api/trade2/fetch/{}?query={}", ids.join(","), query_id);
         self.send_with_retry("fetch", self.http.get(url), on_wait, true).await
     }
+
+    /// Pergunta ao GGG se o cookie é de uma conta logada: a GGG também dá POESESSID a visitantes
+    /// anônimos. `/my-account` não é endpoint do trade, então não passa pelo limitador. Sem
+    /// redirecionamento: um 3xx para /login é justamente a resposta de "deslogado".
+    pub async fn check_session(&self, poesessid: &str) -> SessionCheck {
+        let req = self
+            .http
+            .get(format!("{HOST}/my-account"))
+            .header(reqwest::header::COOKIE, format!("POESESSID={poesessid}"))
+            .timeout(Duration::from_secs(10));
+        match req.send().await {
+            Ok(resp) => {
+                let location = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok());
+                classify_session_response(resp.status().as_u16(), location)
+            }
+            Err(_) => SessionCheck::Unknown,
+        }
+    }
+}
+
+/// Resultado da checagem do cookie de sessão junto à GGG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionCheck {
+    Valid,
+    Invalid,
+    /// Rede, 5xx, Cloudflare etc.: tratado como logado; a busca corrige depois (`SessionLost`).
+    Unknown,
+}
+
+impl SessionCheck {
+    /// Só `Invalid` derruba a sessão; na dúvida o jogador não fica trancado para fora.
+    pub fn is_logged_in(self) -> bool {
+        self != SessionCheck::Invalid
+    }
+}
+
+/// Decide a partir da resposta de `/my-account`: 200 = logado; 3xx para /login = deslogado.
+pub fn classify_session_response(status: u16, location: Option<&str>) -> SessionCheck {
+    match status {
+        200 => SessionCheck::Valid,
+        // Sem sessão, /my-account responde 401 a clientes como o app (conferido em dez/2026).
+        401 => SessionCheck::Invalid,
+        301 | 302 | 303 | 307 | 308 if location.is_some_and(|l| l.contains("/login")) => SessionCheck::Invalid,
+        _ => SessionCheck::Unknown,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_session_responses() {
+        assert_eq!(classify_session_response(200, None), SessionCheck::Valid);
+        assert_eq!(classify_session_response(302, Some("/login")), SessionCheck::Invalid);
+        assert_eq!(classify_session_response(301, Some("https://www.pathofexile.com/login?redir=/my-account")), SessionCheck::Invalid);
+        assert_eq!(classify_session_response(302, Some("/my-account/home")), SessionCheck::Unknown);
+        assert_eq!(classify_session_response(302, None), SessionCheck::Unknown);
+        assert_eq!(classify_session_response(401, None), SessionCheck::Invalid);
+        assert_eq!(classify_session_response(403, None), SessionCheck::Unknown);
+        assert_eq!(classify_session_response(503, Some("/login")), SessionCheck::Unknown);
+        assert!(SessionCheck::Unknown.is_logged_in());
+        assert!(SessionCheck::Valid.is_logged_in());
+        assert!(!SessionCheck::Invalid.is_logged_in());
+    }
 
     #[test]
     fn parses_headers() {

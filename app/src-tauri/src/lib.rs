@@ -435,6 +435,11 @@ async fn auth_status(app: AppHandle, state: State<'_, AppState>) -> Result<AuthS
     // Cookies must be read off the command thread (WebView2 deadlocks otherwise).
     let a = app.clone();
     let session = tauri::async_runtime::spawn_blocking(move || read_session(&a)).await.map_err(|e| e.to_string())?;
+    // A GGG dá POESESSID até a visitantes anônimos: só vale se a conta estiver logada de fato.
+    let session = match session {
+        Some(s) if state.trade.check_session(&s).await.is_logged_in() => Some(s),
+        _ => None,
+    };
     state.trade.set_session(session);
     Ok(AuthState { logged_in: state.trade.logged_in() })
 }
@@ -449,6 +454,7 @@ async fn open_login(app: AppHandle) -> Result<(), String> {
     }
     let url: tauri::Url = format!("{POE_URL}/login").parse().map_err(|e: url::ParseError| e.to_string())?;
     let handle = app.clone();
+    let checking = Arc::new(std::sync::atomic::AtomicBool::new(false));
     WebviewWindowBuilder::new(&app, LOGIN_WINDOW, WebviewUrl::External(url))
         .title("Entrar no Path of Exile")
         .inner_size(520.0, 760.0)
@@ -456,19 +462,32 @@ async fn open_login(app: AppHandle) -> Result<(), String> {
             if payload.event() != tauri::webview::PageLoadEvent::Finished {
                 return;
             }
-            // Logged in once the site sets POESESSID and leaves the login page.
+            // Fora da página de login, o cookie só conta depois que a GGG confirma a conta logada
+            // (páginas intermediárias e visitantes anônimos também têm POESESSID).
             if payload.url().path().starts_with("/login") {
                 return;
             }
+            // Uma validação por vez: carregamentos em sequência não geram pedidos repetidos.
+            if checking.swap(true, Ordering::SeqCst) {
+                return;
+            }
             let handle = handle.clone();
+            let checking = checking.clone();
             std::thread::spawn(move || {
-                if let Some(session) = read_session(&handle) {
-                    handle.state::<AppState>().trade.set_session(Some(session));
-                    let _ = handle.emit("auth", AuthState { logged_in: true });
-                    if let Some(w) = handle.get_webview_window(LOGIN_WINDOW) {
-                        let _ = w.close();
+                let session = read_session(&handle);
+                tauri::async_runtime::spawn(async move {
+                    if let Some(session) = session {
+                        let trade = handle.state::<AppState>().trade.clone();
+                        if trade.check_session(&session).await.is_logged_in() {
+                            trade.set_session(Some(session));
+                            let _ = handle.emit("auth", AuthState { logged_in: true });
+                            if let Some(w) = handle.get_webview_window(LOGIN_WINDOW) {
+                                let _ = w.close();
+                            }
+                        }
                     }
-                }
+                    checking.store(false, Ordering::SeqCst);
+                });
             });
         })
         .build()

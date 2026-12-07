@@ -77,6 +77,8 @@ function App() {
   const [pins, setPins] = useState<{ key: string; upgrade: Ranked; preset: PresetId }[]>([]);
   const [slotFilter, setSlotFilter] = useState<string>("all");
   const [loggedIn, setLoggedIn] = useState(false);
+  // O trade ignorou o cookie da sessão nesta análise: a busca ponderada não está valendo.
+  const [sessionLost, setSessionLost] = useState(false);
   const authRevision = useRef(0);
   // Open until the first build is imported; the user can toggle it any time.
   const [tutorialOpen, setTutorialOpen] = useState(true);
@@ -90,6 +92,7 @@ function App() {
     const updateAuth = ({ loggedIn }: { loggedIn: boolean }) => {
       authRevision.current += 1;
       setLoggedIn(loggedIn);
+      setSessionLost(false);
     };
     invoke<{ loggedIn: boolean }>("auth_status").then(updateAuth).catch(() => {});
     const un = listen<{ loggedIn: boolean }>("auth", ({ payload }) => updateAuth(payload));
@@ -161,6 +164,9 @@ function App() {
           break;
         case "waiting":
           setWaiting(p.seconds);
+          break;
+        case "sessionLost":
+          setSessionLost(true);
           break;
         case "restartSlots":
           setUpgrades((u) => u.filter((item) => !p.slots.includes(item.slot)));
@@ -318,6 +324,7 @@ function App() {
     searchSetup.current = { label: searchLabel, priority: prioritySetup, rank: rankOptions, buildLevel: build?.level, histKey, authRevision: authRevision.current };
     setSelected(slots);
     setUpgrades([]);
+    setSessionLost(false);
     setSlotFilter("all");
     setSlotStatus(Object.fromEntries(slots.map((s) => [s, { message: "na fila", state: "queued" as const }])));
     setError(null);
@@ -483,8 +490,8 @@ function App() {
           <div className={`trade-seal ${loggedIn ? "on" : ""}`}>
             <span className="dot" />
             <span className="ts-text">
-              <b>{loggedIn ? "Conectado ao trade" : "Sem login no trade"}</b>
-              <span>{loggedIn ? "busca ponderada" : "busca simples"}</span>
+              <b>{loggedIn && sessionLost ? "Login não reconhecido" : loggedIn ? "Conectado ao trade" : "Sem login no trade"}</b>
+              <span>{loggedIn && !sessionLost ? "busca ponderada" : sessionLost ? "busca simples · entre de novo" : "busca simples"}</span>
             </span>
             {loggedIn ? (
               <button className="btn quiet small" disabled={running} onClick={() => {

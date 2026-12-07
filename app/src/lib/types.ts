@@ -105,6 +105,7 @@ export type Progress =
   | { kind: "listingQuery"; slots: string[]; listingIds: string[]; tradeUrl: string }
   | { kind: "slotDone"; slot: string; found: number; checked: number; message: string; cached: boolean }
   | { kind: "slotError"; slot: string; message: string }
+  | { kind: "sessionLost" }
   | { kind: "done" };
 
 export interface AnalysisOptions {

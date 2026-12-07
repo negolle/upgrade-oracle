@@ -112,6 +112,8 @@ pub enum Progress {
     ListingQuery { slots: Vec<String>, listing_ids: Vec<String>, trade_url: String },
     SlotDone { slot: String, found: usize, checked: usize, message: String, cached: bool },
     SlotError { slot: String, message: String },
+    /// O trade tratou a sessão como deslogada: o resto da análise usa a busca simples.
+    SessionLost,
     Done,
 }
 
@@ -459,6 +461,8 @@ impl Analysis {
         &self, opts: AnalysisOptions, cache: &Mutex<SearchCache>, emit: impl Fn(Progress) + Send + Sync,
     ) -> Result<()> {
         let on_wait = |d: std::time::Duration| emit(Progress::Waiting { seconds: d.as_secs().max(1) });
+        // Cada análise confere de novo se o trade aceita a sessão.
+        self.trade.set_session_ignored(false);
         // Fila de grupos: um grupo cujos slots precisam de atributos diferentes é expandido em
         // grupos de um slot antes do ciclo de erro/cancelamento/reinício, para que cada anel
         // tenha o seu (um erro no Ring 2 não pode sobrescrever o SlotDone do Ring 1).
@@ -548,7 +552,9 @@ impl Analysis {
             emit(event);
         };
         self.run_group(slots, opts, &capture, on_wait).await?;
-        if !self.cancel.load(Ordering::Relaxed) && session == self.trade.session_revision() {
+        // Resultado da busca simples por login não reconhecido não vai para o cache: quem
+        // corrigir o login (mesmo com o mesmo cookie) deve refazer a busca ponderada.
+        if !self.cancel.load(Ordering::Relaxed) && session == self.trade.session_revision() && !self.trade.session_ignored() {
             let entry = CachedGroup { options, session, started, events: events.into_inner().unwrap() };
             cache.lock().unwrap().insert(entry, Instant::now());
         }
@@ -666,8 +672,15 @@ impl Analysis {
             queries.push((slot.as_str(), self.trade_query(slot, opts).await?));
         }
         let (_, generated) = easiest_to_beat(queries);
+        // Quando o trade ignora o cookie, as buscas seguintes já saem na forma simples.
+        let marked = |event: Progress| {
+            if matches!(event, Progress::SessionLost) {
+                self.trade.set_session_ignored(true);
+            }
+            emit(event);
+        };
         run_group_search(
-            slots, opts, &generated, &need, self.trade.logged_in(), &say, emit,
+            slots, opts, &generated, &need, self.trade.effective_login(), &say, &marked,
             |body| async move { self.search_tier(&body, opts, on_wait).await },
             |ids, query_id| async move {
                 trade::until_cancelled(&self.cancel, async {
@@ -698,13 +711,15 @@ where
 {
     let per_tier = opts.listings_per_slot.clamp(1, 10);
     let (search, fetch, pob) = (&search, &fetch, &pob);
+    let fallback = SearchFallback::default();
+    let fallback = &fallback;
     let (listings, relaxed) = run_tiers(generated, need, opts, logged_in, ListingProgress::default(), |mut progress, tier, body, relaxed| async move {
         if relaxed {
             say("tentando filtros mais leves para encontrar upgrades");
         } else {
             say(&format!("buscando {} no trade", tier.label()));
         }
-        let found = search(body).await?;
+        let found = search_or_simplify(search, generated, need, tier, body, relaxed, logged_in, fallback, emit).await?;
         if found.total == 0 {
             return Ok((progress, TierOutcome::Empty));
         }
@@ -752,19 +767,80 @@ where
         };
         Ok((progress, outcome))
     }).await?;
+    let note = fallback.note.lock().unwrap().take();
     for slot in slots {
         let s = slot.as_str();
         let found = listings.good.get(s).copied().unwrap_or(0);
         let checked = listings.checked.get(s).copied().unwrap_or(0);
-        emit(Progress::SlotDone {
-            slot: slot.clone(),
-            found,
-            checked,
-            message: slot_outcome(found, checked, relaxed, opts),
-            cached: false,
-        });
+        let outcome = slot_outcome(found, checked, relaxed, opts);
+        let message = match note {
+            Some(note) if outcome.is_empty() => note.to_string(),
+            Some(note) => format!("{outcome}. {note}"),
+            None => outcome,
+        };
+        emit(Progress::SlotDone { slot: slot.clone(), found, checked, message, cached: false });
     }
     Ok(())
+}
+
+const NOTE_SESSION_LOST: &str = "O trade não reconheceu o login; busca simples usada. Entre de novo no trade.";
+const NOTE_SIMPLIFIED: &str = "O trade achou a busca complexa demais; usei menos mods.";
+
+/// Estado da busca de um grupo quando o trade recusa a consulta como complexa demais.
+#[derive(Default)]
+struct SearchFallback {
+    /// O trade tratou a sessão como deslogada: as demais faixas já saem na forma simples.
+    lost: AtomicBool,
+    note: std::sync::Mutex<Option<&'static str>>,
+}
+
+/// Roda a busca; se o trade a recusar como complexa demais, tenta de novo na forma `count`
+/// sem login (a de `upgrade_query` com `logged_in = false`), com até 2 novas buscas por faixa:
+/// 8 e 6 mods vindos da consulta ponderada, ou 6 e 4 quando a consulta já era `count`.
+/// Cada tentativa passa por `search`, isto é, pelo limitador. Se o trade ainda disse
+/// "Logging in will increase this limit" com a sessão presente, ele ignorou o cookie: as faixas
+/// seguintes pulam a busca ponderada.
+#[allow(clippy::too_many_arguments)]
+async fn search_or_simplify<S, F>(
+    search: &S, generated: &Value, need: &Value, tier: trade::Tier, body: Value, relaxed: bool, logged_in: bool,
+    state: &SearchFallback, emit: &(impl Fn(Progress) + Sync),
+) -> Result<trade::SearchResult>
+where
+    S: Fn(Value) -> F,
+    F: std::future::Future<Output = Result<trade::SearchResult>> + Send,
+{
+    let mut last;
+    let sizes = if logged_in && state.lost.load(Ordering::SeqCst) {
+        last = None;
+        [8, 6]
+    } else {
+        match search(body.clone()).await {
+            Err(e) if trade::is_too_complex(&e) => {
+                if logged_in && trade::suggests_login(&e) {
+                    state.lost.store(true, Ordering::SeqCst);
+                    emit(Progress::SessionLost);
+                }
+                last = Some(e);
+                if logged_in { [8, 6] } else { [6, 4] }
+            }
+            other => return other,
+        }
+    };
+    let price = trade::body_price(&body);
+    for mods in sizes {
+        let price = price.as_ref().map(|(max, currency)| (*max, currency.as_deref()));
+        let simple = trade::upgrade_query_with_mods(generated, need, tier, price, false, relaxed, mods);
+        match search(simple).await {
+            Err(e) if trade::is_too_complex(&e) => last = Some(e),
+            Ok(found) => {
+                let lost = state.lost.load(Ordering::SeqCst);
+                *state.note.lock().unwrap() = Some(if lost { NOTE_SESSION_LOST } else { NOTE_SIMPLIFIED });
+                return Ok(found);
+            }
+            err => return err,
+        }
+    }
+    Err(last.expect("ao menos uma tentativa falhou"))
 }
 
 fn breaks_defense_goals(upgrade: &Upgrade, opts: &AnalysisOptions) -> bool {
@@ -1297,6 +1373,162 @@ mod tests {
             assert!(matches!(events.into_inner().unwrap().as_slice(),
                 [Progress::SlotDone { checked: 0, message, .. }] if message.contains("filtros mais leves")));
         }
+    }
+
+    const TOO_COMPLEX: &str = "o trade recusou a busca: Query is too complex. Please reduce the amount of filters used.";
+    const LOGIN_HINT: &str = " Logging in will increase this limit.";
+
+    fn eight_mods() -> Value {
+        let filters: Vec<Value> = (0..8).map(|i| json!({ "id": format!("explicit.m{i}"), "value": { "weight": 8 - i } })).collect();
+        json!({ "query": { "stats": [{ "type": "weight", "filters": filters }] } })
+    }
+
+    fn mods_asked(body: &Value) -> usize {
+        body["query"]["stats"][0]["filters"].as_array().map_or(0, Vec::len)
+    }
+
+    #[tokio::test]
+    async fn recusa_por_complexidade_com_login_refaz_uma_vez_como_count_e_marca_a_sessao() {
+        let generated = eight_mods();
+        let bodies = Mutex::new(Vec::new());
+        let events = Mutex::new(Vec::new());
+        let state = SearchFallback::default();
+        let found = search_or_simplify(
+            &|body: Value| {
+                let mut bodies = bodies.lock().unwrap();
+                bodies.push(body);
+                std::future::ready(if bodies.len() == 1 {
+                    Err(anyhow::anyhow!("{TOO_COMPLEX}{LOGIN_HINT}"))
+                } else {
+                    Ok(search_result("simples", &["elmo"]))
+                })
+            },
+            &generated, &Value::Null, trade::Tier::Top, trade::upgrade_query(&generated, &Value::Null, trade::Tier::Top, None, true, false),
+            false, true, &state, &|event| events.lock().unwrap().push(event),
+        ).await.unwrap();
+        assert_eq!(found.id, "simples");
+        let bodies = bodies.into_inner().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["query"]["stats"][0]["type"], "weight");
+        assert_eq!(bodies[1]["query"]["stats"][0]["type"], "count");
+        assert_eq!(bodies[1]["sort"], json!({ "price": "asc" }));
+        assert_eq!(mods_asked(&bodies[1]), 8);
+        assert!(matches!(events.into_inner().unwrap().as_slice(), [Progress::SessionLost]));
+        assert!(state.lost.load(Ordering::SeqCst));
+        assert_eq!(state.note.lock().unwrap().unwrap(), NOTE_SESSION_LOST);
+    }
+
+    #[tokio::test]
+    async fn sessao_marcada_como_ignorada_pula_a_busca_ponderada_nas_faixas_seguintes() {
+        let generated = eight_mods();
+        let state = SearchFallback::default();
+        state.lost.store(true, Ordering::SeqCst);
+        let bodies = Mutex::new(Vec::new());
+        search_or_simplify(
+            &|body: Value| {
+                bodies.lock().unwrap().push(body);
+                std::future::ready(Ok(search_result("simples", &[])))
+            },
+            &generated, &Value::Null, trade::Tier::Cheap, trade::upgrade_query(&generated, &Value::Null, trade::Tier::Cheap, None, true, false),
+            false, true, &state, &|_| panic!("a sessão já estava marcada"),
+        ).await.unwrap();
+        let bodies = bodies.into_inner().unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0]["query"]["stats"][0]["type"], "count");
+    }
+
+    #[tokio::test]
+    async fn count_complexo_demais_reduz_os_mods_ate_duas_novas_tentativas() {
+        let generated = eight_mods();
+        for succeed_at in [Some(6), Some(4), None] {
+            let state = SearchFallback::default();
+            let asked = Mutex::new(Vec::new());
+            let body = trade::upgrade_query(&generated, &Value::Null, trade::Tier::Top, Some((50.0, None)), false, false);
+            assert_eq!(mods_asked(&body), 8);
+            let result = search_or_simplify(
+                &|body: Value| {
+                    let n = mods_asked(&body);
+                    asked.lock().unwrap().push(n);
+                    // Sem login nunca aparece a dica de login.
+                    std::future::ready(if Some(n) == succeed_at {
+                        Ok(search_result("menor", &["elmo"]))
+                    } else {
+                        Err(anyhow::anyhow!("{TOO_COMPLEX}"))
+                    })
+                },
+                &generated, &Value::Null, trade::Tier::Top, body, false, false, &state, &|_| panic!("sem login não há sessão a marcar"),
+            ).await;
+            // 1 busca original + no máximo 2 novas.
+            let expected: &[usize] = match succeed_at { Some(6) => &[8, 6], _ => &[8, 6, 4] };
+            assert_eq!(*asked.lock().unwrap(), expected);
+            assert_eq!(result.is_ok(), succeed_at.is_some());
+            if let Err(e) = result {
+                assert!(trade::is_too_complex(&e));
+            }
+            assert!(!state.lost.load(Ordering::SeqCst));
+            // O teto de preço da consulta original vale nas novas.
+        }
+    }
+
+    #[tokio::test]
+    async fn outros_erros_nao_disparam_a_busca_simples() {
+        let generated = eight_mods();
+        let calls = Mutex::new(0);
+        let result = search_or_simplify(
+            &|_| {
+                *calls.lock().unwrap() += 1;
+                std::future::ready(Err(anyhow::anyhow!("o trade recusou a busca: HTTP 400")))
+            },
+            &generated, &Value::Null, trade::Tier::Top, json!({}), false, true, &SearchFallback::default(), &|_| {},
+        ).await;
+        assert!(result.is_err());
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn nota_da_busca_simples_chega_ao_resumo_do_espaco() {
+        let mut opts = opts();
+        opts.tiers = 1;
+        let generated = eight_mods();
+        let events = Mutex::new(Vec::new());
+        let attempts = Mutex::new(0);
+        run_group_search(&["Helmet".into()], &opts, &generated, &Value::Null, true,
+            &|_| {}, &|event| events.lock().unwrap().push(event),
+            |_| {
+                let mut attempts = attempts.lock().unwrap();
+                *attempts += 1;
+                std::future::ready(if *attempts == 1 {
+                    Err(anyhow::anyhow!("{TOO_COMPLEX}{LOGIN_HINT}"))
+                } else {
+                    Ok(search_result("vazia", &[]))
+                })
+            },
+            |_, _| std::future::ready(Err(anyhow::anyhow!("sem anúncios"))),
+            |_, _| std::future::ready(Err(anyhow::anyhow!("sem anúncios"))),
+        ).await.unwrap();
+        let events = events.into_inner().unwrap();
+        assert!(matches!(&events[0], Progress::SessionLost));
+        assert!(matches!(events.last(), Some(Progress::SlotDone { message, .. }) if message.contains("Entre de novo no trade")));
+    }
+
+    #[test]
+    fn trade_classifica_a_recusa_por_complexidade_e_a_dica_de_login() {
+        let plain = anyhow::anyhow!("{TOO_COMPLEX}");
+        let hinted = anyhow::anyhow!("{TOO_COMPLEX}{LOGIN_HINT}");
+        assert!(trade::is_too_complex(&plain) && !trade::suggests_login(&plain));
+        assert!(trade::is_too_complex(&hinted) && trade::suggests_login(&hinted));
+        assert!(!trade::is_too_complex(&anyhow::anyhow!("o trade recusou a busca: HTTP 400")));
+        assert!(!trade::is_too_complex(&trade::StopAll("sem conexão".into(), None).into()));
+    }
+
+    #[test]
+    fn teto_de_preco_da_consulta_original_e_recuperado() {
+        let generated = eight_mods();
+        let body = trade::upgrade_query(&generated, &Value::Null, trade::Tier::Top, Some((50.0, Some("divine"))), true, false);
+        assert_eq!(trade::body_price(&body), Some((50.0, Some("divine".to_string()))));
+        assert_eq!(trade::body_price(&json!({})), None);
+        let six = trade::upgrade_query_with_mods(&generated, &Value::Null, trade::Tier::Top, None, false, false, 6);
+        assert_eq!(mods_asked(&six), 6);
     }
 
     #[tokio::test]
