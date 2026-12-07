@@ -7,6 +7,7 @@ import {
 } from "../lib/oracle";
 import { fmtPrice, ago, SOURCE_LABEL } from "../lib/price";
 import { CURRENCY_LABELS } from "../lib/format";
+import { fmtCountdown } from "../lib/wait";
 import { OracleReport, Currency } from "./OracleReport";
 import { WaystonePanel } from "./Waystone";
 import { Glyph, Sigil } from "../ui/icons";
@@ -89,7 +90,7 @@ const Loading = ({ text }: { text: string }) => (
 function PriceCard({ price }: { price: PriceState }) {
   if (price.status === "loading") return <Card label="Preço"><Loading text="consultando…" /></Card>;
   if (price.status === "waiting")
-    return <Card label="Preço"><Loading text={`limite do trade: ${price.seconds}s`} /></Card>;
+    return <Card label="Preço"><Loading text={`limite do trade da GGG (seu IP): volta em ${fmtCountdown(price.seconds)}`} /></Card>;
   if (price.status === "error" || price.status === "skipped")
     return (
       <Card label="Preço" cls="off">

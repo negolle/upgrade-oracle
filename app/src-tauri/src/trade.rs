@@ -269,10 +269,12 @@ pub fn upgrade_query(
     let weight_group = &mut query["stats"][0];
     if generated["equipped"] == true {
         let pob_floor = weight_group["value"]["min"].as_f64().unwrap_or_default().max(0.0);
-        // O PoB põe o piso na metade do impacto do item equipado. A primeira busca pede 3/4 do
-        // impacto, o que já corta a maioria dos anúncios piores que o equipado (o jogador via
-        // "nenhum dos 30 é melhor que o seu"); vazia, a busca relaxada volta ao piso do PoB.
-        let floor = if relaxed { pob_floor } else { pob_floor * 1.5 };
+        // O PoB põe o piso na metade do valor ponderado do item equipado (`minWeight =
+        // currentStatDiff * 0.5`). Abaixo do equipado quase todo anúncio é pior que o que o
+        // jogador veste (o app mostrava "nenhum dos 30 é melhor"). A busca estrita exige o valor
+        // do próprio item (2x o piso do PoB). A relaxada aceita até 0,85x dele: os pesos são
+        // aproximações lineares e o teto de resistência pode fazer uma soma um pouco menor valer.
+        let floor = if relaxed { pob_floor * 1.7 } else { pob_floor * 2.0 };
         weight_group["value"]["min"] = json!(floor);
     } else {
         weight_group.as_object_mut().unwrap().remove("value");
@@ -281,18 +283,34 @@ pub fn upgrade_query(
     if logged_in {
         fit_weighted_query(&mut query);
     } else {
-        let typical_min = if relaxed { None } else {
-            match tier {
-                Tier::Cheap => Some(0.75),
-                Tier::Strong => Some(0.85),
-                Tier::Top => Some(1.0),
-            }
+        // A busca relaxada só afrouxa o filtro de atributos e o piso, nunca o rigor dos mods.
+        let typical_min = match tier {
+            Tier::Cheap => Some(0.75),
+            Tier::Strong => Some(0.85),
+            Tier::Top => Some(1.0),
         };
-        let min_count = if relaxed { 1 } else { 2 };
+        let min_count = count_threshold(&query, 8);
         query = count_query(&query, 8, min_count, Some(&generated["mods"]), typical_min);
     }
+    // Barato: os mais baratos que já são upgrade. Demais níveis: maior soma ponderada primeiro
+    // (como o PoB), dentro do teto de preço. Sem login a consulta vira `count`, sem soma.
     let sort = if logged_in && tier != Tier::Cheap { json!({ "statgroup.0": "desc" }) } else { json!({ "price": "asc" }) };
     json!({ "query": query, "sort": sort })
+}
+
+/// Quantos dos mods importantes (até `max_mods`, só os que ajudam a build) o anúncio precisa
+/// ter na busca `count`: ao menos metade deles, e nunca menos que 2.
+fn count_threshold(query: &Value, max_mods: usize) -> u32 {
+    let mut seen = std::collections::HashSet::new();
+    let n = query["stats"].as_array().into_iter().flatten()
+        .filter(|g| g["type"] == "weight")
+        .flat_map(|g| g["filters"].as_array().into_iter().flatten())
+        .filter(|f| f["value"]["weight"].as_f64().unwrap_or(0.0) > 0.0)
+        .filter_map(|f| f["id"].as_str())
+        .filter(|id| seen.insert(*id))
+        .count()
+        .min(max_mods);
+    ((n as u32 + 1) / 2).max(2)
 }
 
 fn fit_weighted_query(query: &mut Value) {
@@ -1054,7 +1072,8 @@ mod tests {
         let need = json!({ "Str": 12 });
         let strict = upgrade_query(&generated, &need, Tier::Cheap, Some((3830.0, None)), true, false);
         assert_eq!(strict["sort"], json!({ "price": "asc" }));
-        assert_eq!(strict["query"]["stats"][0]["value"]["min"], 90.0);
+        // O piso estrito é o valor do próprio item equipado (2x o piso do PoB).
+        assert_eq!(strict["query"]["stats"][0]["value"]["min"], 120.0);
         assert_eq!(strict["query"]["stats"][1]["filters"][0]["value"]["min"], 12.0);
         let filters = &strict["query"]["filters"];
         assert_eq!(filters["trade_filters"]["filters"]["price"]["max"], 3830.0);
@@ -1062,7 +1081,8 @@ mod tests {
         assert_eq!(filters["req_filters"]["filters"], json!({ "lvl": { "max": 84 } }));
         let relaxed = upgrade_query(&generated, &need, Tier::Strong, Some((3830.0, None)), true, true);
         assert_eq!(relaxed["sort"], json!({ "statgroup.0": "desc" }));
-        assert_eq!(relaxed["query"]["stats"][0]["value"]["min"], 60.0);
+        // A relaxada aceita 0,85x do valor equipado (1,7x o piso do PoB).
+        assert!((relaxed["query"]["stats"][0]["value"]["min"].as_f64().unwrap() - 102.0).abs() < 1e-9);
         assert_eq!(relaxed["query"]["filters"], *filters);
         assert_eq!(relaxed["query"]["stats"].as_array().unwrap().len(), 1);
 
@@ -1084,7 +1104,7 @@ mod tests {
         let need = Value::Null;
         let caster = upgrade_query(&generated, &need, Tier::Cheap, None, true, false);
         assert!(caster["query"]["filters"]["equipment_filters"].is_null());
-        assert_eq!(caster["query"]["stats"][0]["value"]["min"], 37.5);
+        assert_eq!(caster["query"]["stats"][0]["value"]["min"], 50.0);
         generated["equipped"] = json!(false);
         let empty = upgrade_query(&generated, &need, Tier::Cheap, None, true, false);
         assert!(empty["query"]["stats"][0].get("value").is_none());
@@ -1114,6 +1134,39 @@ mod tests {
         assert_eq!(stats[1]["filters"].as_array().unwrap().len(), 3);
         assert_eq!(weights, &mods[..28]);
         assert!(54 + 4 + 4 + 3 * 3 + 4 * (weights.len() + 3) <= 196);
+    }
+
+    #[test]
+    fn sem_login_exige_metade_dos_mods_importantes_e_o_relaxado_nao_vira_um_so_mod() {
+        let filters: Vec<_> = (0..10).map(|n| json!({ "id": format!("explicit.m{n}"), "value": { "weight": 1.0 } })).collect();
+        let mods: Vec<_> = (0..10).map(|n| json!({ "id": format!("explicit.m{n}"), "mean": 20.0 })).collect();
+        let generated = json!({ "equipped": true, "mods": mods, "query": {
+            "stats": [{ "type": "weight", "value": { "min": 50.0 }, "filters": filters }]
+        } });
+        for relaxed in [false, true] {
+            for tier in Tier::ALL {
+                let q = upgrade_query(&generated, &Value::Null, tier, None, false, relaxed);
+                // 8 mods considerados: pelo menos 4.
+                assert_eq!(q["query"]["stats"][0]["value"]["min"], 4);
+                assert_eq!(q["query"]["stats"][0]["filters"].as_array().unwrap().len(), 8);
+                assert_eq!(q["sort"], json!({ "price": "asc" }));
+            }
+        }
+        let few = json!({ "stats": [{ "type": "weight", "filters": [
+            { "id": "explicit.a", "value": { "weight": 1.0 } }, { "id": "explicit.b", "value": { "weight": 1.0 } },
+            { "id": "explicit.c", "value": { "weight": 1.0 } }
+        ] }] });
+        assert_eq!(count_threshold(&few, 8), 2);
+    }
+
+    #[test]
+    fn niveis_fortes_ordenam_pela_soma_ponderada_e_o_barato_pelo_preco() {
+        let generated = json!({ "equipped": true, "query": { "stats": [{ "type": "weight", "value": { "min": 10.0 }, "filters": [
+            { "id": "explicit.a", "value": { "weight": 1.0 } }
+        ] }] } });
+        for (tier, sort) in [(Tier::Cheap, json!({ "price": "asc" })), (Tier::Strong, json!({ "statgroup.0": "desc" })), (Tier::Top, json!({ "statgroup.0": "desc" }))] {
+            assert_eq!(upgrade_query(&generated, &Value::Null, tier, None, true, false)["sort"], sort);
+        }
     }
 
     #[test]

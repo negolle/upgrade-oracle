@@ -285,6 +285,16 @@ where
     for (i, &(tier, max)) in tiers.iter().enumerate() {
         // Uma faixa na moeda da carteira preserva o valor original. As outras
         // aceitam qualquer moeda e deixam o teto da carteira para a validação local.
+        // Sem login, os níveis seguintes só pedem rolls maiores sobre os mesmos filtros: se a
+        // primeira busca veio vazia, eles são subconjunto dela. Resta só a versão relaxada.
+        if first_empty && !logged_in && i >= 1 {
+            let retry = trade::upgrade_query(generated, need, tiers[0].0, tiers[0].1.map(|m| (m, None)), logged_in, true);
+            if !sent.contains(&retry) {
+                relaxed = true;
+                (state, _) = run(state, tiers[0].0, retry, relaxed).await?;
+            }
+            break;
+        }
         let native = opts.wallet_limit.as_ref().and_then(|w| w.native.as_ref()).filter(|_| i == 1);
         let price = native.map(|p| (p.amount, Some(p.currency.as_str()))).or(max.map(|m| (m, None)));
         let mut body = trade::upgrade_query(generated, need, tier, price, logged_in, false);
@@ -293,6 +303,11 @@ where
         if i == 1 && i + 1 < tiers.len() && first_empty
             && (!logged_in || sent[0]["query"]["stats"] == body["query"]["stats"])
         {
+            continue;
+        }
+        // Economia de requisições: são 2 buscas por espaço. A terceira (a relaxada) só roda se
+        // as duas primeiras não acharam upgrade para todos os espaços do grupo.
+        if i >= 2 && outcome == TierOutcome::HasUpgrade {
             continue;
         }
         // Reserva a última tentativa manual para os espaços ainda sem ganho confirmado.
@@ -1108,16 +1123,23 @@ mod tests {
                 // As duas primeiras amostras foram simuladas e ficaram abaixo do mínimo.
                 Ok((attempts, TierOutcome::NeedsUpgrade))
             }).await.unwrap();
-            assert!(relaxed);
+            // Sem login a relaxada difere da estrita só pelo filtro de atributos (aqui não há),
+            // então o terceiro nível é uma busca estrita nova.
+            assert_eq!(relaxed, logged_in);
             assert_eq!(attempts.len(), 3);
             let (_, retry, _) = &attempts[2];
             assert_eq!(retry["query"]["filters"]["trade_filters"]["filters"]["price"]["max"], 1000.0);
-            assert_eq!(retry["query"]["stats"][0]["value"]["min"], if logged_in { json!(100.0) } else { json!(1) });
+            // Relaxada: 0,85x do equipado (170 se o piso do PoB é 100); sem login, nunca "1 mod".
+            if logged_in {
+                assert!((retry["query"]["stats"][0]["value"]["min"].as_f64().unwrap() - 170.0).abs() < 1e-9);
+            } else {
+                assert_eq!(retry["query"]["stats"][0]["value"]["min"], 2);
+            }
             if logged_in {
                 let (tier, cheap, _) = &attempts[1];
                 assert_eq!(*tier, trade::Tier::Cheap);
                 assert_eq!(cheap["sort"], json!({ "price": "asc" }));
-                assert_eq!(cheap["query"]["stats"][0]["value"]["min"], 150.0);
+                assert_eq!(cheap["query"]["stats"][0]["value"]["min"], 200.0);
             }
         }
     }
@@ -1198,7 +1220,7 @@ mod tests {
                     1 => search_result("primeira", &["elmo"]),
                     2 => search_result("segunda", &["elmo"]),
                     3 => {
-                        assert_eq!(body["query"]["stats"][0]["value"]["min"], 100.0);
+                        assert!((body["query"]["stats"][0]["value"]["min"].as_f64().unwrap() - 170.0).abs() < 1e-9);
                         search_result("relaxada", &["elmo2"])
                     }
                     _ => unreachable!(),
@@ -1222,6 +1244,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn terceira_busca_so_roda_se_as_duas_primeiras_nao_acharam_upgrade() {
+        let mut opts = opts();
+        opts.max_price_ex = Some(1000.0);
+        let generated = json!({ "equipped": true, "mods": [{ "id": "explicit.a", "mean": 100 }],
+            "query": { "stats": [{ "type": "weight", "value": { "min": 100 }, "filters": [
+                { "id": "explicit.a", "value": { "weight": 1 } }
+            ] }] } });
+        for logged_in in [false, true] {
+            let count = |outcome: fn() -> TierOutcome| {
+                let generated = &generated;
+                let opts = &opts;
+                async move {
+                    run_tiers(generated, &Value::Null, opts, logged_in, 0usize, |n, _, _, _| async move { Ok((n + 1, outcome())) })
+                        .await.unwrap().0
+                }
+            };
+            assert_eq!(count(|| TierOutcome::HasUpgrade).await, 2);
+            assert_eq!(count(|| TierOutcome::NeedsUpgrade).await, 3);
+        }
+    }
+
+    #[tokio::test]
     async fn consulta_estrita_vazia_pula_direto_para_os_filtros_leves() {
         let mut opts = opts();
         opts.max_price_ex = Some(1000.0);
@@ -1234,7 +1278,7 @@ mod tests {
         for logged_in in [false, true] {
             let attempts = Mutex::new(Vec::new());
             let events = Mutex::new(Vec::new());
-            run_group_search(&["Helmet".into()], &opts, &generated, &Value::Null, logged_in,
+            run_group_search(&["Helmet".into()], &opts, &generated, &json!({ "Str": 10 }), logged_in,
                 &|_| {}, &|event| events.lock().unwrap().push(event),
                 |body| {
                     attempts.lock().unwrap().push(body);
@@ -1245,7 +1289,11 @@ mod tests {
             ).await.unwrap();
             let attempts = attempts.into_inner().unwrap();
             assert_eq!(attempts.len(), 2);
-            assert_eq!(attempts[1]["query"]["stats"][0]["value"]["min"], if logged_in { json!(100.0) } else { json!(1) });
+            if logged_in {
+                assert!((attempts[1]["query"]["stats"][0]["value"]["min"].as_f64().unwrap() - 170.0).abs() < 1e-9);
+            } else {
+                assert_eq!(attempts[1]["query"]["stats"][0]["value"]["min"], 2);
+            }
             assert!(matches!(events.into_inner().unwrap().as_slice(),
                 [Progress::SlotDone { checked: 0, message, .. }] if message.contains("filtros mais leves")));
         }

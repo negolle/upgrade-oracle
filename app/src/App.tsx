@@ -22,6 +22,7 @@ import { NumField } from "./views/Opportunities";
 import { searchPriceLimit, walletEx, walletSearchLimit, type Wallet } from "./lib/wallet";
 import { includeListingQuery } from "./lib/upgradeChoices";
 import { addPoints, historyKey, loadHistory, recommendedSlot, saveHistory, searchPriorityKey, snapshot, trends, withSearchPriority, type PricePoint } from "./lib/history";
+import { waitMessage, WAIT_HINT } from "./lib/wait";
 import "./theme.css";
 
 /** `checked`: listings simulated in a finished slot (its outcome line counts upgrades live). */
@@ -652,7 +653,7 @@ function App() {
                         <div className="pbar"><i style={{ width: `${(finished / tracked.length) * 100}%` }} /></div>
                         <span className="ptext">
                           {waiting ? (
-                            <><Glyph.Hourglass className="spin-slow" /> Aguardando {waiting}s pelo limite do trade…</>
+                            <><Glyph.Hourglass className="spin-slow" /> {waitMessage(waiting)} <span className="muted">{WAIT_HINT}</span></>
                           ) : running && current ? (
                             <><span className="pulse-dot" /> {SLOT_LABELS[current[0]] ?? current[0]}: {current[1].message}</>
                           ) : running ? (

@@ -8,6 +8,7 @@ import {
   type BulkItem, type Deal, type FlipEvent, type FlipKind, type FlipOptions, type Opportunity,
 } from "../lib/flip";
 import { CURRENCY_LABELS } from "../lib/format";
+import { waitMessage, WAIT_HINT } from "../lib/wait";
 import { FLIPS_PAGE_SIZE, flipDateInput, loadFlips, markSold, markUnsold, registerFlip, saveFlips, summarizeMarkets, type Flip, type FlipDraft } from "../lib/flips";
 import { Glyph, Silhouette } from "../ui/icons";
 
@@ -270,7 +271,7 @@ export function Opportunities({ leagues, league, setLeague, leagueLocked }: {
               </div>
               <span className="ptext">
                 {waiting ? (
-                  <><Glyph.Hourglass className="spin-slow" /> Aguardando {waiting}s pelo limite do trade…</>
+                  <><Glyph.Hourglass className="spin-slow" /> {waitMessage(waiting)} <span className="muted">{WAIT_HINT}</span></>
                 ) : nextIn ? (
                   <><Glyph.Hourglass className="spin-slow" /> Próxima rodada em {Math.ceil(nextIn / 60)} min</>
                 ) : running && status ? (
