@@ -20,6 +20,8 @@ test("considera raridade, nível de item, requisito e mods úteis", () => {
   const boots = item("Boots");
   assert.deepEqual(scoreSlot(boots, { ...typical, itemLevel: 25 }, 60), { score: 35, reason: "nível baixo" });
   assert.equal(scoreSlot(boots, { ...typical, requiredLevel: 25 }, 60).score, 35);
+  assert.deepEqual(scoreSlot(boots, { ...typical, itemLevel: 80, requiredLevel: 12 }, 85),
+    { score: 50, reason: "fraco para a build" });
   assert.deepEqual(scoreSlot(boots, { ...typical, usefulMods: 1 }), { score: 40, reason: "poucos mods úteis" });
   assert.equal(scoreSlot(boots, { ...typical, usefulMods: 1, equippedValue: 100 }).score, 100);
 });

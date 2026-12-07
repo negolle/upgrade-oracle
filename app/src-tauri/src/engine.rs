@@ -484,17 +484,25 @@ rl.on("line", (l) => {
 
     #[tokio::test]
     #[ignore]
-    async fn slot_strength_uses_the_weighted_query_and_preserves_the_build() {
+    async fn forca_do_espaco_inclui_a_runa_e_preserva_a_build() {
         let engine = Engine::start(&EngineConfig::discover().unwrap()).await.unwrap();
         let build = engine.call("load_build", json!({ "xml": fixture_at(80, "") })).await.unwrap();
-        let params = json!({ "slot": "Boots", "dpsWeight": 1.0, "ehpWeight": 0.5, "tradeType": "securable" });
+        let params = json!({ "slot": "Helmet", "dpsWeight": 0.0, "ehpWeight": 1.0, "tradeType": "securable" });
         let strength = engine.call("slot_strength", params.clone()).await.unwrap();
-        let query = engine.call("upgrade_trade_query", params).await.unwrap();
         assert_eq!(strength["itemLevel"], 80);
         assert!(strength["typicalValue"].as_f64().unwrap() > 0.0, "{strength}");
         assert!(strength["usefulMods"].as_u64().unwrap() > 0, "{strength}");
-        let equipped = query["query"]["stats"][0]["value"]["min"].as_f64().unwrap() * 2.0;
-        assert!((strength["equippedValue"].as_f64().unwrap() - equipped).abs() < 1e-9);
+        assert_eq!(engine.call("items", json!({})).await.unwrap()["items"], build["items"]);
+
+        let xml = fixture_at(80, "").replacen("Implicits: 0\n+80 to maximum Life",
+            "Implicits: 1\n{rune}+100 to maximum Life\n+80 to maximum Life", 1);
+        let with_rune = engine.call("load_build", json!({ "xml": xml })).await.unwrap();
+        let improved = engine.call("slot_strength", params).await.unwrap();
+        assert!(with_rune["stats"]["Life"].as_f64().unwrap() > build["stats"]["Life"].as_f64().unwrap());
+        assert!(
+            improved["equippedValue"].as_f64().unwrap() > strength["equippedValue"].as_f64().unwrap(),
+            "{strength} -> {improved}",
+        );
 
         assert_eq!(build["canSearchOffhand"], true);
         let query = engine.call("upgrade_trade_query", json!({
@@ -502,6 +510,6 @@ rl.on("line", (l) => {
         })).await.unwrap();
         assert_eq!(query["equipped"], false);
         assert_eq!(query["query"]["filters"]["type_filters"]["filters"]["category"]["option"], "armour.quiver");
-        assert_eq!(engine.call("items", json!({})).await.unwrap()["items"], build["items"]);
+        assert_eq!(engine.call("items", json!({})).await.unwrap()["items"], with_rune["items"]);
     }
 }

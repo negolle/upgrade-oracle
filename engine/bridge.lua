@@ -578,6 +578,7 @@ local function tradeQuery(p, emptyBase)
 	result.seconds = os.clock() - t0
 	result.maxLevel = maxLevel
 	result.statWeights = statWeights
+	result.referenceValue = queryGen.calcContext.baseStatValue
 	result.equipped = equipped ~= nil
 	-- Typical roll of each mod (the generator's mean stat diff over its weight), so a search
 	-- without login can ask for values that matter instead of any roll of the mod.
@@ -621,8 +622,17 @@ function handlers.slot_strength(p)
 	local result = { itemLevel = item.itemLevel, requiredLevel = item.requirements.naturalLevel }
 	local ok, generated = pcall(handlers.upgrade_trade_query, p)
 	if not ok or not generated.query then return result end
-	-- O PoB define o piso da query como metade de currentStatDiff.
-	result.equippedValue = generated.query.stats[1].value.min * 2
+	-- Compara o item completo e a base de teste com o espaço vazio, na escala dos pesos do PoB.
+	local measured, equippedValue, referenceValue = pcall(function()
+		local calc, equipped = build.calcsTab:GetMiscCalculator()
+		local empty = calc({ repSlotName = p.slot })
+		local ratio = queryGen.WeightedRatioOutputs
+		local emptyValue = ratio(equipped, empty, generated.statWeights) * 1000
+		return ratio(equipped, equipped, generated.statWeights) * 1000 - emptyValue,
+			generated.referenceValue - emptyValue
+	end)
+	if not measured then return result end
+	result.equippedValue = equippedValue
 	local typical, count, useful = 0, 0, {}
 	-- O gerador já ordena por contribuição média. Use até seis rolagens de referência.
 	for _, mod in ipairs(generated.mods) do
@@ -635,7 +645,7 @@ function handlers.slot_strength(p)
 			end
 		end
 	end
-	result.typicalValue = typical
+	result.typicalValue = referenceValue + typical
 	result.usefulMods = 0
 	for _, list in ipairs({ item.explicitModLines, item.implicitModLines }) do
 		for _, mod in ipairs(list) do

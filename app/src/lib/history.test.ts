@@ -1,7 +1,7 @@
 // Run with: npm test (Node 22.6+ strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addPoints, recommendedSlot, searchPriorityKey, snapshot, trends, withSearchPriority, type SlotItem } from "./history.ts";
+import { addPoints, recommendedSlot, searchHistorySetup, searchPriorityKey, snapshot, trends, withSearchPriority, type SlotItem } from "./history.ts";
 
 const item = (slot: string, gain: number, priceDiv: number, hidden: string | null = null): SlotItem => ({
   slot, gain, priceDiv, hidden, unusable: false,
@@ -86,4 +86,22 @@ test("a prioridade ignora anúncios acima do nível da build", () => {
   ];
   const points = withSearchPriority([], slots, ranked, 100, "", "build A", 80);
   assert.equal(recommendedSlot(points, slots, "build A", 100), "Boots");
+});
+
+test("amostras de tamanhos diferentes não compartilham tendências nem prioridade", () => {
+  const first = searchHistorySetup(["preset"], 0);
+  const later = searchHistorySetup(["preset"], 40);
+  assert.deepEqual(first, searchHistorySetup(["preset"], 1.9));
+  assert.equal(searchHistorySetup(["preset"], 120).sampleSize, 100);
+  const priority = (label: string) => searchPriorityKey([label], {}, 0);
+  const now = 3_600_000;
+  const small = [{ ...item("Boots", 10, 4), value: 4 }];
+  const large = [{ ...item("Boots", 10, 1), value: 10 }];
+  const before = withSearchPriority(snapshot(small, 0, first.label), ["Boots", "Helmet"], small,
+    0, first.label, priority(first.label));
+  const after = withSearchPriority(snapshot(large, now, later.label), ["Boots"], large,
+    now, later.label, priority(later.label));
+  const history = [...before, ...after];
+  assert.deepEqual(trends(history), []);
+  assert.equal(recommendedSlot(history, ["Boots", "Helmet"], priority(later.label), now), null);
 });

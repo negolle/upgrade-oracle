@@ -432,7 +432,7 @@ fn count_query(pob_query: &Value, max_mods: usize, min_count: u32, mods: Option<
 /// no connection, or the trade site's rate limit. Retrying other slots would only make
 /// the penalty worse.
 #[derive(Debug)]
-pub struct StopAll(pub String);
+pub struct StopAll(pub String, pub(crate) Option<u64>);
 
 impl std::fmt::Display for StopAll {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -548,7 +548,7 @@ impl TradeClient {
                     return Ok(());
                 }
                 if deadline.is_some_and(|end| now > end || w > end.saturating_duration_since(now)) {
-                    return Err(StopAll("limite do trade".into()).into());
+                    return Err(StopAll("limite do trade".into(), None).into());
                 }
                 w
             };
@@ -569,6 +569,37 @@ impl TradeClient {
         req: reqwest::RequestBuilder,
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<String> {
+        self.send_with_retry(policy, req, on_wait, false).await
+    }
+
+    // O limitador já recebeu o Retry-After. Só a busca manual espera uma penalidade curta e tenta de novo.
+    async fn send_with_retry(
+        &self,
+        policy: &'static str,
+        req: reqwest::RequestBuilder,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+        retry: bool,
+    ) -> Result<String> {
+        if retry {
+            if let Some(again) = req.try_clone() {
+                match self.send_once(policy, req, on_wait).await {
+                    Err(e) if e.downcast_ref::<StopAll>().and_then(|s| s.1).is_some_and(|secs| secs <= 300) => {
+                        // The limiter is already blocked for Retry-After; acquire waits it out.
+                        return self.send_once(policy, again, on_wait).await;
+                    }
+                    other => return other,
+                }
+            }
+        }
+        self.send_once(policy, req, on_wait).await
+    }
+
+    async fn send_once(
+        &self,
+        policy: &'static str,
+        req: reqwest::RequestBuilder,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+    ) -> Result<String> {
         self.acquire(policy, on_wait).await?;
         let session = self.session.read().unwrap().0.clone();
         let req = match session {
@@ -583,7 +614,7 @@ impl TradeClient {
             let resp = req
                 .send()
                 .await
-                .map_err(|e| StopAll(format!("sem conexão com o site de trade ({e})")))?;
+                .map_err(|e| StopAll(format!("sem conexão com o site de trade ({e})"), None))?;
             sync_limits(&limiters, policy, &resp).await;
             let status = resp.status();
             let retry_after: u64 = resp
@@ -598,7 +629,7 @@ impl TradeClient {
         let (status, retry_after, body) = sent.await.map_err(|e| anyhow!("pedido ao trade interrompido ({e})"))??;
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let wait = if retry_after >= 120 { format!("{} min", retry_after.div_ceil(60)) } else { format!("{retry_after} s") };
-            return Err(StopAll(format!("limite do trade atingido; tente de novo em {wait}")).into());
+            return Err(StopAll(format!("limite do trade atingido; tente de novo em {wait}"), Some(retry_after)).into());
         }
         if !status.is_success() {
             let msg = serde_json::from_str::<Value>(&body)
@@ -654,6 +685,16 @@ impl TradeClient {
         body: &Value,
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<SearchResult> {
+        self.search_with_retry(league, body, on_wait, false).await
+    }
+
+    pub(crate) async fn search_with_retry(
+        &self,
+        league: &str,
+        body: &Value,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+        retry: bool,
+    ) -> Result<SearchResult> {
         if let Some(raw) = &self.offline_fetch {
             let v: Value = serde_json::from_str(raw)?;
             let ids: Vec<String> = v["result"].as_array().into_iter().flatten()
@@ -661,7 +702,7 @@ impl TradeClient {
             return Ok(SearchResult { id: "offline".into(), total: ids.len() as u64, ids });
         }
         let url = format!("{HOST}/api/trade2/search/poe2/{}", urlencoding::encode(league));
-        let text = self.send("search", self.http.post(url).json(body), on_wait).await?;
+        let text = self.send_with_retry("search", self.http.post(url).json(body), on_wait, retry).await?;
         let v: Value = serde_json::from_str(&text)?;
         Ok(SearchResult {
             id: v["id"].as_str().unwrap_or_default().to_string(),
@@ -720,14 +761,28 @@ impl TradeClient {
         query_id: &str,
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<String> {
+        self.fetch_with_retry(ids, query_id, on_wait, false).await
+    }
+
+    pub(crate) async fn fetch_with_retry(
+        &self,
+        ids: &[String],
+        query_id: &str,
+        on_wait: &(dyn Fn(Duration) + Send + Sync),
+        retry: bool,
+    ) -> Result<String> {
         if ids.is_empty() || ids.len() > 10 {
             bail!("fetch aceita de 1 a 10 itens");
         }
         if let Some(raw) = &self.offline_fetch {
-            return Ok(raw.clone());
+            let mut response: Value = serde_json::from_str(raw)?;
+            if let Some(listings) = response["result"].as_array_mut() {
+                listings.retain(|listing| listing["id"].as_str().is_some_and(|id| ids.iter().any(|wanted| wanted == id)));
+            }
+            return Ok(response.to_string());
         }
         let url = format!("{HOST}/api/trade2/fetch/{}?query={}", ids.join(","), query_id);
-        self.send("fetch", self.http.get(url), on_wait).await
+        self.send_with_retry("fetch", self.http.get(url), on_wait, retry).await
     }
 
     /// Pergunta ao GGG se o cookie é de uma conta logada: a GGG também dá POESESSID a visitantes
@@ -779,6 +834,67 @@ pub fn classify_session_response(status: u16, location: Option<&str>) -> Session
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fetch_offline_retorna_apenas_os_ids_de_cada_lote() {
+        let mut trade = TradeClient::new("teste").unwrap();
+        let listings: Vec<_> = (0..25).map(|id| json!({ "id": id.to_string() })).collect();
+        trade.offline_fetch = Some(json!({ "result": listings }).to_string());
+        let found = trade.search("liga", &json!({}), &|_| {}).await.unwrap();
+        for ids in found.ids[..20].chunks(10) {
+            let raw = trade.fetch(ids, &found.id, &|_| {}).await.unwrap();
+            let fetched: Value = serde_json::from_str(&raw).unwrap();
+            let fetched_ids: Vec<_> = fetched["result"].as_array().unwrap().iter()
+                .map(|listing| listing["id"].as_str().unwrap()).collect();
+            assert_eq!(fetched_ids, ids);
+        }
+    }
+
+    #[tokio::test]
+    async fn busca_manual_espera_429_curto_e_tenta_so_uma_vez() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        for (policy, seconds, retry, second_status) in [
+            ("search", 1, true, Some("200 OK")),
+            ("fetch", 0, true, Some("429 Too Many Requests")),
+            ("search", 301, true, None),
+            ("fetch", 1, false, None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let mut requests = Vec::new();
+                for status in ["429 Too Many Requests"].into_iter().chain(second_status) {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut reader = BufReader::new(&stream);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    requests.push(Instant::now());
+                    write!(stream, "HTTP/1.1 {status}\r\nRetry-After: {seconds}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                }
+                requests
+            });
+            let mut trade = TradeClient::new("teste").unwrap();
+            trade.http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let req = trade.http.get(url);
+            let result = tokio::time::timeout(Duration::from_secs(5),
+                trade.send_with_retry(policy, req, &|_| {}, retry)).await.unwrap();
+            if second_status == Some("200 OK") {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().downcast_ref::<StopAll>().unwrap().1, Some(seconds));
+            }
+            let requests = server.join().unwrap();
+            if let [first, second] = requests.as_slice() {
+                assert!(*second - *first >= Duration::from_secs(seconds));
+            }
+        }
+    }
 
     #[test]
     fn classifies_session_responses() {

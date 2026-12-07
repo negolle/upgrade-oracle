@@ -387,6 +387,9 @@ async fn slot_strengths(
     let engine = state.engine(&app).await?;
     let mut strengths = HashMap::new();
     for slot in slots.into_iter().filter(|s| SEARCHABLE.contains(&s.as_str())) {
+        if state.running.load(Ordering::SeqCst) {
+            return Err("aguarde a busca terminar".into());
+        }
         let strength = engine.call("slot_strength", json!({
             "slot": slot, "dpsWeight": dps_weight, "ehpWeight": ehp_weight, "tradeType": "securable",
         })).await.map_err(|e| format!("{e:#}"))?;
@@ -395,15 +398,46 @@ async fn slot_strengths(
     Ok(strengths)
 }
 
+async fn wait_for_build_change(build_change: &Mutex<()>, cancel: &AtomicBool) -> bool {
+    trade::until_cancelled(cancel, async {
+        drop(build_change.lock().await);
+        Ok(())
+    }).await.is_ok() && !cancel.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cancelar_a_busca_desiste_da_espera_pela_build() {
+    let build_change = Mutex::new(());
+    let guard = build_change.lock().await;
+    let cancel = AtomicBool::new(false);
+    let wait = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(wait_for_build_change(&build_change, &cancel), async {
+            tokio::task::yield_now().await;
+            cancel.store(true, Ordering::SeqCst);
+        })
+    });
+    assert!(!wait.await.unwrap().0);
+    drop(guard);
+    cancel.store(false, Ordering::SeqCst);
+    assert!(wait_for_build_change(&build_change, &cancel).await);
+}
+
 /// Starts the search in the background. Progress arrives as `analysis` events.
 #[tauri::command]
-async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: AnalysisOptions) -> Result<(), String> {
+async fn start_analysis(
+    app: AppHandle, state: State<'_, AppState>, options: AnalysisOptions, refresh: Option<bool>,
+) -> Result<(), String> {
     if state.running.swap(true, Ordering::SeqCst) {
         return Err("uma análise já está rodando".into());
     }
     state.cancel.store(false, Ordering::SeqCst);
     // Uma troca de build, de inimigo ou simulação de compra em curso termina primeiro.
-    drop(state.build_change.lock().await);
+    if !wait_for_build_change(&state.build_change, &state.cancel).await {
+        state.running.store(false, Ordering::SeqCst);
+        let _ = app.emit("analysis", Progress::Done);
+        return Ok(());
+    }
     let engine = match state.engine(&app).await {
         Ok(e) => e,
         Err(e) => {
@@ -419,6 +453,9 @@ async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: Ana
     let analysis = Analysis::new(engine, state.trade.clone(), state.cancel.clone(), Some(restart));
     let running = state.running.clone();
     let cache = state.search_cache.clone();
+    if refresh.unwrap_or(false) {
+        cache.lock().unwrap().invalidate_slots(&options.slots);
+    }
     tauri::async_runtime::spawn(async move {
         let emit = |p: Progress| {
             let _ = app.emit("analysis", p);
@@ -1142,7 +1179,6 @@ async fn alert_loop(app: AppHandle) {
                 rates: rates.clone(),
                 // A vigia usa uma busca por espaço, sob o teto do alerta.
                 max_price_ex: Some(opts.max_price_ex),
-                wallet_limit: None,
                 defense_targets: None,
                 min_gain: opts.min_gain,
             };

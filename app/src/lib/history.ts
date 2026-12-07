@@ -45,6 +45,11 @@ export function snapshot(items: SlotItem[], at: number, setup = ""): PricePoint[
   });
 }
 
+export function searchHistorySetup(setup: readonly (string | number)[], listingsPerSlot: number) {
+  const sampleSize = Math.min(100, Math.max(1, Math.trunc(listingsPerSlot)));
+  return { label: [...setup, sampleSize].join("|"), sampleSize };
+}
+
 export function searchPriorityKey(setup: readonly unknown[], rates: Record<string, number>, maxPriceEx: number) {
   return JSON.stringify([...setup, Object.entries(rates).sort(([a], [b]) => a.localeCompare(b)), maxPriceEx]);
 }

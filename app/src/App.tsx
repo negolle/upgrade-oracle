@@ -19,8 +19,8 @@ import { ago, SOURCE_LABEL } from "./lib/price";
 import { bestPlan, rankUpgrades, type Ranked, type RankOptions, type SortMode } from "./lib/rank";
 import { listingKey, togglePin } from "./lib/compare";
 import { NumField } from "./views/Opportunities";
-import { searchPriceLimit, walletEx, walletSearchLimit, type Wallet } from "./lib/wallet";
-import { addPoints, historyKey, loadHistory, recommendedSlot, saveHistory, searchPriorityKey, snapshot, trends, withSearchPriority, type PricePoint } from "./lib/history";
+import { searchPriceLimit, walletEx, type Wallet } from "./lib/wallet";
+import { addPoints, historyKey, loadHistory, recommendedSlot, saveHistory, searchHistorySetup, searchPriorityKey, snapshot, trends, withSearchPriority, type PricePoint } from "./lib/history";
 import { waitMessage, WAIT_HINT } from "./lib/wait";
 import { chooseFocusedSlots, FOCUS_COUNT_KEY, focusCount, loadSearchPreferences, SEARCH_MODE_KEY, type SearchMode, type SlotStrength } from "./lib/focusSearch";
 import "./theme.css";
@@ -354,7 +354,7 @@ function App() {
     }
   }
 
-  async function startAnalysis(slots = plannedSlots) {
+  async function startAnalysis(slots = plannedSlots, refresh = false) {
     if (running || !searchReady || !histKey || !slots.length) return;
     if (!(dpsWeight > 0) && !(ehpWeight > 0)) {
       setError("Dê algum peso ao dano ou à defesa: com os dois em 0 nenhum item ganha nada.");
@@ -372,16 +372,15 @@ function App() {
       slots,
       dpsWeight,
       ehpWeight,
-      listingsPerSlot: Math.min(100, Math.max(1, Math.trunc(listingsPerSlot))),
+      listingsPerSlot: sampleSize,
       maxPriceEx: maxPriceEx > 0 ? maxPriceEx : null,
-      walletLimit,
       defenseTargets: targets,
       minGain,
       rates,
     };
     try {
       setRunning(true);
-      await invoke("start_analysis", { options });
+      await invoke("start_analysis", { options, refresh });
     } catch (e) {
       searchSetup.current = null;
       setSlotStatus({});
@@ -405,10 +404,9 @@ function App() {
   const walletTotal = walletTotalEx / divineEx;
   const budgetEx = budgetDiv * divineEx;
   const maxPriceEx = searchPriceLimit(budgetEx, walletTotalEx);
-  const walletLimit = walletSearchLimit(wallet, budgetEx, walletTotalEx);
   const itemBudget = maxPriceEx === budgetEx ? budgetDiv : walletTotal;
-  const searchLabel = `${preset}|${itemBudget}|${dpsWeight}|${ehpWeight}|${minGain}`;
-  const prioritySetup = searchPriorityKey([build?.buildId, build?.level, league, searchLabel, loggedIn, lifeGoal, esGoal, chaosGoal, divineEx, walletLimit], rates, maxPriceEx);
+  const { label: searchLabel, sampleSize } = searchHistorySetup([preset, itemBudget, dpsWeight, ehpWeight, minGain], listingsPerSlot);
+  const prioritySetup = searchPriorityKey([build?.buildId, build?.level, league, searchLabel, loggedIn, lifeGoal, esGoal, chaosGoal, divineEx], rates, maxPriceEx);
   const rankOptions = useMemo<RankOptions>(
     () => ({ divineEx, budgetDiv: itemBudget, minGain, sort: sortMode, weights: { dps: dpsWeight, ehp: ehpWeight }, targets }),
     [divineEx, itemBudget, minGain, sortMode, dpsWeight, ehpWeight, targets],
@@ -783,7 +781,7 @@ function App() {
                         </button>
                       )}
                       {finished > 0 && plannedSlots.length > 0 && (
-                        <button className="btn small ghost" disabled={!searchReady} onClick={() => startAnalysis()}>
+                        <button className="btn small ghost" disabled={!searchReady} onClick={() => startAnalysis(plannedSlots, true)}>
                           Atualizar resultados
                         </button>
                       )}

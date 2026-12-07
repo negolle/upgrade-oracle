@@ -117,7 +117,6 @@ export interface AnalysisOptions {
   rates: Record<string, number>;
   /** Teto por anúncio em exalts, aplicado antes da simulação. */
   maxPriceEx?: number | null;
-  walletLimit?: { native?: { currency: string; amount: number } };
   defenseTargets?: import("./rank").RankOptions["targets"];
   minGain?: number;
 }

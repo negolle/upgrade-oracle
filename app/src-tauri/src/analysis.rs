@@ -29,22 +29,9 @@ pub struct AnalysisOptions {
     #[serde(default)]
     pub max_price_ex: Option<f64>,
     #[serde(default)]
-    pub wallet_limit: Option<WalletLimit>,
-    #[serde(default)]
     pub defense_targets: Option<DefenseTargets>,
     #[serde(default)]
     pub min_gain: f64,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-pub struct WalletLimit {
-    native: Option<NativePrice>,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-struct NativePrice {
-    currency: String,
-    amount: f64,
 }
 
 fn default_listings_per_slot() -> usize {
@@ -138,7 +125,14 @@ impl SearchCache {
         self.0.remove(index)
     }
 
+    pub(crate) fn invalidate_slots(&mut self, slots: &[String]) {
+        self.0.retain(|entry| !entry.options.slots.iter().any(|slot| slots.contains(slot)));
+    }
+
     fn insert(&mut self, entry: CachedGroup, now: Instant) {
+        if entry.listings.fallback.lost.load(Ordering::SeqCst) {
+            return;
+        }
         self.0.retain(|old| {
             now.duration_since(old.started) < CACHE_TTL && old.session == entry.session
                 && (old.options != entry.options || old.logged_in != entry.logged_in)
@@ -325,7 +319,6 @@ pub fn purchase_sim(sim: &Value, dps_weight: f64, ehp_weight: f64) -> PurchaseSi
         listings_per_slot: 0,
         rates: HashMap::new(),
         max_price_ex: None,
-        wallet_limit: None,
         defense_targets: None,
         min_gain: 0.0,
     };
@@ -387,12 +380,22 @@ impl Analysis {
         let on_wait = |d: std::time::Duration| emit(Progress::Waiting { seconds: d.as_secs().max(1) });
         // Cada análise confere de novo se o trade aceita a sessão.
         self.trade.set_session_ignored(false);
-        for group in search_groups(&opts.slots) {
+        let mut groups: VecDeque<_> = search_groups(&opts.slots).into_iter().map(|slots| (slots, None)).collect();
+        while let Some((mut group, mut need)) = groups.pop_front() {
             if self.cancel.load(Ordering::Relaxed) {
                 break;
             }
+            if let [first, second] = group.as_slice() {
+                let first_need = self.slot_need(first).await.ok();
+                let second_need = self.slot_need(second).await.ok();
+                if !can_share_search(first_need.as_ref(), second_need.as_ref()) {
+                    let second = group.pop().unwrap();
+                    groups.push_front((vec![second], second_need));
+                }
+                need = first_need;
+            }
             let logged_in = self.trade.effective_login();
-            let mut result = self.run_cached_group(&group, &opts, logged_in, cache, &emit, &on_wait).await;
+            let mut result = self.run_cached_group(&group, need, &opts, logged_in, cache, &emit, &on_wait).await;
             // PoB crashed or hung on this slot: start it again (with the build) and redo the slot
             // once, instead of failing this and every slot after it.
             if result.is_err() && !self.pob().is_alive() && !self.cancel.load(Ordering::Relaxed) {
@@ -404,7 +407,7 @@ impl Analysis {
                         Ok(engine) => {
                             *self.engine.lock().unwrap() = engine;
                             emit(Progress::RestartSlots { slots: group.clone() });
-                            result = self.run_cached_group(&group, &opts, logged_in, cache, &emit, &on_wait).await;
+                            result = self.run_cached_group(&group, None, &opts, self.trade.effective_login(), cache, &emit, &on_wait).await;
                         }
                         Err(e) => result = Err(anyhow::anyhow!("o Path of Building caiu e não reabriu: {e}")),
                     }
@@ -434,6 +437,7 @@ impl Analysis {
     async fn run_cached_group(
         &self,
         slots: &[String],
+        need: Option<Value>,
         opts: &AnalysisOptions,
         logged_in: bool,
         cache: &Mutex<SearchCache>,
@@ -458,7 +462,7 @@ impl Analysis {
             }
             emit(event);
         };
-        let result = self.resume_group(slots, opts, limit, &mut entry, &marked, on_wait).await;
+        let result = self.resume_group(slots, need, opts, limit, &mut entry, &marked, on_wait).await;
         if session == self.trade.session_revision() {
             cache.lock().unwrap().insert(entry, Instant::now());
         }
@@ -466,7 +470,7 @@ impl Analysis {
     }
 
     async fn resume_group(
-        &self, slots: &[String], opts: &AnalysisOptions, limit: usize, entry: &mut CachedGroup,
+        &self, slots: &[String], need: Option<Value>, opts: &AnalysisOptions, limit: usize, entry: &mut CachedGroup,
         emit: &(impl Fn(Progress) + Send + Sync),
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<()> {
@@ -489,7 +493,7 @@ impl Analysis {
             }
             emit(event);
         };
-        self.run_group(slots, opts, entry.logged_in, &mut entry.listings, true, &capture, on_wait).await?;
+        self.run_group(slots, need, opts, entry.logged_in, &mut entry.listings, true, &capture, on_wait).await?;
         entry.completed = Some((limit, events.into_inner().unwrap()));
         Ok(())
     }
@@ -508,7 +512,7 @@ impl Analysis {
             }
             emit(event);
         };
-        self.run_group(&[slot.to_string()], opts, self.trade.effective_login(), &mut GroupListings::default(), false, &marked, on_wait).await
+        self.run_group(&[slot.to_string()], None, opts, self.trade.effective_login(), &mut GroupListings::default(), false, &marked, on_wait).await
     }
 
     /// PoB's trade query for a slot, with the same weights as the score, so the search looks for
@@ -527,12 +531,15 @@ impl Analysis {
         Ok(generated)
     }
 
-    /// Slots that share one search: the listings found are simulated in each of them. Both rings
-    /// take the same items, so they search once (for the ring that is easier to beat) instead of
-    /// spending the trade's limit on the same search twice.
+    async fn slot_need(&self, slot: &str) -> Result<Value> {
+        self.pob().call("slot_needs", json!({ "slot": slot })).await
+    }
+
+    // Anéis com os mesmos requisitos usam a amostra do anel com o menor piso.
     async fn run_group(
         &self,
         slots: &[String],
+        need: Option<Value>,
         opts: &AnalysisOptions,
         logged_in: bool,
         listings: &mut GroupListings,
@@ -547,18 +554,14 @@ impl Analysis {
         };
 
         say("calculando quais mods ajudam a build");
-        // Attributes the new item must bring so the rest of the gear and the gems keep working.
-        // A PoB that died here must restart the group, not search without the requirements.
-        let mut needs = Vec::new();
-        for slot in slots {
-            let need = match self.pob().call("slot_needs", json!({ "slot": slot })).await {
-                Ok(v) => v,
+        let need = match need {
+            Some(need) => need,
+            None => match self.slot_need(&slots[0]).await {
+                Ok(need) => need,
                 Err(e) if !self.pob().is_alive() => return Err(e),
                 Err(_) => Value::Null,
-            };
-            needs.push(need);
-        }
-        let need = shared_slot_needs(&needs);
+            },
+        };
         let mut queries = Vec::new();
         for slot in slots {
             queries.push((slot.as_str(), self.trade_query(slot, opts).await?));
@@ -567,10 +570,10 @@ impl Analysis {
         run_group_search(
             slots, opts, &generated, &need, logged_in, allow_relaxed, listings, &say, emit,
             |body| async move {
-                trade::until_cancelled(&self.cancel, self.trade.search(&opts.league, &body, on_wait)).await
+                trade::until_cancelled(&self.cancel, self.trade.search_with_retry(&opts.league, &body, on_wait, allow_relaxed)).await
             },
             |ids, query_id| async move {
-                trade::until_cancelled(&self.cancel, self.trade.fetch(&ids, &query_id, on_wait)).await
+                trade::until_cancelled(&self.cancel, self.trade.fetch_with_retry(&ids, &query_id, on_wait, allow_relaxed)).await
             },
             |method, args| async move {
                 if self.cancel.load(Ordering::Relaxed) {
@@ -600,18 +603,24 @@ where
     if fallback.lost.load(Ordering::SeqCst) {
         emit(Progress::SessionLost);
     }
+    let mut cached = true;
+    let price = search_price(opts);
+    let strict_body = trade::upgrade_query(generated, need, price, logged_in, false);
     if sample.strict.is_none() {
         say("buscando upgrades no trade");
-        let body = trade::upgrade_query(generated, need, search_price(opts), logged_in, false);
-        sample.strict = Some(search_or_simplify(&search, generated, need, body, false, logged_in, fallback, emit).await?);
+        sample.strict = Some(search_or_simplify(&search, generated, need, strict_body.clone(), false, logged_in, fallback, emit).await?);
+        cached = false;
     }
     let strict = sample.strict.as_ref().unwrap();
-    let relaxed = allow_relaxed && strict.total == 0;
-    let found = if relaxed {
+    let relaxed_body = (allow_relaxed && strict.total == 0)
+        .then(|| trade::upgrade_query(generated, need, price, logged_in, true))
+        .filter(|body| *body != strict_body);
+    let relaxed = relaxed_body.is_some();
+    let found = if let Some(body) = relaxed_body {
         if sample.relaxed.is_none() {
             say("tentando filtros mais leves");
-            let body = trade::upgrade_query(generated, need, search_price(opts), logged_in, true);
             sample.relaxed = Some(search_or_simplify(&search, generated, need, body, true, logged_in, fallback, emit).await?);
+            cached = false;
         }
         sample.relaxed.as_ref().unwrap()
     } else {
@@ -632,6 +641,7 @@ where
             let ids = &missing[..missing.len().min(10)];
             let raw = fetch(ids.to_vec(), found.id.clone()).await?;
             sample.batches.push((ids.len(), raw));
+            cached = false;
         }
         let (size, raw) = &sample.batches[batch];
         let end = offset + size;
@@ -676,7 +686,7 @@ where
             Some(note) => format!("{outcome}. {note}"),
             None => outcome,
         };
-        emit(Progress::SlotDone { slot: slot.clone(), found, checked, message, cached: false });
+        emit(Progress::SlotDone { slot: slot.clone(), found, checked, message, cached });
     }
     Ok(())
 }
@@ -782,21 +792,13 @@ fn slot_outcome(found: usize, checked: usize, relaxed: bool, opts: &AnalysisOpti
 }
 
 fn search_price(opts: &AnalysisOptions) -> Option<(f64, Option<&str>)> {
-    opts.wallet_limit.as_ref().and_then(|w| w.native.as_ref())
-        .map(|p| (p.amount, Some(p.currency.as_str())))
-        .or_else(|| opts.max_price_ex.filter(|m| *m > 0.0).map(|m| (m, None)))
+    opts.max_price_ex.filter(|m| *m > 0.0).map(|m| (m, None))
 }
 
-/// Exige só os atributos em comum. O PoB confere o restante para cada anel.
-fn shared_slot_needs(needs: &[Value]) -> Value {
-    let mut shared = json!({});
-    for attr in ["Str", "Dex", "Int"] {
-        let min = needs.iter().map(|need| need[attr].as_f64().unwrap_or_default()).reduce(f64::min);
-        if let Some(min) = min.filter(|n| *n > 0.0) {
-            shared[attr] = json!(min);
-        }
-    }
-    shared
+fn can_share_search(first: Option<&Value>, second: Option<&Value>) -> bool {
+    first.zip(second).is_some_and(|(a, b)| {
+        ["Str", "Dex", "Int"].iter().all(|attr| num(a, attr) == num(b, attr))
+    })
 }
 
 /// Usa o menor piso quando os dois anéis compartilham a busca.
@@ -811,7 +813,8 @@ fn easiest_to_beat(queries: Vec<(&str, Value)>) -> (&str, Value) {
 /// in the order chosen.
 pub fn search_groups(slots: &[String]) -> Vec<Vec<String>> {
     let ring = |s: &str| s == "Ring 1" || s == "Ring 2";
-    let rings: Vec<String> = slots.iter().filter(|s| ring(s)).cloned().collect();
+    let mut rings: Vec<String> = slots.iter().filter(|s| ring(s)).cloned().collect();
+    rings.sort();
     let mut groups = Vec::new();
     let mut rings_done = false;
     for s in slots {
@@ -890,7 +893,6 @@ mod tests {
             listings_per_slot: 20,
             rates: default_rates(),
             max_price_ex: None,
-            wallet_limit: None,
             defense_targets: None,
             min_gain: 0.0,
         }
@@ -923,6 +925,33 @@ mod tests {
     }
 
     #[test]
+    fn cache_descarta_a_amostra_de_sessao_recusada() {
+        let now = Instant::now();
+        let options = opts();
+        let mut cache = SearchCache::default();
+        let entry = cache_entry(options.clone(), 1, now);
+        entry.listings.fallback.lost.store(true, Ordering::SeqCst);
+        cache.insert(entry, now);
+        assert!(cache.take(&options, 1, true, now).is_none());
+    }
+
+    #[test]
+    fn atualizar_descarta_grupos_dos_espacos_selecionados() {
+        let now = Instant::now();
+        let mut cache = SearchCache::default();
+        let mut rings = opts();
+        rings.slots = vec!["Ring 1".into(), "Ring 2".into()];
+        let mut boots = opts();
+        boots.slots = vec!["Boots".into()];
+        for options in [&rings, &boots] {
+            cache.insert(cache_entry(options.clone(), 1, now), now);
+        }
+        cache.invalidate_slots(&["Ring 2".into()]);
+        assert!(cache.take(&rings, 1, true, now).is_none());
+        assert!(cache.take(&boots, 1, true, now).is_some());
+    }
+
+    #[test]
     fn configuracao_antiga_com_niveis_carrega() {
         let mut saved = json!({ "league": "x", "slots": ["Boots"], "dpsWeight": 1, "ehpWeight": 0.5, "rates": {}, "tiers": 3 });
         let options: AnalysisOptions = serde_json::from_value(saved.clone()).unwrap();
@@ -933,11 +962,12 @@ mod tests {
     }
 
     #[test]
-    fn aneis_compartilham_os_requisitos_em_comum() {
-        assert_eq!(shared_slot_needs(&[
-            json!({ "Str": 20, "Dex": 10 }),
-            json!({ "Str": 12, "Int": 30 }),
-        ]), json!({ "Str": 12.0 }));
+    fn aneis_so_compartilham_busca_com_os_mesmos_requisitos() {
+        let with_dex = json!({ "Dex": 30 });
+        let zero = json!({ "Dex": 0 });
+        assert!(!can_share_search(Some(&with_dex), Some(&zero)));
+        assert!(can_share_search(Some(&with_dex), Some(&json!({ "Dex": 30, "Str": 0 }))));
+        assert!(!can_share_search(None, Some(&zero)));
     }
 
     #[test]
@@ -1057,6 +1087,10 @@ mod tests {
         assert_eq!(
             search_groups(&s(&["Helmet", "Ring 1", "Boots", "Ring 2"])),
             vec![s(&["Helmet"]), s(&["Ring 1", "Ring 2"]), s(&["Boots"])]
+        );
+        assert_eq!(
+            search_groups(&s(&["Ring 2", "Ring 1"])),
+            search_groups(&s(&["Ring 1", "Ring 2"])),
         );
         // One ring alone searches on its own.
         assert_eq!(search_groups(&s(&["Ring 2", "Belt"])), vec![s(&["Ring 2"]), s(&["Belt"])]);
@@ -1196,10 +1230,10 @@ mod tests {
         assert_eq!(attempts.into_inner().unwrap(), 1);
         assert_eq!(requested.into_inner().unwrap().as_slice(), [(0, 10), (10, 10), (10, 10), (20, 3), (23, 10), (33, 10)]);
         let checked: Vec<_> = events.into_inner().unwrap().into_iter().filter_map(|event| match event {
-            Progress::SlotDone { checked, .. } => Some(checked),
+            Progress::SlotDone { checked, cached, .. } => Some((checked, cached)),
             _ => None,
         }).collect();
-        assert_eq!(checked, [23, 43, 14]);
+        assert_eq!(checked, [(23, false), (43, false), (14, true)]);
     }
 
     #[tokio::test]
@@ -1242,6 +1276,28 @@ mod tests {
             }
             assert!(matches!(events.into_inner().unwrap().as_slice(),
                 [Progress::Result { .. }, Progress::SlotDone { checked: 1, .. }]));
+        }
+    }
+
+    #[tokio::test]
+    async fn consulta_sem_filtros_para_relaxar_nao_repete_o_post() {
+        let mut generated = eight_mods();
+        generated["equipped"] = json!(false);
+        for logged_in in [false, true] {
+            let attempts = Mutex::new(0);
+            let events = Mutex::new(Vec::new());
+            run_group_search(&["Weapon 2".into()], &opts(), &generated, &json!({}), logged_in, true,
+                &mut GroupListings::default(), &|_| {}, &|event| events.lock().unwrap().push(event),
+                |_| {
+                    *attempts.lock().unwrap() += 1;
+                    std::future::ready(Ok(search_result("vazia", &[])))
+                },
+                |_, _| std::future::ready(Err(anyhow::anyhow!("sem anúncios"))),
+                |_, _| std::future::ready(Err(anyhow::anyhow!("sem anúncios"))),
+            ).await.unwrap();
+            assert_eq!(attempts.into_inner().unwrap(), 1);
+            assert!(matches!(events.into_inner().unwrap().as_slice(),
+                [Progress::SlotDone { checked: 0, message, .. }] if !message.contains("filtros mais leves")));
         }
     }
 
@@ -1310,15 +1366,16 @@ mod tests {
     #[tokio::test]
     async fn count_complexo_demais_reduz_os_mods_ate_duas_novas_tentativas() {
         let generated = eight_mods();
-        for succeed_at in [Some(6), Some(4), None] {
+        for (succeed_at, currency) in [(Some(6), None), (Some(4), Some("divine")), (None, None)] {
             let state = SearchFallback::default();
             let asked = Mutex::new(Vec::new());
-            let body = trade::upgrade_query(&generated, &Value::Null, Some((50.0, None)), false, false);
+            let body = trade::upgrade_query(&generated, &Value::Null, Some((50.0, currency)), false, false);
             assert_eq!(mods_asked(&body), 8);
             let result = search_or_simplify(
                 &|body: Value| {
                     let n = mods_asked(&body);
                     asked.lock().unwrap().push(n);
+                    assert_eq!(trade::body_price(&body), Some((50.0, currency.map(String::from))));
                     // Sem login nunca aparece a dica de login.
                     std::future::ready(if Some(n) == succeed_at {
                         Ok(search_result("menor", &["elmo"]))
@@ -1336,7 +1393,6 @@ mod tests {
                 assert!(trade::is_too_complex(&e));
             }
             assert!(!state.lost.load(Ordering::SeqCst));
-            // O teto de preço da consulta original vale nas novas.
         }
     }
 
@@ -1387,7 +1443,7 @@ mod tests {
         assert!(trade::is_too_complex(&plain) && !trade::suggests_login(&plain));
         assert!(trade::is_too_complex(&hinted) && trade::suggests_login(&hinted));
         assert!(!trade::is_too_complex(&anyhow::anyhow!("o trade recusou a busca: HTTP 400")));
-        assert!(!trade::is_too_complex(&trade::StopAll("sem conexão".into()).into()));
+        assert!(!trade::is_too_complex(&trade::StopAll("sem conexão".into(), None).into()));
     }
 
     #[test]
@@ -1401,13 +1457,12 @@ mod tests {
     }
 
     #[test]
-    fn carteira_preserva_o_preco_na_moeda_original_e_o_teto_local() {
+    fn carteira_aceita_anuncios_em_outras_moedas_dentro_do_teto() {
         let mut opts = opts();
         opts.max_price_ex = Some(383.0);
-        opts.wallet_limit = Some(WalletLimit { native: None });
-        assert_eq!(search_price(&opts), Some((383.0, None)));
-        opts.wallet_limit = Some(WalletLimit { native: Some(NativePrice { currency: "divine".into(), amount: 1.0 }) });
-        assert_eq!(search_price(&opts), Some((1.0, Some("divine"))));
+        let body = trade::upgrade_query(&eight_mods(), &Value::Null, search_price(&opts), true, false);
+        assert_eq!(trade::body_price(&body), Some((383.0, None)));
+        assert!(listing_within_budget(&json!({ "amount": 50, "currency": "exalted" }), &opts));
         assert!(listing_within_budget(&json!({ "amount": 1, "currency": "divine" }), &opts));
         assert!(!listing_within_budget(&json!({ "amount": 1.01, "currency": "divine" }), &opts));
     }
@@ -1494,7 +1549,7 @@ mod pipeline_tests {
         let cmp = engine.call("compare", json!({ "slot": "Boots", "items": texts })).await.unwrap();
         let o = AnalysisOptions {
             league: "x".into(), slots: vec![], dps_weight: 1.0, ehp_weight: 0.5, listings_per_slot: 20, rates: default_rates(),
-            max_price_ex: None, wallet_limit: None, defense_targets: None, min_gain: 0.0,
+            max_price_ex: None, defense_targets: None, min_gain: 0.0,
         };
         let scored: Vec<_> = cmp["results"]
             .as_array()

@@ -33,7 +33,7 @@ export function scoreSlot(item: EquippedItem | undefined, strength: SlotStrength
   const rarity = item.rarity.toUpperCase();
   const rarityPenalty = rarity === "NORMAL" ? 0.45 : rarity === "MAGIC" ? 0.3 : 0;
   const lowLevel = !!level && (
-    (!!itemLevel && level - itemLevel >= 15) || (!!requiredLevel && level - requiredLevel >= 25)
+    itemLevel ? level - itemLevel >= 15 : !!requiredLevel && level - requiredLevel >= 25
   );
   const fewMods = usefulMods != null && usefulMods < 2 && ratio < 0.75;
   const score = Math.round((ratio - rarityPenalty - (lowLevel ? 0.15 : 0) - (fewMods ? 0.1 : 0)) * 100);
