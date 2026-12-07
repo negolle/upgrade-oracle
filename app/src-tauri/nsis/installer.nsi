@@ -138,8 +138,9 @@ Var VersionCompareResult
 !include "shortcuts.nsh"
 
 Name "${PRODUCTNAME}"
-; Upgrade Oracle: name and version instead of "Nullsoft Install System"
-BrandingText "${PRODUCTNAME} ${VERSION}"
+; Upgrade Oracle: no "Nullsoft Install System" line at the bottom (a blank text,
+; because an empty one brings the default back)
+BrandingText " "
 OutFile "${OUTFILE}"
 
 ; We don't actually use this value as default install path,

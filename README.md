@@ -56,7 +56,7 @@ A tela inicial tem duas abas:
 
 ## Instalador
 
-O instalador NSIS usa o modelo do Tauri com o tema do app (`app/src-tauri/nsis/`): fundo escuro e dourado em todas as páginas, imagens da lateral e do cabeçalho, ícone do app, textos em português (`PortugueseBR.nsh`) e "Upgrade Oracle X.Y.Z" no rodapé em vez de "Nullsoft Install System". O `installer.nsi` é uma cópia do modelo do tauri-bundler 2.11.0 (o do `@tauri-apps/cli` 2.13.0, fixado no `package.json`) com os trechos marcados "Upgrade Oracle"; ao atualizar o CLI, copie o modelo novo e reaplique esses trechos. As cores e a pintura de cada página ficam em `theme.nsh`.
+O instalador NSIS usa o modelo do Tauri com o tema do app (`app/src-tauri/nsis/`): fundo escuro e dourado em todas as páginas, imagens da lateral e do cabeçalho, ícone do app, textos em português (`PortugueseBR.nsh`) e sem a linha "Nullsoft Install System" no rodapé. O `installer.nsi` é uma cópia do modelo do tauri-bundler 2.11.0 (o do `@tauri-apps/cli` 2.13.0, fixado no `package.json`) com os trechos marcados "Upgrade Oracle"; ao atualizar o CLI, copie o modelo novo e reaplique esses trechos. As cores e a pintura de cada página ficam em `theme.nsh`.
 
 ## Painel do item (Alt+D)
 
