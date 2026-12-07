@@ -20,7 +20,6 @@ import { bestPlan, rankUpgrades, type Ranked, type RankOptions, type SortMode } 
 import { listingKey, togglePin } from "./lib/compare";
 import { NumField } from "./views/Opportunities";
 import { searchPriceLimit, walletEx, walletSearchLimit, type Wallet } from "./lib/wallet";
-import { includeListingQuery } from "./lib/upgradeChoices";
 import { addPoints, historyKey, loadHistory, recommendedSlot, saveHistory, searchPriorityKey, snapshot, trends, withSearchPriority, type PricePoint } from "./lib/history";
 import { waitMessage, WAIT_HINT } from "./lib/wait";
 import "./theme.css";
@@ -54,6 +53,7 @@ function App() {
   // Budget in divines (per item and for the whole purchase) and the smallest gain worth
   // listing; both kept between runs.
   const [budgetDiv, setBudgetDiv] = useStored("uo.budgetDiv", 10);
+  const [listingsPerSlot, setListingsPerSlot] = useStored("uo.listingsPerSlot", 40);
   const [minGain, setMinGain] = useStored("uo.minGain", 3);
   // Defence targets (0 = none): items that would take the build below one leave the list.
   const [lifeGoal, setLifeGoal] = useStored("uo.goal.life", 0);
@@ -173,9 +173,6 @@ function App() {
           break;
         case "result":
           setUpgrades((u) => [...u, p.upgrade]);
-          break;
-        case "listingQuery":
-          setUpgrades((u) => includeListingQuery(u, p.slots, p.listingIds, p.tradeUrl));
           break;
         case "slotDone":
           setWaiting(null);
@@ -314,7 +311,7 @@ function App() {
     }
   }
 
-  async function startAnalysis(slots = selected, refresh = false) {
+  async function startAnalysis(slots = selected) {
     if (running || !searchReady || !histKey || !slots.length) return;
     if (!(dpsWeight > 0) && !(ehpWeight > 0)) {
       setError("Dê algum peso ao dano ou à defesa: com os dois em 0 nenhum item ganha nada.");
@@ -333,9 +330,7 @@ function App() {
       slots,
       dpsWeight,
       ehpWeight,
-      // Até 10 anúncios por nível e três buscas por espaço.
-      listingsPerSlot: 10,
-      tiers: 3,
+      listingsPerSlot: Math.min(100, Math.max(1, Math.trunc(listingsPerSlot))),
       maxPriceEx: maxPriceEx > 0 ? maxPriceEx : null,
       walletLimit,
       defenseTargets: targets,
@@ -344,7 +339,7 @@ function App() {
     };
     try {
       setRunning(true);
-      await invoke("start_analysis", { options, refresh });
+      await invoke("start_analysis", { options });
     } catch (e) {
       searchSetup.current = null;
       setSlotStatus({});
@@ -435,10 +430,10 @@ function App() {
   const visibleCount = ranked.filter((u) => !u.hidden).length;
   // A lista é reclassificada quando os pesos ou filtros mudam.
   const upgradesIn = (slot: string) => ranked.filter((u) => u.slot === slot && !u.hidden).length;
-  const slotOutcome = (checked: number, found: number) =>
-    found === 0
-      ? `nenhum dos ${checked} anúncios aparece com os filtros atuais`
-      : `${found} upgrade${found === 1 ? "" : "s"} em ${checked} anúncios`;
+  const slotOutcome = (checked: number, found: number) => {
+    const sample = checked === 1 ? "1 anúncio simulado" : `${checked} anúncios simulados`;
+    return `${sample} · ${found} upgrade${found === 1 ? "" : "s"} nos filtros atuais`;
+  };
 
   const searchable = build?.items.map((i) => i.slot).filter((s) => SEARCHABLE.includes(s)) ?? [];
   const suggested = build?.buildId ? recommendedSlot(history, searchable, prioritySetup, Date.now()) : null;
@@ -623,6 +618,7 @@ function App() {
                           disabled={running}
                         />
                         <NumField label="Ganho mínimo" suffix="%" value={minGain} onChange={setMinGain} />
+                        <NumField label="Anúncios por espaço" hint="1 a 100" suffix="" value={listingsPerSlot} onChange={setListingsPerSlot} disabled={running} />
                         <span className="muted small budget-hint">
                           Ganho mínimo de {fmtNum(minGain)}% na lista.
                         </span>
@@ -704,8 +700,8 @@ function App() {
                         </button>
                       )}
                       {finished > 0 && selected.length > 0 && (
-                        <button className="btn small ghost" disabled={!searchReady} onClick={() => startAnalysis(selected, true)}>
-                          Atualizar no trade
+                        <button className="btn small ghost" disabled={!searchReady} onClick={() => startAnalysis(selected)}>
+                          Atualizar resultados
                         </button>
                       )}
                     </div>

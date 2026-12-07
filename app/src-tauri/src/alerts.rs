@@ -202,7 +202,7 @@ mod tests {
             warnings: vec![],
             unusable: false,
             unsupported: vec![],
-            tier: crate::trade::Tier::Cheap,
+            tier: "cheap",
             score: price.map(|p| gain / p).unwrap_or(0.0),
             gain,
             trade_url: String::new(),

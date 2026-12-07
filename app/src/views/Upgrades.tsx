@@ -57,7 +57,6 @@ const SORTS: { id: SortMode; label: string; title: string }[] = [
   { id: "price", label: "Menor preço", title: "O mais barato primeiro" },
 ];
 
-const TIER_LABEL: Record<Upgrade["tier"], string | null> = { cheap: null, strong: "forte", top: "excelente" };
 
 const listingTitle = (u: Upgrade) => parseItemText(u.itemText, u.name).title || u.name;
 
@@ -651,7 +650,6 @@ function UpgradeRow({
   const curArt = currencyArt(u.priceCurrency);
   const amount = formatPriceAmount(u.priceAmount);
   const tip = useTooltip(() => <ItemCard raw={u.itemText} name={u.name} footer={<span className="tip-hint">Clique para abrir a busca no trade</span>} />);
-  const tier = TIER_LABEL[u.tier];
   const changes = changedSwapStats(u.swapStats);
   return (
     <li
@@ -667,7 +665,6 @@ function UpgradeRow({
       <span className="up-id">
         <span className="up-slot">
           {SLOT_LABELS[u.slot] ?? u.slot}
-          {tier && <em className="tier">{tier}</em>}
           {badge && <em className="crown">{badge}</em>}
         </span>
         <span className="up-name">{parsed.title || u.name}</span>

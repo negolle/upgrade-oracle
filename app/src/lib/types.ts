@@ -102,7 +102,6 @@ export type Progress =
   | { kind: "restartSlots"; slots: string[] }
   | { kind: "waiting"; seconds: number }
   | { kind: "result"; upgrade: Upgrade }
-  | { kind: "listingQuery"; slots: string[]; listingIds: string[]; tradeUrl: string }
   | { kind: "slotDone"; slot: string; found: number; checked: number; message: string; cached: boolean }
   | { kind: "slotError"; slot: string; message: string }
   | { kind: "sessionLost" }
@@ -120,6 +119,4 @@ export interface AnalysisOptions {
   walletLimit?: { native?: { currency: string; amount: number } };
   defenseTargets?: import("./rank").RankOptions["targets"];
   minGain?: number;
-  /** Search tiers per slot (1 to 3). */
-  tiers?: number;
 }

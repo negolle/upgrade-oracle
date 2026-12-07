@@ -377,16 +377,13 @@ fn set_league(app: AppHandle, state: State<'_, AppState>, league: String) {
 
 /// Starts the search in the background. Progress arrives as `analysis` events.
 #[tauri::command]
-async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: AnalysisOptions, refresh: Option<bool>) -> Result<(), String> {
+async fn start_analysis(app: AppHandle, state: State<'_, AppState>, options: AnalysisOptions) -> Result<(), String> {
     if state.running.swap(true, Ordering::SeqCst) {
         return Err("uma análise já está rodando".into());
     }
     state.cancel.store(false, Ordering::SeqCst);
     // Uma troca de build, de inimigo ou simulação de compra em curso termina primeiro.
     drop(state.build_change.lock().await);
-    if refresh == Some(true) {
-        state.search_cache.lock().unwrap().invalidate_slots(&options);
-    }
     let engine = match state.engine(&app).await {
         Ok(e) => e,
         Err(e) => {
@@ -1123,12 +1120,11 @@ async fn alert_loop(app: AppHandle) {
                 ehp_weight: all.ehp_weight,
                 listings_per_slot: 10,
                 rates: rates.clone(),
-                // One cheap search per slot, under the alert's price ceiling.
+                // A vigia usa uma busca por espaço, sob o teto do alerta.
                 max_price_ex: Some(opts.max_price_ex),
                 wallet_limit: None,
                 defense_targets: None,
                 min_gain: opts.min_gain,
-                tiers: 1,
             };
             match alerts::watch_slot(&analysis, slot, &a).await {
                 Ok(found) => {

@@ -237,38 +237,18 @@ pub fn weighted_to_count(pob_query: &Value, max_mods: usize, min_count: u32, mod
     count_query(pob_query, max_mods, min_count, mods, None)
 }
 
-/// Com login, os níveis usam tetos diferentes. Sem login, exigem rolls mais altos.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Tier {
-    Cheap,
-    Strong,
-    Top,
-}
-
-impl Tier {
-    pub const ALL: [Tier; 3] = [Tier::Cheap, Tier::Strong, Tier::Top];
-    pub fn label(self) -> &'static str {
-        match self {
-            Tier::Cheap => "upgrades baratos",
-            Tier::Strong => "itens fortes",
-            Tier::Top => "itens excelentes",
-        }
-    }
-}
-
 /// Usa o piso do PoB, que já desconta a diferença entre mods isolados e combinados.
 /// O ganho mínimo e os requisitos do próprio item são avaliados na simulação.
 pub fn upgrade_query(
-    generated: &Value, need: &Value, tier: Tier, price: Option<(f64, Option<&str>)>, logged_in: bool, relaxed: bool,
+    generated: &Value, need: &Value, price: Option<(f64, Option<&str>)>, logged_in: bool, relaxed: bool,
 ) -> Value {
-    upgrade_query_with_mods(generated, need, tier, price, logged_in, relaxed, 8)
+    upgrade_query_with_mods(generated, need, price, logged_in, relaxed, 8)
 }
 
 /// Como `upgrade_query`, com o número de mods da busca `count` (8 normalmente; menos quando o
 /// trade recusa a consulta como complexa demais).
 pub fn upgrade_query_with_mods(
-    generated: &Value, need: &Value, tier: Tier, price: Option<(f64, Option<&str>)>, logged_in: bool, relaxed: bool,
+    generated: &Value, need: &Value, price: Option<(f64, Option<&str>)>, logged_in: bool, relaxed: bool,
     max_mods: usize,
 ) -> Value {
     let mut query = with_max_price(&generated["query"], price);
@@ -280,7 +260,7 @@ pub fn upgrade_query_with_mods(
         let pob_floor = weight_group["value"]["min"].as_f64().unwrap_or_default().max(0.0);
         // O PoB põe o piso na metade do valor ponderado do item equipado (`minWeight =
         // currentStatDiff * 0.5`). Abaixo do equipado quase todo anúncio é pior que o que o
-        // jogador veste (o app mostrava "nenhum dos 30 é melhor"). A busca estrita exige o valor
+        // jogador veste. A busca estrita exige o valor
         // do próprio item (2x o piso do PoB). A relaxada aceita até 0,85x dele: os pesos são
         // aproximações lineares e o teto de resistência pode fazer uma soma um pouco menor valer.
         let floor = if relaxed { pob_floor * 1.7 } else { pob_floor * 2.0 };
@@ -293,18 +273,10 @@ pub fn upgrade_query_with_mods(
         fit_weighted_query(&mut query);
     } else {
         // A busca relaxada só afrouxa o filtro de atributos e o piso, nunca o rigor dos mods.
-        let typical_min = match tier {
-            Tier::Cheap => Some(0.75),
-            Tier::Strong => Some(0.85),
-            Tier::Top => Some(1.0),
-        };
         let min_count = count_threshold(&query, max_mods);
-        query = count_query(&query, max_mods, min_count, Some(&generated["mods"]), typical_min);
+        query = count_query(&query, max_mods, min_count, Some(&generated["mods"]), Some(0.75));
     }
-    // Barato: os mais baratos que já são upgrade. Demais níveis: maior soma ponderada primeiro
-    // (como o PoB), dentro do teto de preço. Sem login a consulta vira `count`, sem soma.
-    let sort = if logged_in && tier != Tier::Cheap { json!({ "statgroup.0": "desc" }) } else { json!({ "price": "asc" }) };
-    json!({ "query": query, "sort": sort })
+    json!({ "query": query, "sort": { "price": "asc" } })
 }
 
 /// O trade recusou a consulta como complexa demais ("Query is too complex...").
@@ -460,7 +432,7 @@ fn count_query(pob_query: &Value, max_mods: usize, min_count: u32, mods: Option<
 /// no connection, or the trade site's rate limit. Retrying other slots would only make
 /// the penalty worse.
 #[derive(Debug)]
-pub struct StopAll(pub String, pub Option<u64>);
+pub struct StopAll(pub String);
 
 impl std::fmt::Display for StopAll {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -576,7 +548,7 @@ impl TradeClient {
                     return Ok(());
                 }
                 if deadline.is_some_and(|end| now > end || w > end.saturating_duration_since(now)) {
-                    return Err(StopAll("limite do trade".into(), None).into());
+                    return Err(StopAll("limite do trade".into()).into());
                 }
                 w
             };
@@ -597,40 +569,6 @@ impl TradeClient {
         req: reqwest::RequestBuilder,
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<String> {
-        self.send_with_retry(policy, req, on_wait, false).await
-    }
-
-    /// Like `send`, but when the site answers 429 with a short penalty (up to 5 minutes, as
-    /// in its own `Retry-After`), waits it out once and tries again instead of stopping. The
-    /// browser shares the IP (every "abrir no trade" is a search), so the app can't always
-    /// see the limit coming. A second 429 stops everything.
-    async fn send_with_retry(
-        &self,
-        policy: &'static str,
-        req: reqwest::RequestBuilder,
-        on_wait: &(dyn Fn(Duration) + Send + Sync),
-        retry: bool,
-    ) -> Result<String> {
-        if retry {
-            if let Some(again) = req.try_clone() {
-                match self.send_once(policy, req, on_wait).await {
-                    Err(e) if e.downcast_ref::<StopAll>().and_then(|s| s.1).is_some_and(|secs| secs <= 300) => {
-                        // The limiter is already blocked for Retry-After; acquire waits it out.
-                        return self.send_once(policy, again, on_wait).await;
-                    }
-                    other => return other,
-                }
-            }
-        }
-        self.send_once(policy, req, on_wait).await
-    }
-
-    async fn send_once(
-        &self,
-        policy: &'static str,
-        req: reqwest::RequestBuilder,
-        on_wait: &(dyn Fn(Duration) + Send + Sync),
-    ) -> Result<String> {
         self.acquire(policy, on_wait).await?;
         let session = self.session.read().unwrap().0.clone();
         let req = match session {
@@ -645,7 +583,7 @@ impl TradeClient {
             let resp = req
                 .send()
                 .await
-                .map_err(|e| StopAll(format!("sem conexão com o site de trade ({e})"), None))?;
+                .map_err(|e| StopAll(format!("sem conexão com o site de trade ({e})")))?;
             sync_limits(&limiters, policy, &resp).await;
             let status = resp.status();
             let retry_after: u64 = resp
@@ -660,7 +598,7 @@ impl TradeClient {
         let (status, retry_after, body) = sent.await.map_err(|e| anyhow!("pedido ao trade interrompido ({e})"))??;
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let wait = if retry_after >= 120 { format!("{} min", retry_after.div_ceil(60)) } else { format!("{retry_after} s") };
-            return Err(StopAll(format!("limite do trade atingido; tente de novo em {wait}"), Some(retry_after)).into());
+            return Err(StopAll(format!("limite do trade atingido; tente de novo em {wait}")).into());
         }
         if !status.is_success() {
             let msg = serde_json::from_str::<Value>(&body)
@@ -716,27 +654,6 @@ impl TradeClient {
         body: &Value,
         on_wait: &(dyn Fn(Duration) + Send + Sync),
     ) -> Result<SearchResult> {
-        self.search_inner(league, body, on_wait, false).await
-    }
-
-    /// `search` that waits out one short rate-limit penalty instead of failing (see
-    /// `send_with_retry`). For the upgrade search, which the user is watching.
-    pub async fn search_patient(
-        &self,
-        league: &str,
-        body: &Value,
-        on_wait: &(dyn Fn(Duration) + Send + Sync),
-    ) -> Result<SearchResult> {
-        self.search_inner(league, body, on_wait, true).await
-    }
-
-    async fn search_inner(
-        &self,
-        league: &str,
-        body: &Value,
-        on_wait: &(dyn Fn(Duration) + Send + Sync),
-        patient: bool,
-    ) -> Result<SearchResult> {
         if let Some(raw) = &self.offline_fetch {
             let v: Value = serde_json::from_str(raw)?;
             let ids: Vec<String> = v["result"].as_array().into_iter().flatten()
@@ -744,7 +661,7 @@ impl TradeClient {
             return Ok(SearchResult { id: "offline".into(), total: ids.len() as u64, ids });
         }
         let url = format!("{HOST}/api/trade2/search/poe2/{}", urlencoding::encode(league));
-        let text = self.send_with_retry("search", self.http.post(url).json(body), on_wait, patient).await?;
+        let text = self.send("search", self.http.post(url).json(body), on_wait).await?;
         let v: Value = serde_json::from_str(&text)?;
         Ok(SearchResult {
             id: v["id"].as_str().unwrap_or_default().to_string(),
@@ -811,23 +728,6 @@ impl TradeClient {
         }
         let url = format!("{HOST}/api/trade2/fetch/{}?query={}", ids.join(","), query_id);
         self.send("fetch", self.http.get(url), on_wait).await
-    }
-
-    /// `fetch` that waits out one short rate-limit penalty (see `send_with_retry`).
-    pub async fn fetch_patient(
-        &self,
-        ids: &[String],
-        query_id: &str,
-        on_wait: &(dyn Fn(Duration) + Send + Sync),
-    ) -> Result<String> {
-        if ids.is_empty() || ids.len() > 10 {
-            bail!("fetch aceita de 1 a 10 itens");
-        }
-        if let Some(raw) = &self.offline_fetch {
-            return Ok(raw.clone());
-        }
-        let url = format!("{HOST}/api/trade2/fetch/{}?query={}", ids.join(","), query_id);
-        self.send_with_retry("fetch", self.http.get(url), on_wait, true).await
     }
 
     /// Pergunta ao GGG se o cookie é de uma conta logada: a GGG também dá POESESSID a visitantes
@@ -916,7 +816,7 @@ mod tests {
         let req = trade.http.get("url inválida");
         let result = tokio::time::timeout(
             Duration::from_secs(1),
-            MAX_LIMIT_WAIT.scope(Duration::from_secs(5), trade.send_once("fetch", req, &|_| {})),
+            MAX_LIMIT_WAIT.scope(Duration::from_secs(5), trade.send("fetch", req, &|_| {})),
         )
         .await
         .unwrap();
@@ -1173,7 +1073,7 @@ mod tests {
             }
         });
         let need = json!({ "Str": 12 });
-        let strict = upgrade_query(&generated, &need, Tier::Cheap, Some((3830.0, None)), true, false);
+        let strict = upgrade_query(&generated, &need, Some((3830.0, None)), true, false);
         assert_eq!(strict["sort"], json!({ "price": "asc" }));
         // O piso estrito é o valor do próprio item equipado (2x o piso do PoB).
         assert_eq!(strict["query"]["stats"][0]["value"]["min"], 120.0);
@@ -1182,14 +1082,14 @@ mod tests {
         assert_eq!(filters["trade_filters"]["filters"]["price"]["max"], 3830.0);
         assert!(filters["equipment_filters"].is_null());
         assert_eq!(filters["req_filters"]["filters"], json!({ "lvl": { "max": 84 } }));
-        let relaxed = upgrade_query(&generated, &need, Tier::Strong, Some((3830.0, None)), true, true);
-        assert_eq!(relaxed["sort"], json!({ "statgroup.0": "desc" }));
+        let relaxed = upgrade_query(&generated, &need, Some((3830.0, None)), true, true);
+        assert_eq!(relaxed["sort"], json!({ "price": "asc" }));
         // A relaxada aceita 0,85x do valor equipado (1,7x o piso do PoB).
         assert!((relaxed["query"]["stats"][0]["value"]["min"].as_f64().unwrap() - 102.0).abs() < 1e-9);
         assert_eq!(relaxed["query"]["filters"], *filters);
         assert_eq!(relaxed["query"]["stats"].as_array().unwrap().len(), 1);
 
-        let anonymous = upgrade_query(&generated, &need, Tier::Cheap, Some((3830.0, None)), false, false);
+        let anonymous = upgrade_query(&generated, &need, Some((3830.0, None)), false, false);
         assert_eq!(anonymous["sort"], json!({ "price": "asc" }));
         assert_eq!(anonymous["query"]["stats"][0]["type"], "count");
         assert_eq!(anonymous["query"]["stats"][0]["filters"][0]["value"]["min"], 30.0);
@@ -1205,11 +1105,11 @@ mod tests {
             ] }] }
         });
         let need = Value::Null;
-        let caster = upgrade_query(&generated, &need, Tier::Cheap, None, true, false);
+        let caster = upgrade_query(&generated, &need, None, true, false);
         assert!(caster["query"]["filters"]["equipment_filters"].is_null());
         assert_eq!(caster["query"]["stats"][0]["value"]["min"], 50.0);
         generated["equipped"] = json!(false);
-        let empty = upgrade_query(&generated, &need, Tier::Cheap, None, true, false);
+        let empty = upgrade_query(&generated, &need, None, true, false);
         assert!(empty["query"]["stats"][0].get("value").is_none());
         assert_eq!(empty["query"]["stats"][0]["filters"], caster["query"]["stats"][0]["filters"]);
     }
@@ -1230,7 +1130,7 @@ mod tests {
             ]
         } });
         let need = json!({ "Str": 15, "Dex": 10, "Int": 20 });
-        let q = upgrade_query(&generated, &need, Tier::Top, Some((100.0, None)), true, false);
+        let q = upgrade_query(&generated, &need, Some((100.0, None)), true, false);
         let stats = q["query"]["stats"].as_array().unwrap();
         let weights = stats[0]["filters"].as_array().unwrap();
         assert_eq!(stats.len(), 3);
@@ -1247,29 +1147,17 @@ mod tests {
             "stats": [{ "type": "weight", "value": { "min": 50.0 }, "filters": filters }]
         } });
         for relaxed in [false, true] {
-            for tier in Tier::ALL {
-                let q = upgrade_query(&generated, &Value::Null, tier, None, false, relaxed);
-                // 8 mods considerados: pelo menos 4.
-                assert_eq!(q["query"]["stats"][0]["value"]["min"], 4);
-                assert_eq!(q["query"]["stats"][0]["filters"].as_array().unwrap().len(), 8);
-                assert_eq!(q["sort"], json!({ "price": "asc" }));
-            }
+            let q = upgrade_query(&generated, &Value::Null, None, false, relaxed);
+            // 8 mods considerados: pelo menos 4.
+            assert_eq!(q["query"]["stats"][0]["value"]["min"], 4);
+            assert_eq!(q["query"]["stats"][0]["filters"].as_array().unwrap().len(), 8);
+            assert_eq!(q["sort"], json!({ "price": "asc" }));
         }
         let few = json!({ "stats": [{ "type": "weight", "filters": [
             { "id": "explicit.a", "value": { "weight": 1.0 } }, { "id": "explicit.b", "value": { "weight": 1.0 } },
             { "id": "explicit.c", "value": { "weight": 1.0 } }
         ] }] });
         assert_eq!(count_threshold(&few, 8), 2);
-    }
-
-    #[test]
-    fn niveis_fortes_ordenam_pela_soma_ponderada_e_o_barato_pelo_preco() {
-        let generated = json!({ "equipped": true, "query": { "stats": [{ "type": "weight", "value": { "min": 10.0 }, "filters": [
-            { "id": "explicit.a", "value": { "weight": 1.0 } }
-        ] }] } });
-        for (tier, sort) in [(Tier::Cheap, json!({ "price": "asc" })), (Tier::Strong, json!({ "statgroup.0": "desc" })), (Tier::Top, json!({ "statgroup.0": "desc" }))] {
-            assert_eq!(upgrade_query(&generated, &Value::Null, tier, None, true, false)["sort"], sort);
-        }
     }
 
     #[test]
