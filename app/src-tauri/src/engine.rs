@@ -339,7 +339,7 @@ rl.on("line", (l) => {
         engine.call("load_build", json!({ "xml": xml })).await.unwrap();
         let before = engine.call("stats", json!({})).await.unwrap();
         let boots = "Rarity: RARE\nX\nRough Greaves\nImplicits: 0\n+100 to maximum Life";
-        let gloves = "Rarity: RARE\nY\nStocky Mitts\nImplicits: 0\n+50 to maximum Life";
+        let gloves = "Rarity: RARE\nY\nStocky Mitts\nImplicits: 0\n+500 to maximum Life";
         let set = engine
             .call("compare_set", json!({ "swaps": [{ "slot": "Boots", "item": boots }, { "slot": "Gloves", "item": gloves }] }))
             .await
@@ -445,7 +445,8 @@ rl.on("line", (l) => {
         let build = engine.call("load_build", json!({ "xml": fixture_at(4, chosen) })).await.unwrap();
         assert_eq!(build["assumptions"]["nextResistancePenalty"], -60);
         let before = engine.call("stats", json!({})).await.unwrap();
-        let boots = "Rarity: RARE\nX\nRough Greaves\nImplicits: 0\n+100 to maximum Life";
+        // Big enough to outweigh the resistances of the equipped boots it replaces.
+        let boots = "Rarity: RARE\nX\nRough Greaves\nImplicits: 0\n+1000 to maximum Life";
         let sim = engine.call("compare_next_milestone", json!({ "swaps": [
             { "slot": "Boots", "item": boots }, { "slot": "Invalid", "item": boots },
         ] })).await.unwrap();
