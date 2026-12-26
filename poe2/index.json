@@ -1,0 +1,33 @@
+{
+ "updatedAt": 1798280618,
+ "leagues": [
+  {
+   "id": "Conquerors of Wraeclast",
+   "name": "Conquerors of Wraeclast",
+   "file": "conquerorsofwraeclast.json",
+   "currency": 676,
+   "uniques": 838
+  },
+  {
+   "id": "HC Conquerors of Wraeclast",
+   "name": "HC Conquerors of Wraeclast",
+   "file": "hcconquerorsofwraeclast.json",
+   "currency": 508,
+   "uniques": 599
+  },
+  {
+   "id": "Standard",
+   "name": "Standard",
+   "file": "standard.json",
+   "currency": 40,
+   "uniques": 0
+  },
+  {
+   "id": "Early Access",
+   "name": "Early Access",
+   "file": "earlyaccess.json",
+   "currency": 261,
+   "uniques": 0
+  }
+ ]
+}
